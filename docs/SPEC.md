@@ -1,0 +1,285 @@
+# Lockdown spec
+
+Frozen for the first build on 17 Nov 2026. A later change adds a requirement. It does not delete one.
+
+Each requirement has one test. The test name is the requirement id in lower case, with a short suffix. Example: `r01_allowlist_blocks_other_apps`.
+
+The product name is Lockdown. It runs on Windows and on Linux. The two builds share one list format and one lock rule.
+
+## Words
+
+- A **list** is a named set of apps. It is an allowlist or a blocklist.
+- A **block** is a time span in which a list is enforced.
+- **Stricter** means more apps blocked, a longer end, or a tighter option. It never means a shorter block or a newly allowed app.
+- **IST** is Asia/Kolkata.
+
+## Parity
+
+### R1 Allowlist
+
+While an allowlist block is active, a checked app may run. Every other app is blocked.
+
+Test: `r01_allowlist_blocks_other_apps`.
+
+### R2 Blocklist
+
+While a blocklist block is active, a checked app is blocked. Every other app may run.
+
+Test: `r02_blocklist_allows_other_apps`.
+
+### R3 Recent apps
+
+The user can add an app from a list of apps opened in the last session.
+
+Test: `r03_add_recent_app`.
+
+### R4 Pick an exe
+
+On Windows the user can browse to an `.exe`. On Linux the user can browse to an executable file.
+
+Test: `r04_add_exe_by_path`.
+
+### R5 Import
+
+The user can import a list from a file. A bad file does not change the saved list.
+
+Test: `r05_import_list`.
+
+### R6 Export
+
+The user can export a list to a file. A second import of that file restores the same apps.
+
+Test: `r06_export_round_trip`.
+
+### R7 Timer
+
+The user can run a block until a date and time.
+
+Test: `r07_timer_ends_at_chosen_time`.
+
+### R8 Until restart
+
+The user can run a block that ends at the next restart of the machine. Sleep is not a restart.
+
+Test: `r08_until_restart`.
+
+### R9 Breaks
+
+The user can set a repeating work span and break span. During a break, the block does not enforce. When the break ends, the block enforces again. The block end does not move later because of a break.
+
+Test: `r09_break_pauses_enforcement`.
+
+### R10 Task Manager
+
+The user can turn on a block of Task Manager on Windows and of the process-kill tools on Linux (`kill`, System Monitor when it is the same binary). The switch applies to the next save. It does not weaken an active block.
+
+Test: `r10_block_task_manager`.
+
+### R11 Settings
+
+The user can turn on a block of the system settings app.
+
+Test: `r11_block_settings`.
+
+### R12 Block action
+
+The user chooses one action: minimize, or close. Minimize uses the platform minimize call. If the app has no window, Lockdown closes it. Close stops the process.
+
+Test: `r12_minimize_or_close`.
+
+### R13 24-hour clock
+
+The user can show times as 24-hour times. The stored instant does not change.
+
+Test: `r13_clock_format`.
+
+### R14 Notifications
+
+Lockdown can show a notice when a block starts, when a break starts, when a break ends, and when a block ends. The user can turn each notice off. Turning a notice off does not stop enforcement.
+
+Test: `r14_notifications`.
+
+## Lists and schedules
+
+### R15 Named lists
+
+The user can save any number of lists. Each list has a name. Example names: Coding, Study, Deep work.
+
+Test: `r15_named_lists`.
+
+### R16 Schedule fields
+
+A schedule has a list, a start date and time, an end date and time, and an optional repeat. The length may be minutes or months. The repeat is daily, or a set of weekdays.
+
+Test: `r16_schedule_fields`.
+
+### R17 Overlap
+
+Two schedules may sit back to back. Two schedules may overlap. The enforced set is the stricter union: an app is allowed only when every active allowlist allows it, and an app is blocked when any active blocklist blocks it.
+
+Test: `r17_overlap_union`.
+
+### R18 Permanent schedule
+
+After the user saves a schedule, Lockdown rejects an edit, a shorter end, or a delete until that schedule has ended.
+
+Test: `r18_saved_schedule_is_fixed`.
+
+### R19 Confirm
+
+Before a save that cannot be undone, the UI shows the words "this cannot be undone" and waits for a second confirm.
+
+Test: `r19_confirm_before_save`.
+
+### R20 Stricter only
+
+During an active or future schedule, the user may add a block. The user may not remove one.
+
+Test: `r20_stricter_only`.
+
+### R21 Start now
+
+The user can start a block now with a chosen list and a duration. It uses the same lock rules as a schedule.
+
+Test: `r21_start_now`.
+
+## Lock
+
+### R22 Locked actions
+
+While any block is active or scheduled, these actions fail:
+
+- quit
+- uninstall
+- turn protection off
+- edit an active list
+- change the clock used by Lockdown
+- loosen a setting
+
+Test: `r22_locked_actions_fail`.
+
+## Time
+
+### R23 Trusted time
+
+Lockdown asks at least two NTP pools and reads the HTTPS `Date` header from at least two large sites. It drops outliers. The accepted instant is IST.
+
+Test: `r23_trusted_time_sources`.
+
+### R24 Monotonic anchor
+
+Between checks, elapsed time comes from a monotonic clock. It does not come from the PC clock.
+
+Test: `r24_monotonic_between_checks`.
+
+### R25 Clock changes
+
+A change to the PC clock or the PC time zone does not end a block early and does not move a schedule.
+
+Test: `r25_clock_change_ignored`.
+
+### R26 Offline
+
+If the network check fails, the block keeps running on the monotonic clock. Uncertain time never ends a block early.
+
+Test: `r26_offline_does_not_end_early`.
+
+### R27 Sleep and reboot
+
+A block survives sleep, hibernate, and reboot. The next online check resyncs trusted time. If the trusted end is already past, the block ends. If trusted time is still unknown, the block stays on.
+
+Test: `r27_survive_reboot`.
+
+## Chrome and hard cases
+
+### R28 Chrome default
+
+Chrome is blocked in every list until the user adds that exact install from the settings window while no block is active and none is scheduled.
+
+Test: `r28_chrome_blocked_by_default`.
+
+### R29 Chrome copies
+
+These are blocked even when Chrome is not on a list: `chrome.exe`, a renamed copy, a portable copy, and Chrome started by another app to open a link.
+
+Test: `r29_chrome_copies_blocked`.
+
+### R30 Many processes
+
+Lockdown treats helper processes as the same app as the parent when they share the install path. An app with no window is still enforced.
+
+Test: `r30_multiprocess_and_no_window`.
+
+### R31 Test mode
+
+Test mode lasts 5 to 10 minutes. The user can cancel it at any time. It ends by itself at the deadline. Cancel is refused for a normal block.
+
+Test: `r31_test_mode_cancel`.
+
+### R32 Frozen allowed app
+
+The user can start an allowed app again when it has stopped. That action does not stop the block and does not allow a different app.
+
+Test: `r32_restart_allowed_app`.
+
+## Program shape
+
+### R33 Windows service
+
+On Windows, a service running as SYSTEM enforces the block.
+
+Test: `r33_service_enforces`.
+
+### R34 UI
+
+The UI is a native window. It does not embed a browser. It talks to the service on a local pipe. The pipe checks the caller.
+
+Test: `r34_ui_pipe`.
+
+### R35 Stored state
+
+Config and state are tamper-evident. A normal user cannot write them. A bad edit does not loosen a block.
+
+Test: `r35_tamper_evident_state`.
+
+### R36 Watchdog
+
+If the service or the UI stops during a block, a watchdog starts it again.
+
+Test: `r36_watchdog_restarts`.
+
+### R37 UI closed
+
+Enforcement continues while the UI is closed.
+
+Test: `r37_enforce_without_ui`.
+
+### R38 Performance
+
+Idle CPU stays under 1 percent. The service and UI together stay under 80 MB. The UI cold start is under 2 seconds. The numbers are written into `docs/PROGRESS.md`.
+
+Test: `r38_performance_budget`.
+
+### R39 Linux
+
+Linux enforcement is a root systemd service. Lists, schedules, the lock, and time rules match Windows.
+
+Test: `r39_linux_same_rules`.
+
+### R40 Debug escape
+
+A debug build may contain a developer escape. A release build must not contain it. The escape cannot extend past 5 minutes.
+
+Test: `r40_no_escape_in_release`.
+
+### R41 Owner account
+
+Tests do not start a long block on the `shreevarna` account. A block used in a test lasts at most 5 minutes, and it runs in a test user, a sandbox, or a VM.
+
+Test: `r41_no_long_lock_on_owner_account`.
+
+## Out of scope for the first code drop
+
+- A kernel driver.
+- A block that survives booting another operating system.
+- Copying files onto `shreevarna`. See `docs/DECISIONS.md`.
