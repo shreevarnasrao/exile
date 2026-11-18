@@ -94,7 +94,7 @@ mod win {
     const EXIT_TIMER_ID: usize = 1;
 
     pub fn window(title: &str) {
-        let mut title_buf: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let title_buf: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe {
             let hinstance = GetModuleHandleW(std::ptr::null());
             if hinstance.is_null() {
