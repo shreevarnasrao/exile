@@ -1,6 +1,8 @@
 //! Tests for app matching (R30, R43).
 
-use lockdown_core::matching::{allow_entry_matches, block_entry_matches, is_shared_folder};
+use lockdown_core::matching::{
+    allow_entry_matches, block_entry_matches, is_shared_folder, script_target,
+};
 use lockdown_core::model::{AppEntry, Os, ProcessInfo};
 
 const WIN: Os = Os::Windows;
@@ -60,6 +62,11 @@ fn with_sha(mut p: ProcessInfo, digest: &str) -> ProcessInfo {
 
 fn writable(mut p: ProcessInfo) -> ProcessInfo {
     p.file_user_writable = true;
+    p
+}
+
+fn with_cmdline(mut p: ProcessInfo, args: &[&str]) -> ProcessInfo {
+    p.cmdline = args.iter().map(|s| s.to_string()).collect();
     p
 }
 
@@ -293,6 +300,255 @@ fn r43_app_matching() {
     ] {
         assert!(!is_shared_folder(d, LIN), "linux should not share {d}");
     }
+}
+
+/// RT1-11, RT1-04: a user-writable allowed file needs the stored SHA-256 on both systems.
+#[test]
+fn r43_user_writable_allow_needs_sha() {
+    // Linux: the running file is user-writable, so the hashes must be present and equal.
+    let e = sha(entry("/home/u/apps/mytool"), "aa11");
+    assert!(allow_entry_matches(
+        &e,
+        &with_sha(writable(proc("/home/u/apps/mytool")), "AA11"),
+        LIN
+    ));
+    // Fail closed: the process has no hash.
+    assert!(!allow_entry_matches(
+        &e,
+        &writable(proc("/home/u/apps/mytool")),
+        LIN
+    ));
+    // Fail closed: the entry has no hash while the process has one.
+    assert!(!allow_entry_matches(
+        &entry("/home/u/apps/mytool"),
+        &with_sha(writable(proc("/home/u/apps/mytool")), "aa11"),
+        LIN
+    ));
+    // Fail closed: both hashes stored, but the file was swapped in place.
+    assert!(!allow_entry_matches(
+        &e,
+        &with_sha(writable(proc("/home/u/apps/mytool")), "bb22"),
+        LIN
+    ));
+
+    // Windows: the same SHA rule on top of the PE name pair (RT1-11).
+    let e = pe(
+        sha(entry("C:\\Users\\bob\\Tools\\edit.exe"), "aa11"),
+        "EditPro.exe",
+        "EditPro",
+    );
+    let p = writable(with(
+        proc("c:/users/bob/tools/edit.exe"),
+        Some("EditPro.exe"),
+        Some("EditPro"),
+    ));
+    assert!(allow_entry_matches(&e, &with_sha(p.clone(), "aa11"), WIN));
+    // Fail closed: the process has no hash.
+    assert!(!allow_entry_matches(&e, &p, WIN));
+    // Fail closed: the hashes differ.
+    assert!(!allow_entry_matches(&e, &with_sha(p.clone(), "bb22"), WIN));
+    // A PE name mismatch still fails even with an equal hash.
+    assert!(!allow_entry_matches(
+        &e,
+        &with_sha(
+            with(
+                proc("c:/users/bob/tools/edit.exe"),
+                Some("EditPro.exe"),
+                Some("Other")
+            ),
+            "aa11"
+        ),
+        WIN
+    ));
+}
+
+/// RT1-11: when the file is not user-writable, today's rule stands (PE names on Windows,
+/// the path alone on Linux; no hash needed).
+#[test]
+fn r43_protected_allow_keeps_path_rule() {
+    // Linux: the path rules, no hash required.
+    let e = entry("/usr/games/gl");
+    assert!(allow_entry_matches(&e, &proc("/usr/games/gl"), LIN));
+    // The path must still be exact.
+    assert!(!allow_entry_matches(&e, &proc("/usr/games/gl2"), LIN));
+    // Writable and hashless, a lookalike path never allows.
+    assert!(!allow_entry_matches(
+        &e,
+        &writable(proc("/usr/games/gl")),
+        LIN
+    ));
+
+    // Windows: path plus PE names, no hash needed.
+    let e = pe(
+        entry("C:\\Program Files\\MyApp\\app.exe"),
+        "App.exe",
+        "MyApp",
+    );
+    let p = with(
+        proc("c:/program files/myapp/APP.EXE"),
+        Some("app.exe"),
+        Some("myapp"),
+    );
+    assert!(allow_entry_matches(&e, &p, WIN));
+    assert!(!allow_entry_matches(
+        &e,
+        &with(p.clone(), Some("Other.exe"), Some("MyApp")),
+        WIN
+    ));
+}
+
+/// RT1-01: in a folder the user can write, only the exact entry itself is allowed.
+#[test]
+fn r30_helper_in_user_writable_folder_not_allowed() {
+    // Linux: a stranger the user dropped into the entry's private folder, different name
+    // and sha, is a user-writable file and never groups to the entry.
+    let e = sha(entry("/home/u/apps/rt1x/main"), "aa11");
+    let stranger = with_sha(writable(proc("/home/u/apps/rt1x/stranger")), "bb22");
+    assert!(!allow_entry_matches(&e, &stranger, LIN));
+    // A helper with no hash at all is not grouped either.
+    assert!(!allow_entry_matches(
+        &e,
+        &writable(proc("/home/u/apps/rt1x/stranger")),
+        LIN
+    ));
+    // The exact entry itself may still be allowed (R43 rule (a)) when its sha is equal.
+    assert!(allow_entry_matches(
+        &e,
+        &with_sha(writable(proc("/home/u/apps/rt1x/main")), "aa11"),
+        LIN
+    ));
+
+    // Windows: a helper in the entry's folder, user-writable, is not the app.
+    let e = pe(
+        entry("C:\\Users\\bob\\Tools\\MyApp\\app.exe"),
+        "App.exe",
+        "MyApp",
+    );
+    let helper = writable(with(
+        proc("C:\\Users\\bob\\Tools\\MyApp\\lib\\helper.exe"),
+        Some("helper.exe"),
+        Some("MyApp Helper"),
+    ));
+    assert!(!allow_entry_matches(&e, &helper, WIN));
+}
+
+/// R30: a helper whose own file is not user-writable still groups in a private folder.
+#[test]
+fn r30_helper_in_protected_folder_allowed() {
+    // Linux: /opt/foo is not shared, so its helper is the same app.
+    let e = entry("/opt/foo/foo");
+    assert!(allow_entry_matches(&e, &proc("/opt/foo/lib/helper"), LIN));
+    // Windows: the same grouping under the entry's folder.
+    let e = pe(
+        entry("C:\\Users\\bob\\Apps\\MyApp\\app.exe"),
+        "App.exe",
+        "MyApp",
+    );
+    assert!(allow_entry_matches(
+        &e,
+        &proc("C:\\Users\\bob\\Apps\\MyApp\\lib\\helper.exe"),
+        WIN
+    ));
+    // The shared-folder rule stands: helpers there never group.
+    let e = entry("/usr/bin/vim");
+    assert!(!allow_entry_matches(&e, &proc("/usr/bin/bash"), LIN));
+}
+
+/// RT1-02: a blocklist entry catches the script a host runs from its command line.
+#[test]
+fn r02_blocked_script_via_host_is_blocked() {
+    // Linux: the blocked script itself runs as dash; the process's own file is the host.
+    let dash = with_cmdline(proc("/usr/bin/dash"), &["/usr/bin/dash", "/home/u/game.sh"]);
+    assert_eq!(
+        script_target(&dash, LIN).as_deref(),
+        Some("/home/u/game.sh")
+    );
+    // Blocked by path.
+    let e = sha(entry("/home/u/game.sh"), "aa11");
+    assert!(block_entry_matches(&e, &dash, LIN));
+    // Blocked by file name from another folder's entry.
+    let e = entry("/opt/other/game.sh");
+    assert!(block_entry_matches(&e, &dash, LIN));
+    // A non-host process reading the same file is not blocked.
+    let vim = with_cmdline(proc("/usr/bin/vim"), &["/usr/bin/vim", "/home/u/game.sh"]);
+    assert_eq!(script_target(&vim, LIN), None);
+    assert!(!block_entry_matches(&e, &vim, LIN));
+    // Options are skipped; the first non-option argument is the script.
+    let dash_opts = with_cmdline(
+        proc("/usr/bin/dash"),
+        &["/usr/bin/dash", "-e", "-u", "/home/u/game.sh"],
+    );
+    assert!(block_entry_matches(&e, &dash_opts, LIN));
+
+    // Windows: cmd.exe /c of a blocked .bat.
+    let cmd = with_cmdline(
+        with(
+            proc("C:\\Windows\\System32\\cmd.exe"),
+            Some("Cmd.Exe"),
+            Some("Windows Command Processor"),
+        ),
+        &["cmd.exe", "/c", "C:\\Users\\u\\game.bat"],
+    );
+    assert_eq!(
+        script_target(&cmd, WIN).as_deref(),
+        Some("C:\\Users\\u\\game.bat")
+    );
+    let e = entry("C:\\Users\\u\\game.bat");
+    assert!(block_entry_matches(&e, &cmd, WIN));
+    // The host file name case does not matter on Windows.
+    let cmd_ci = with_cmdline(
+        proc("C:\\Windows\\System32\\CMD.EXE"),
+        &["CMD.EXE", "/c", "C:\\Users\\u\\game.bat"],
+    );
+    assert!(block_entry_matches(&e, &cmd_ci, WIN));
+
+    // Windows: PowerShell with -NoProfile and -File.
+    let psh = with_cmdline(
+        proc("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+        &["powershell.exe", "-NoProfile", "-File", "C:\\x\\g.ps1"],
+    );
+    assert_eq!(script_target(&psh, WIN).as_deref(), Some("C:\\x\\g.ps1"));
+    // Blocked by path and by file name.
+    assert!(block_entry_matches(&entry("C:\\x\\g.ps1"), &psh, WIN));
+    assert!(block_entry_matches(&entry("D:\\stuff\\g.ps1"), &psh, WIN));
+    // A host that runs nothing (options only) is never blocked by this rule.
+    let idle = with_cmdline(
+        proc("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+        &["powershell.exe", "-NoProfile"],
+    );
+    assert_eq!(script_target(&idle, WIN), None);
+    assert!(!block_entry_matches(&entry("C:\\x\\g.ps1"), &idle, WIN));
+}
+
+/// R1: a command line is user input and set by the user, so it may add blocking
+/// (r02_blocked_script_via_host_is_blocked) and never allows anything.
+#[test]
+fn r01_script_cmdline_never_allows() {
+    // Linux: the allowlisted script file, run through dash, does not allow dash.
+    let e = sha(entry("/home/u/allowed.sh"), "aa11");
+    let dash = with_cmdline(
+        proc("/usr/bin/dash"),
+        &["/usr/bin/dash", "/home/u/allowed.sh"],
+    );
+    assert_eq!(
+        script_target(&dash, LIN).as_deref(),
+        Some("/home/u/allowed.sh")
+    );
+    assert!(!allow_entry_matches(&e, &dash, LIN));
+
+    // Windows: cmd /c of an allowlisted .bat does not allow cmd.exe.
+    let e = entry("C:\\Users\\u\\ok.bat");
+    let cmd = with_cmdline(
+        proc("C:\\Windows\\System32\\cmd.exe"),
+        &["cmd.exe", "/c", "C:\\Users\\u\\ok.bat"],
+    );
+    assert!(!allow_entry_matches(&e, &cmd, WIN));
+
+    // An entry for the host program itself still rules on the host's own file:
+    // the command line neither grants nor takes away (script_target is block side only).
+    let e = sha(entry("/usr/bin/dash"), "aa11");
+    let dash_games = with_cmdline(proc("/usr/bin/dash"), &["/usr/bin/dash", "/home/u/game.sh"]);
+    assert!(allow_entry_matches(&e, &dash_games, LIN));
 }
 
 #[test]
