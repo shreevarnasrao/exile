@@ -101,11 +101,11 @@ fn list_in_use(state: &State, list_id: &str, now: Option<Millis>, boot_id: &str)
     })
 }
 
-/// True when every app in `smaller` has a path that is on `larger` (exact `AppEntry.path`).
-fn subset_by_path(smaller: &[AppEntry], larger: &[AppEntry]) -> bool {
-    smaller
-        .iter()
-        .all(|sought| larger.iter().any(|have| have.path == sought.path))
+/// True when every app in `smaller` is on `larger` as an identical entry. Comparing the whole
+/// entry matters: dropping a stored PE name or hash from an allowlist entry at the same path would
+/// let another exe at that path pass (lead review, R20).
+fn subset_of(smaller: &[AppEntry], larger: &[AppEntry]) -> bool {
+    smaller.iter().all(|sought| larger.contains(sought))
 }
 
 /// True when `new` is `old` with some entries removed, in the same order: only removals are
@@ -182,8 +182,8 @@ pub fn apply(
                 let strict_enough = match list.kind {
                     // A smaller allowlist blocks more apps; a larger blocklist blocks more
                     // (stricter only, R20). Name changes pass either way.
-                    ListKind::Allow => subset_by_path(&list.apps, &old.apps),
-                    ListKind::Block => subset_by_path(&old.apps, &list.apps),
+                    ListKind::Allow => subset_of(&list.apps, &old.apps),
+                    ListKind::Block => subset_of(&old.apps, &list.apps),
                 };
                 if !strict_enough {
                     return Err(LockError::Locked);

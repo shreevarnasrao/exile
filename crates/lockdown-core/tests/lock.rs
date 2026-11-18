@@ -960,3 +960,43 @@ fn r14_notifications() {
     );
     assert_eq!(state.generation, 2);
 }
+
+#[test]
+fn r52_in_use_list_edit_compares_whole_entries() {
+    // Regression (lead review): a same-path entry with fewer stored identity fields loosens the
+    // match, so it must count as an edit that is not stricter.
+    let mut state = base_state();
+    state.lists[1].apps[0].product_name = Some("Visual Studio Code".to_string());
+    state.lists[0].apps[0].sha256 = Some("ab".repeat(32));
+    for list_id in ["allow", "block"] {
+        assert_eq!(
+            lock::apply(
+                &mut state,
+                Change::StartNow {
+                    list_id: list_id.to_string(),
+                    minutes: 30,
+                    id: format!("now-{list_id}"),
+                },
+                Some(T),
+                BOOT
+            ),
+            Ok(())
+        );
+    }
+    let before = state.clone();
+
+    let mut allow = state.lists[1].clone();
+    allow.apps[0].product_name = None;
+    assert_eq!(
+        lock::apply(&mut state, Change::UpdateList { list: allow }, Some(T + 60_000), BOOT),
+        Err(LockError::Locked)
+    );
+
+    let mut block = state.lists[0].clone();
+    block.apps[0].sha256 = None;
+    assert_eq!(
+        lock::apply(&mut state, Change::UpdateList { list: block }, Some(T + 60_000), BOOT),
+        Err(LockError::Locked)
+    );
+    assert_eq!(state, before);
+}
