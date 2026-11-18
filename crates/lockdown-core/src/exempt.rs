@@ -204,7 +204,7 @@ fn under_dir(path: &str, dir: &str, sep: char) -> bool {
 
 /// The part of `path` after the last `\` or `/`.
 fn file_name_of(path: &str) -> &str {
-    match path.rfind(|c: char| c == '\\' || c == '/') {
+    match path.rfind(['\\', '/']) {
         Some(i) => &path[i + 1..],
         None => path,
     }
