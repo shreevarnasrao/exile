@@ -470,7 +470,7 @@ fn store(app: &App, ui: &LockdownUI) {
                 |st| {
                     st.enforcing_ids
                         .iter()
-                        .map(|id| list_name(s, id))
+                        .map(|id| crate::notices::label(s, id))
                         .collect::<Vec<_>>()
                         .join(", ")
                 },

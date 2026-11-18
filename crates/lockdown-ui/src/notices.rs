@@ -7,8 +7,8 @@ use lockdown_core::ipc::Status;
 use lockdown_core::model::{Settings, State};
 
 /// The name a block shows as: the list of the schedule behind the id, the list of the id
-/// itself, or the raw id when nothing matches.
-fn label(state: &State, id: &str) -> String {
+/// itself, or the raw id when nothing matches. The Status tab uses it for the active row too.
+pub fn label(state: &State, id: &str) -> String {
     let from_schedule = state
         .schedules
         .iter()

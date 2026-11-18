@@ -272,10 +272,13 @@ export component LockdownUI inherits Window {
             }
             ScrollView {
                 vertical-stretch: 1;
-                for app[i] in root.app-model: CheckBox {
-                    text: app.name;
-                    checked: app.checked;
-                    toggled => { root.app-toggled(i, self.checked); }
+                VerticalLayout {
+                    spacing: 8px;
+                    for app[i] in root.app-model: CheckBox {
+                        text: app.name;
+                        checked: app.checked;
+                        toggled => { root.app-toggled(i, self.checked); }
+                    }
                 }
             }
             Text { text: "Add an app from a file, or from the last session (R3, R4)"; font-size: 13px; }
@@ -425,16 +428,19 @@ export component LockdownUI inherits Window {
             Text { text: "Schedules (R16, R18)"; font-size: 18px; }
             ScrollView {
                 vertical-stretch: 1;
-                for s in root.sched-model: VerticalLayout {
+                VerticalLayout {
                     spacing: 4px;
-                    HorizontalLayout {
-                        Text { text: s.list; vertical-stretch: 0; }
-                        Rectangle {}
-                        Text { text: s.span; color: #9aa4b2; }
-                        Rectangle {}
-                        Text { text: s.repeat; color: #9aa4b2; }
+                    for s in root.sched-model: VerticalLayout {
+                        spacing: 4px;
+                        HorizontalLayout {
+                            Text { text: s.list; vertical-stretch: 0; }
+                            Rectangle {}
+                            Text { text: s.span; color: #9aa4b2; }
+                            Rectangle {}
+                            Text { text: s.repeat; color: #9aa4b2; }
+                        }
+                        Rectangle { background: #2a323c; height: 1px; }
                     }
-                    Rectangle { background: #2a323c; height: 1px; }
                 }
             }
             Text { text: "Repeat (R46)"; font-size: 16px; }
