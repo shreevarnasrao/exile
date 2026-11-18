@@ -54,6 +54,8 @@ pub struct Engine<P: Platform> {
     chrome_hashes: Vec<String>,
     /// Monotonic time of the last tick; -1 before the first tick.
     last_tick_mono: i64,
+    /// Set by `tick` when the monotonic clock jumped (resume from sleep); cleared by `set_anchor`.
+    resync_due: bool,
     /// Schedule ids whose block was running at the last tick, for the event transitions (R14).
     prev_enforcing: BTreeSet<String>,
     /// Schedule ids that were in a break at the last tick.
@@ -85,6 +87,7 @@ impl<P: Platform> Engine<P> {
             install_dir: install_dir.to_string(),
             chrome_hashes,
             last_tick_mono: -1,
+            resync_due: false,
             prev_enforcing: BTreeSet::new(),
             prev_break: BTreeSet::new(),
             last_saved_trusted: 0,
@@ -100,6 +103,7 @@ impl<P: Platform> Engine<P> {
             install_dir: install_dir.to_string(),
             chrome_hashes,
             last_tick_mono: -1,
+            resync_due: false,
             prev_enforcing: BTreeSet::new(),
             prev_break: BTreeSet::new(),
             last_saved_trusted: 0,
@@ -131,6 +135,7 @@ impl<P: Platform> Engine<P> {
     pub fn set_anchor(&mut self, a: Anchor) -> Vec<Event> {
         let before = self.trusted_now();
         self.anchor = Some(a);
+        self.resync_due = false;
         let now = self.trusted_now();
         let mut events = Vec::new();
         if before.is_none() && now.is_some() {
@@ -166,7 +171,9 @@ impl<P: Platform> Engine<P> {
             return true;
         }
         // A jump between two ticks: sleep or hibernate, never the PC clock (R27).
-        self.last_tick_mono >= 0 && mono - self.last_tick_mono > JUMP_MS
+        // A jump between two ticks (sleep or hibernate, never the PC clock, R27). `tick` records it,
+        // because the time thread polls less often than the tick runs.
+        self.resync_due || (self.last_tick_mono >= 0 && mono - self.last_tick_mono > JUMP_MS)
     }
 
     /// One loop step: snapshot, plan, act, update the recent list, emit events on transitions,
@@ -174,6 +181,9 @@ impl<P: Platform> Engine<P> {
     pub fn tick(&mut self) -> Vec<Event> {
         let mono = self.platform.mono_ms();
         let first_tick = self.last_tick_mono < 0;
+        if !first_tick && mono - self.last_tick_mono > JUMP_MS {
+            self.resync_due = true;
+        }
         self.last_tick_mono = mono;
 
         let mut events = Vec::new();
@@ -966,5 +976,33 @@ mod tests {
         // The outside-scope process would be blocked but is never touched.
         assert!(!e.platform.killed.contains(&22));
         assert!(!e.platform.minimized.contains(&22));
+    }
+
+    /// R52 regression (lead review): a resume jump seen by `tick` keeps a resync due until a new
+    /// anchor arrives, even after later ticks (the time thread polls less often than the tick).
+    #[test]
+    fn r52_resume_jump_survives_later_ticks() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let (store, load) = open_store(tmp.path());
+        let mut e = Engine::new(linux_platform(BOOT1, Vec::new()), store, load, INSTALL);
+        e.set_anchor(Anchor {
+            utc: T0,
+            mono: 1_000,
+            boot_id: BOOT1.to_string(),
+        });
+        e.platform.mono = 2_000;
+        e.tick();
+        assert!(!e.needs_time());
+        e.platform.mono = 2_000 + 120_000; // two minutes asleep
+        e.tick();
+        e.platform.mono += 500;
+        e.tick();
+        assert!(e.needs_time());
+        e.set_anchor(Anchor {
+            utc: T0 + 121_500,
+            mono: e.platform.mono,
+            boot_id: BOOT1.to_string(),
+        });
+        assert!(!e.needs_time());
     }
 }
