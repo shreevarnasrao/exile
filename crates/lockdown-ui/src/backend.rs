@@ -186,6 +186,7 @@ impl Backend for FakeBackend {
                     enforcing_ids: self.state.schedules.iter().map(|s| s.id.clone()).collect(),
                     in_break_ids: Vec::new(),
                     time_ok: false,
+                    tampered: false,
                 },
             },
             Request::Recent => Response::Recent {
