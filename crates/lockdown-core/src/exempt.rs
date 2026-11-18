@@ -211,7 +211,7 @@ fn file_name_of(path: &str) -> &str {
 }
 
 /// The file name to compare: `name` when the platform set it, else the file name of `path`.
-fn match_name<'a>(p: &'a ProcessInfo) -> &'a str {
+fn match_name(p: &ProcessInfo) -> &str {
     if p.name.is_empty() {
         file_name_of(&p.path)
     } else {
