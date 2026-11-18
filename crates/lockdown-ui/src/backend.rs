@@ -32,6 +32,25 @@ pub fn read_token() -> Result<String, BackendError> {
         .map_err(|e| BackendError::Pipe(format!("cannot read {}: {e}", path.display())))
 }
 
+/// The boot id of this boot (R8), the same value the service reads. Linux reads
+/// `/proc/sys/kernel/random/boot_id`, the service's own source (world-readable). Windows
+/// holds its boot id in an HKLM registry value; reading it needs an unsafe FFI call or a new
+/// dependency, and this crate has neither, so there the UI cannot know the id and hands the
+/// empty one the lock accepts (issue 1 of UX round 3).
+#[cfg(target_os = "linux")]
+pub fn boot_id() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// The Windows side of `boot_id` (see above): the empty id the lock accepts.
+#[cfg(not(target_os = "linux"))]
+pub fn boot_id() -> String {
+    String::new()
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum BackendError {
     /// The pipe is down, or the token cannot read.

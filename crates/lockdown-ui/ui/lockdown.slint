@@ -148,12 +148,17 @@ export component LockdownUI inherits Window {
     in-out property <string> work-min;
     in-out property <string> break-min;
 
-    // Start (R21, R31): the list picker, the minutes, and the two buttons, with the summary
-    // line of what the click will do (issue 4 of UX round 1).
+    // Start (R21, R31): the list picker, the Ends row of a start now (issue 1 of UX round
+    // 3: Lasts, Ends at, or Until restart, like the new-schedule form), and the two buttons,
+    // with the summary line of what the click will do (issue 4 of UX round 1).
     in-out property <[ListRow]> start-lists;
     in-out property <[string]> start-names;
     in-out property <int> start-index;
-    in-out property <string> start-minutes;
+    in-out property <int> start-end-kind;
+    in-out property <string> start-lasts-h;
+    in-out property <string> start-lasts-m;
+    in-out property <string> start-end-date;
+    in-out property <string> start-end-time;
     in-out property <string> start-summary;
 
     // Schedules (R16, R18, R46): the saved schedules as a table (issue 5), and the form of the
@@ -211,7 +216,11 @@ export component LockdownUI inherits Window {
     callback remove-chrome(int);
     callback work-min-changed(string);
     callback break-min-changed(string);
-    callback start-minutes-changed(string);
+    callback start-end-changed(int);
+    callback start-lasts-h-changed(string);
+    callback start-lasts-m-changed(string);
+    callback start-end-date-changed(string);
+    callback start-end-time-changed(string);
     callback confirm();
     callback cancel();
 
@@ -548,14 +557,75 @@ export component LockdownUI inherits Window {
                                 selected => { root.start-picked(self.current-index); }
                             }
                         }
+                        // The Ends row of a start now (issue 1 of UX round 3): the same
+                        // three choices the new-schedule form has.
                         FieldRow {
-                            label: "Minutes";
-                            LineEdit {
-                                text <=> root.start-minutes;
-                                placeholder-text: "minutes";
-                                accepted => { root.start-minutes-changed(self.text); }
-                                edited => { root.start-minutes-changed(self.text); }
+                            label: "Ends";
+                            ComboBox {
+                                model: [
+                                    "Lasts — hours and minutes from now",
+                                    "Ends at — a date and time",
+                                    "Until restart",
+                                ];
+                                current-index <=> root.start-end-kind;
+                                selected => { root.start-end-changed(self.current-index); }
                             }
+                        }
+                        if root.start-end-kind == 0: FieldRow {
+                            label: "Lasts";
+                            LineEdit {
+                                text <=> root.start-lasts-h;
+                                min-width: 70px;
+                                max-width: 110px;
+                                placeholder-text: "hours";
+                                accepted => { root.start-lasts-h-changed(self.text); }
+                                edited => { root.start-lasts-h-changed(self.text); }
+                            }
+                            Text {
+                                text: "h,";
+                                font-size: 14px;
+                                color: Palette.foreground;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.start-lasts-m;
+                                min-width: 70px;
+                                max-width: 110px;
+                                placeholder-text: "minutes";
+                                accepted => { root.start-lasts-m-changed(self.text); }
+                                edited => { root.start-lasts-m-changed(self.text); }
+                            }
+                            Text {
+                                text: "min";
+                                font-size: 14px;
+                                color: Palette.foreground;
+                                vertical-alignment: center;
+                            }
+                            // The spacer soaks the row's spare width (issue 6 of UX round 1).
+                            Rectangle { }
+                        }
+                        if root.start-end-kind == 1: FieldRow {
+                            label: "Ends at";
+                            LineEdit {
+                                text <=> root.start-end-date;
+                                min-width: 150px;
+                                max-width: 190px;
+                                placeholder-text: "end date, YYYY-MM-DD";
+                                accepted => { root.start-end-date-changed(self.text); }
+                                edited => { root.start-end-date-changed(self.text); }
+                            }
+                            LineEdit {
+                                text <=> root.start-end-time;
+                                min-width: 90px;
+                                max-width: 110px;
+                                placeholder-text: "end time, HH:MM";
+                                accepted => { root.start-end-time-changed(self.text); }
+                                edited => { root.start-end-time-changed(self.text); }
+                            }
+                            Rectangle { }
+                        }
+                        if root.start-end-kind == 2: Muted {
+                            text: "The block holds until the machine restarts.";
                         }
                         // UX round 2, issue 4: Start now is the main action; Test mode is a
                         // plain button next to it.

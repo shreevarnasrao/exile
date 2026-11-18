@@ -104,6 +104,23 @@ fn parse_lasts(s: &str, max: i64) -> Option<i64> {
     ((0..=max).contains(&v)).then_some(v)
 }
 
+/// The minutes of a `StartNow` (R21): a whole count from 1 to 525600, what the lock accepts
+/// (one minute to one year).
+fn parse_start_minutes(s: &str) -> Option<u32> {
+    let m = s.trim().parse::<u32>().ok()?;
+    ((1..=525_600).contains(&m)).then_some(m)
+}
+
+/// The Start tab's "Lasts" total (issue 1 of UX round 3): the hours and minutes fields give
+/// the minutes a `StartNow` runs, the same caps the new-schedule form's Lasts fields have,
+/// and at least one minute in all.
+fn parse_start_lasts(h: &str, m: &str) -> Option<u32> {
+    let hh = parse_lasts(h, 2_000)?;
+    let mm = parse_lasts(m, 1_439)?;
+    let total = hh.checked_mul(60)?.checked_add(mm)?;
+    u32::try_from(total).ok().filter(|t| (1..=525_600).contains(t))
+}
+
 /// `YYYY-MM-DD`.
 fn parse_date(s: &str) -> Option<(i32, u32, u32)> {
     let (y, rest) = s.trim().split_once('-')?;
@@ -199,13 +216,13 @@ pub fn start_summary(
     work: &str,
     brk: &str,
 ) -> String {
-    match parse_minutes(minutes) {
+    match parse_start_minutes(minutes) {
         Some(m) => {
             let until = crate::backend::ist_clock_words(now + i64::from(m) * 60_000, use_24h);
             let breaks = breaks_words(work, brk);
             format!("Blocks the apps in {list} for {m} minutes, until {until} IST.{breaks}")
         }
-        None => "Pick the minutes first: a count from 1 to 120.".to_string(),
+        None => "Pick the length first: a count of minutes from 1 to 525600.".to_string(),
     }
 }
 
@@ -244,7 +261,17 @@ pub struct AppVM {
     pub sched_end_time: String,
     pub work_min: String,
     pub break_min: String,
-    pub minutes: String,
+    /// The Ends row of the Start tab (issue 1 of UX round 3), the same three choices the
+    /// new-schedule form has: 0 = Lasts (hours and minutes from now, sent as
+    /// `Change::StartNow { minutes }`), 1 = Ends at (an IST date and time), 2 = Until
+    /// restart. Kinds 1 and 2 send `Change::AddSchedule` that starts at the trusted now.
+    pub start_end_kind: usize,
+    /// The "Lasts" fields of the Start tab: hours and minutes counted from now.
+    pub start_lasts_h: String,
+    pub start_lasts_m: String,
+    /// The "Ends at" fields of the Start tab: an IST date (YYYY-MM-DD) and time (HH:MM).
+    pub start_end_date: String,
+    pub start_end_time: String,
     /// The repeat picker of the Schedules tab (R46): 0 no repeat, 1 daily, 2 weekdays.
     pub repeat_kind: usize,
     /// The seven weekdays of the repeat, Monday first (R46).
@@ -310,7 +337,11 @@ impl AppVM {
             new_list_kind: 0,
             work_min,
             break_min,
-            minutes: "60".to_string(),
+            start_end_kind: 0,
+            start_lasts_h: "1".to_string(),
+            start_lasts_m: "0".to_string(),
+            start_end_date: format!("{ey:04}-{emo:02}-{ed:02}"),
+            start_end_time: format!("{:02}:{:02}", etod / 3_600_000, (etod % 3_600_000) / 60_000),
             repeat_kind: 0,
             repeat_days: [true, true, true, true, true, false, false],
             repeat_until: default_repeat_until(now_millis()),
@@ -840,8 +871,11 @@ impl AppVM {
         }
     }
 
-    /// The start summary of the Start tab: the chosen list, the minutes, and the Breaks tab
-    /// in one line. The end is the chosen minute count from now, in the settings' clock.
+    /// The summary line of the Start tab (issue 4 of UX round 1, issue 1 of UX round 3):
+    /// it follows the Ends choice. `Lasts` says the minutes and the end clock, `Ends at`
+    /// says the friendly end, `Until restart` says the restart, and the Breaks tab's span
+    /// rides in every one. The clock to count from is the trusted now (R23), or the wall
+    /// clock before the first status lands.
     pub fn start_summary_text(&self) -> String {
         let list = self
             .state
@@ -849,14 +883,35 @@ impl AppVM {
             .get(self.start_index)
             .map(|l| l.name.as_str())
             .unwrap_or("the picked list");
-        start_summary(
-            list,
-            &self.minutes,
-            now_millis(),
-            self.state.settings.use_24h,
-            &self.work_min,
-            &self.break_min,
-        )
+        let now = self.trusted_now().unwrap_or_else(now_millis);
+        let use_24h = self.state.settings.use_24h;
+        let breaks = breaks_words(&self.work_min, &self.break_min);
+        match self.start_end_kind {
+            2 => format!("Blocks the apps in {list} until the next restart.{breaks}"),
+            1 => match (parse_date(&self.start_end_date), parse_time(&self.start_end_time)) {
+                (Some((y, mo, d)), Some((h, mi))) => {
+                    format!(
+                        "Blocks the apps in {list} until {}.{breaks}",
+                        friendly(ist::from_ist(y, mo, d, h, mi), now, use_24h)
+                    )
+                }
+                _ => "The end needs a date as YYYY-MM-DD and a time as HH:MM.".to_string(),
+            },
+            _ => match self.start_lasts_minutes() {
+                Some(m) => start_summary(
+                    list,
+                    &m.to_string(),
+                    now,
+                    use_24h,
+                    &self.work_min,
+                    &self.break_min,
+                ),
+                None => {
+                    "The end needs hours and minutes as numbers, at least one minute."
+                        .to_string()
+                }
+            },
+        }
     }
 
     /// The summary line of the Schedules form (issue 1 of UX round 2): its list, its
@@ -994,27 +1049,110 @@ impl AppVM {
         self.start_index = (i.clamp(0, 128) as usize).min(self.state.lists.len() - 1);
     }
 
-    pub fn set_minutes(&mut self, s: String) {
-        self.minutes = s;
+    // The Ends row of the Start tab (issue 1 of UX round 3): the same three choices the
+    // new-schedule form's Ends row has.
+
+    pub fn set_start_end_kind(&mut self, i: i32) {
+        self.start_end_kind = i.clamp(0, 2) as usize;
     }
 
-    /// R21: a block now, at most 120 minutes, with the list. It cannot be undone, so it waits
-    /// for the confirm (R19). The Duration tab only sets the end rule of a new schedule, so a
-    /// Start now carries no end rule; the service decides the ends (R21 reads like a schedule).
+    pub fn set_start_lasts_h(&mut self, s: String) {
+        self.start_lasts_h = s;
+    }
+
+    pub fn set_start_lasts_m(&mut self, s: String) {
+        self.start_lasts_m = s;
+    }
+
+    pub fn set_start_end_date(&mut self, s: String) {
+        self.start_end_date = s;
+    }
+
+    pub fn set_start_end_time(&mut self, s: String) {
+        self.start_end_time = s;
+    }
+
+    /// The Start tab's Lasts total in minutes (R21): what Change::StartNow carries today.
+    pub fn start_lasts_minutes(&self) -> Option<u32> {
+        parse_start_lasts(&self.start_lasts_h, &self.start_lasts_m)
+    }
+
+    /// The trusted now of the live status (R23): `None` while no trusted time is known (R26).
+    fn trusted_now(&self) -> Option<Millis> {
+        self.status.as_ref().and_then(|st| st.trusted_now)
+    }
+
+    /// The Breaks tab's span when it stands (R9): the same validity the summary's words use
+    /// (`b < w`, both counts in range). `None` sends no breaks and reads "Breaks: none.".
+    fn breaks_now(&self) -> Option<Breaks> {
+        match (parse_minutes(&self.work_min), parse_minutes(&self.break_min)) {
+            (Some(w), Some(b)) if b < w => Some(Breaks {
+                work_min: w,
+                break_min: b,
+            }),
+            _ => None,
+        }
+    }
+
+    /// R21 with issue 1 of UX round 3: a block now on the chosen list, with the Starts tab's
+    /// own end. `Lasts` keeps `Change::StartNow { minutes }` as today. `Ends at` and
+    /// `Until restart` send `Change::AddSchedule` that starts at the trusted now
+    /// (status.trusted_now); with no trusted time nothing goes out (R26, fail closed), and
+    /// the same for an end the fields cannot give. The service keeps its own lock rules (R22).
+    /// Neither kind can be undone, so both wait for the confirm (R19). The boot id of an
+    /// Until-restart end comes from the backend; see `backend::boot_id`.
     pub fn start_now(&mut self) {
         let Some(list) = self.state.lists.get(self.start_index).cloned() else {
             self.message = Some("Pick a list first".to_string());
             return;
         };
-        let Some(minutes) = parse_minutes(&self.minutes) else {
-            self.message = Some("Minutes for Start now: a count from 5 to 120".to_string());
+        if self.start_end_kind == 0 {
+            let Some(minutes) = self.start_lasts_minutes() else {
+                self.message = Some(
+                    "Lasts needs hours and minutes as numbers, at least one minute in all."
+                        .to_string(),
+                );
+                return;
+            };
+            let start = now_millis();
+            self.save(Change::StartNow {
+                list_id: list.id,
+                minutes,
+                id: format!("now-{start}"),
+            });
+            return;
+        }
+        let Some(t) = self.trusted_now() else {
+            self.message =
+                Some("Start now waits for the trusted time: none is known yet.".to_string());
             return;
         };
-        let start = now_millis();
-        self.save(Change::StartNow {
-            list_id: list.id,
-            minutes,
-            id: format!("now-{start}"),
+        let end = if self.start_end_kind == 1 {
+            match (parse_date(&self.start_end_date), parse_time(&self.start_end_time)) {
+                (Some((y, mo, d)), Some((h, mi))) => {
+                    EndRule::At { end: ist::from_ist(y, mo, d, h, mi) }
+                }
+                _ => {
+                    self.message = Some(
+                        "Ends at needs the date as YYYY-MM-DD and the time as HH:MM".to_string(),
+                    );
+                    return;
+                }
+            }
+        } else {
+            EndRule::UntilRestart { boot_id: crate::backend::boot_id() }
+        };
+        self.save(Change::AddSchedule {
+            schedule: Schedule {
+                id: format!("now-{t}"),
+                list_id: list.id,
+                start: t,
+                end,
+                repeat: None,
+                breaks: self.breaks_now(),
+                test_mode: false,
+                cancelled: false,
+            },
         });
     }
 
@@ -1698,6 +1836,178 @@ mod tests {
             summary.ends_with("IST. Breaks: 5 minutes after every 25."),
             "got {summary}"
         );
+    }
+
+    /// A state with one list and a trusted now, for the Start tab's end rows.
+    fn state_one_list_trusted(now: Millis) -> State {
+        State {
+            lists: vec![AppList {
+                id: "l1".into(),
+                name: "Coding".into(),
+                kind: ListKind::Allow,
+                apps: Vec::new(),
+            }],
+            last_trusted: Some(now),
+            ..State::default()
+        }
+    }
+
+    #[test]
+    fn r21_start_now_until_restart_sends_schedule() {
+        // Start now with the "Until restart" end (R21, R8; issue 1 of UX round 3): the
+        // confirm still comes first (R19), and the send is one Change::AddSchedule that
+        // starts at the trusted now and ends at the next restart, with the boot id the
+        // backend reads.
+        let now = ist::from_ist(2026, 11, 19, 15, 0);
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list_trusted(now));
+        vm.refresh();
+        assert_eq!(
+            vm.trusted_now(),
+            Some(now),
+            "the fake mirrors the trusted now"
+        );
+        vm.set_start_end_kind(2);
+        vm.start_now();
+        assert_eq!(
+            vm.confirm_text(),
+            Some(CONFIRM_TEXT),
+            "Start now still waits for the confirm"
+        );
+        vm.cancel();
+        {
+            let fake = vm.backend.as_any_mut().downcast_ref::<FakeBackend>().unwrap();
+            assert!(
+                !fake.sent.iter().any(|r| matches!(r, Request::Change { .. })),
+                "cancel sends nothing"
+            );
+        }
+        vm.start_now();
+        vm.confirm();
+        let sc = {
+            let fake = vm.backend.as_any_mut().downcast_ref::<FakeBackend>().unwrap();
+            let Some(Request::Change { change: Change::AddSchedule { schedule } }) =
+                fake.sent.last()
+            else {
+                panic!("the send was one AddSchedule, got {:?}", fake.sent.last());
+            };
+            schedule.clone()
+        };
+        assert_eq!(sc.list_id, "l1");
+        assert_eq!(sc.start, now, "the schedule starts at the trusted now");
+        assert_eq!(
+            sc.end,
+            EndRule::UntilRestart { boot_id: crate::backend::boot_id() },
+            "the block ends at the next restart, as the backend read the boot id"
+        );
+        assert!(!sc.test_mode, "Start now is a real block, not a test (R31)");
+        assert!(sc.repeat.is_none());
+        lockdown_core::schedule::validate(&sc, true)
+            .expect("the core accepts a start-now schedule");
+        vm.refresh();
+        assert_eq!(vm.state.schedules.len(), 1);
+        // The summary line follows the choice (issue 1 of UX round 3), with the Breaks tab.
+        assert_eq!(
+            vm.start_summary_text(),
+            "Blocks the apps in Coding until the next restart. Breaks: 5 minutes after every 25."
+        );
+        // With no trusted time nothing goes out (R26, fail closed).
+        let mut no_time = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        no_time.refresh();
+        no_time.set_start_end_kind(2);
+        no_time.start_now();
+        assert_eq!(
+            no_time.message.as_deref(),
+            Some("Start now waits for the trusted time: none is known yet."),
+        );
+        assert!(!no_time.confirm_needed(), "nothing waits to be sent");
+    }
+
+    #[test]
+    fn r21_start_now_ends_at_sends_schedule() {
+        // Start now with the "Ends at" end (R21, R7; issue 1 of UX round 3): one
+        // Change::AddSchedule that starts at the trusted now and ends at the chosen IST
+        // date and time, after the same confirm (R19).
+        let now = ist::from_ist(2026, 11, 19, 15, 0);
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list_trusted(now));
+        vm.refresh();
+        vm.set_start_end_kind(1);
+        vm.set_start_end_date("2026-11-19".to_string());
+        vm.set_start_end_time("17:30".to_string());
+        vm.start_now();
+        assert_eq!(
+            vm.confirm_text(),
+            Some(CONFIRM_TEXT),
+            "Start now still waits for the confirm"
+        );
+        vm.confirm();
+        let sc = {
+            let fake = vm.backend.as_any_mut().downcast_ref::<FakeBackend>().unwrap();
+            let Some(Request::Change { change: Change::AddSchedule { schedule } }) =
+                fake.sent.last()
+            else {
+                panic!("the send was one AddSchedule, got {:?}", fake.sent.last());
+            };
+            schedule.clone()
+        };
+        assert_eq!(sc.start, now, "the schedule starts at the trusted now");
+        assert_eq!(
+            sc.end,
+            EndRule::At { end: ist::from_ist(2026, 11, 19, 17, 30) },
+            "the block ends at the chosen IST instant (R7)"
+        );
+        lockdown_core::schedule::validate(&sc, true)
+            .expect("the core accepts a start-now schedule");
+        vm.refresh();
+        assert_eq!(vm.state.schedules.len(), 1);
+        // The summary follows the choice and repeats no zone: the tab already says
+        // "Times are IST." (issues 1 and 4 of UX round 3).
+        assert_eq!(
+            vm.start_summary_text(),
+            "Blocks the apps in Coding until Today 5:30 PM. Breaks: 5 minutes after every 25."
+        );
+        // Bad end fields refuse and send nothing.
+        vm.set_start_end_time("late".to_string());
+        vm.start_now();
+        assert!(
+            matches!(vm.message.as_deref(), Some(m) if m.contains("HH:MM")),
+            "got {:?}",
+            vm.message
+        );
+        assert!(!vm.confirm_needed(), "nothing waits to be sent");
+    }
+
+    #[test]
+    fn r21_start_now_lasts_sends_minutes() {
+        // The Start tab's "Lasts" (issue 1 of UX round 3): the hours and minutes send one
+        // Change::StartNow { minutes }, counted in full, after the same confirm (R19).
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        vm.refresh();
+        vm.set_start_lasts_h("1".to_string());
+        vm.set_start_lasts_m("30".to_string());
+        vm.start_now();
+        assert_eq!(
+            vm.confirm_text(),
+            Some(CONFIRM_TEXT),
+            "Start now still waits for the confirm"
+        );
+        vm.confirm();
+        let fake = vm.backend.as_any_mut().downcast_ref::<FakeBackend>().unwrap();
+        let Some(Request::Change { change: Change::StartNow { minutes, .. } }) = fake.sent.last()
+        else {
+            panic!("the send was one StartNow, got {:?}", fake.sent.last());
+        };
+        assert_eq!(*minutes, 90, "one hour and thirty minutes count as 90");
+        // Hours and minutes that give no length refuse and send nothing.
+        let mut empty = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        empty.refresh();
+        empty.set_start_lasts_h(String::new());
+        empty.start_now();
+        assert!(
+            matches!(empty.message.as_deref(), Some(m) if m.contains("hours and minutes")),
+            "got {:?}",
+            empty.message
+        );
+        assert!(!empty.confirm_needed(), "nothing waits to be sent");
     }
 
     #[test]
