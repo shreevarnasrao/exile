@@ -61,7 +61,8 @@ fn apply_change<P: Platform>(e: &mut Engine<P>, change: Change) -> Response {
     }
     let before = e.state.clone();
     let boot_id = e.platform.boot_id();
-    match lock::apply(&mut e.state, change, e.trusted_now(), &boot_id) {
+    let now = e.trusted_now();
+    match lock::apply(&mut e.state, change, now, &boot_id) {
         Ok(()) => {
             if e.store.save(&e.state).is_err() {
                 e.state = before;
