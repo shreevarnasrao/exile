@@ -118,7 +118,9 @@ fn parse_start_lasts(h: &str, m: &str) -> Option<u32> {
     let hh = parse_lasts(h, 2_000)?;
     let mm = parse_lasts(m, 1_439)?;
     let total = hh.checked_mul(60)?.checked_add(mm)?;
-    u32::try_from(total).ok().filter(|t| (1..=525_600).contains(t))
+    u32::try_from(total)
+        .ok()
+        .filter(|t| (1..=525_600).contains(t))
 }
 
 /// `YYYY-MM-DD`.
@@ -901,7 +903,10 @@ impl AppVM {
         let breaks = breaks_words(&self.work_min, &self.break_min);
         match self.start_end_kind {
             2 => format!("Blocks the apps in {list} until the next restart.{breaks}"),
-            1 => match (parse_date(&self.start_end_date), parse_time(&self.start_end_time)) {
+            1 => match (
+                parse_date(&self.start_end_date),
+                parse_time(&self.start_end_time),
+            ) {
                 (Some((y, mo, d)), Some((h, mi))) => {
                     format!(
                         "Blocks the apps in {list} until {}.{breaks}",
@@ -919,10 +924,7 @@ impl AppVM {
                     &self.work_min,
                     &self.break_min,
                 ),
-                None => {
-                    "The end needs hours and minutes as numbers, at least one minute."
-                        .to_string()
-                }
+                None => "The end needs hours and minutes as numbers, at least one minute.".to_string(),
             },
         }
     }
@@ -1098,7 +1100,10 @@ impl AppVM {
     /// The Breaks tab's span when it stands (R9): the same validity the summary's words use
     /// (`b < w`, both counts in range). `None` sends no breaks and reads "Breaks: none.".
     fn breaks_now(&self) -> Option<Breaks> {
-        match (parse_minutes(&self.work_min), parse_minutes(&self.break_min)) {
+        match (
+            parse_minutes(&self.work_min),
+            parse_minutes(&self.break_min),
+        ) {
             (Some(w), Some(b)) if b < w => Some(Breaks {
                 work_min: w,
                 break_min: b,
@@ -1141,10 +1146,13 @@ impl AppVM {
             return;
         };
         let end = if self.start_end_kind == 1 {
-            match (parse_date(&self.start_end_date), parse_time(&self.start_end_time)) {
-                (Some((y, mo, d)), Some((h, mi))) => {
-                    EndRule::At { end: ist::from_ist(y, mo, d, h, mi) }
-                }
+            match (
+                parse_date(&self.start_end_date),
+                parse_time(&self.start_end_time),
+            ) {
+                (Some((y, mo, d)), Some((h, mi))) => EndRule::At {
+                    end: ist::from_ist(y, mo, d, h, mi),
+                },
                 _ => {
                     self.message = Some(
                         "Ends at needs the date as YYYY-MM-DD and the time as HH:MM".to_string(),
@@ -1153,7 +1161,9 @@ impl AppVM {
                 }
             }
         } else {
-            EndRule::UntilRestart { boot_id: crate::backend::boot_id() }
+            EndRule::UntilRestart {
+                boot_id: crate::backend::boot_id(),
+            }
         };
         self.save(Change::AddSchedule {
             schedule: Schedule {
@@ -1900,7 +1910,10 @@ mod tests {
         // starts at the trusted now and ends at the next restart, with the boot id the
         // backend reads.
         let now = ist::from_ist(2026, 11, 19, 15, 0);
-        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list_trusted(now));
+        let mut vm = AppVM::new(
+            Box::new(FakeBackend::default()),
+            state_one_list_trusted(now),
+        );
         vm.refresh();
         assert_eq!(
             vm.trusted_now(),
@@ -1916,18 +1929,30 @@ mod tests {
         );
         vm.cancel();
         {
-            let fake = vm.backend.as_any_mut().downcast_ref::<FakeBackend>().unwrap();
+            let fake = vm
+                .backend
+                .as_any_mut()
+                .downcast_ref::<FakeBackend>()
+                .unwrap();
             assert!(
-                !fake.sent.iter().any(|r| matches!(r, Request::Change { .. })),
+                !fake
+                    .sent
+                    .iter()
+                    .any(|r| matches!(r, Request::Change { .. })),
                 "cancel sends nothing"
             );
         }
         vm.start_now();
         vm.confirm();
         let sc = {
-            let fake = vm.backend.as_any_mut().downcast_ref::<FakeBackend>().unwrap();
-            let Some(Request::Change { change: Change::AddSchedule { schedule } }) =
-                fake.sent.last()
+            let fake = vm
+                .backend
+                .as_any_mut()
+                .downcast_ref::<FakeBackend>()
+                .unwrap();
+            let Some(Request::Change {
+                change: Change::AddSchedule { schedule },
+            }) = fake.sent.last()
             else {
                 panic!("the send was one AddSchedule, got {:?}", fake.sent.last());
             };
@@ -1937,7 +1962,9 @@ mod tests {
         assert_eq!(sc.start, now, "the schedule starts at the trusted now");
         assert_eq!(
             sc.end,
-            EndRule::UntilRestart { boot_id: crate::backend::boot_id() },
+            EndRule::UntilRestart {
+                boot_id: crate::backend::boot_id()
+            },
             "the block ends at the next restart, as the backend read the boot id"
         );
         assert!(!sc.test_mode, "Start now is a real block, not a test (R31)");
@@ -1969,7 +1996,10 @@ mod tests {
         // Change::AddSchedule that starts at the trusted now and ends at the chosen IST
         // date and time, after the same confirm (R19).
         let now = ist::from_ist(2026, 11, 19, 15, 0);
-        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list_trusted(now));
+        let mut vm = AppVM::new(
+            Box::new(FakeBackend::default()),
+            state_one_list_trusted(now),
+        );
         vm.refresh();
         vm.set_start_end_kind(1);
         vm.set_start_end_date("2026-11-19".to_string());
@@ -1982,9 +2012,14 @@ mod tests {
         );
         vm.confirm();
         let sc = {
-            let fake = vm.backend.as_any_mut().downcast_ref::<FakeBackend>().unwrap();
-            let Some(Request::Change { change: Change::AddSchedule { schedule } }) =
-                fake.sent.last()
+            let fake = vm
+                .backend
+                .as_any_mut()
+                .downcast_ref::<FakeBackend>()
+                .unwrap();
+            let Some(Request::Change {
+                change: Change::AddSchedule { schedule },
+            }) = fake.sent.last()
             else {
                 panic!("the send was one AddSchedule, got {:?}", fake.sent.last());
             };
@@ -1993,7 +2028,9 @@ mod tests {
         assert_eq!(sc.start, now, "the schedule starts at the trusted now");
         assert_eq!(
             sc.end,
-            EndRule::At { end: ist::from_ist(2026, 11, 19, 17, 30) },
+            EndRule::At {
+                end: ist::from_ist(2026, 11, 19, 17, 30)
+            },
             "the block ends at the chosen IST instant (R7)"
         );
         lockdown_core::schedule::validate(&sc, true)
@@ -2032,8 +2069,14 @@ mod tests {
             "Start now still waits for the confirm"
         );
         vm.confirm();
-        let fake = vm.backend.as_any_mut().downcast_ref::<FakeBackend>().unwrap();
-        let Some(Request::Change { change: Change::StartNow { minutes, .. } }) = fake.sent.last()
+        let fake = vm
+            .backend
+            .as_any_mut()
+            .downcast_ref::<FakeBackend>()
+            .unwrap();
+        let Some(Request::Change {
+            change: Change::StartNow { minutes, .. },
+        }) = fake.sent.last()
         else {
             panic!("the send was one StartNow, got {:?}", fake.sent.last());
         };
@@ -2065,7 +2108,10 @@ mod tests {
         assert_eq!(vm.sched_lasts_m, "15");
         assert_eq!(vm.def_end_kind, 0, "the default end opens on Lasts");
         vm.set_def_end_kind(1);
-        assert_eq!(vm.start_end_kind, 2, "the Start tab switches to Until restart");
+        assert_eq!(
+            vm.start_end_kind, 2,
+            "the Start tab switches to Until restart"
+        );
         assert_eq!(vm.sched_end_kind, 2, "the new-schedule form switches too");
         assert!(!vm.confirm_needed(), "a default change sends nothing");
         vm.set_def_end_kind(0);
