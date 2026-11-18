@@ -16,6 +16,9 @@
 ; aborts with the plain message.
 
 Unicode true
+; The 64-bit stub: `file` then reports PE32+ (R49's own check asserts this), and the
+; HKLM Run value and the uninstall key land in the native (not Wow6432Node) view.
+Target amd64-unicode
 SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
