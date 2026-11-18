@@ -29,6 +29,10 @@ remote='set -u
 safe=$1; shift
 d=~/lockdown/$safe
 mkdir -p "$d"
+touch "$d"
+# Keep the VM clean by itself: drop branch checkouts unused for 2 days, and their bundles.
+find ~/lockdown -mindepth 1 -maxdepth 1 -type d ! -name bundles ! -name "$safe" -mtime +2 -exec rm -rf {} + 2>/dev/null
+find ~/lockdown/bundles -type f -mtime +2 -delete 2>/dev/null
 cd "$d" || exit 70
 [ -d .git ] || git init -q .
 git fetch -q -f ~/lockdown/bundles/$safe.bundle "+refs/heads/*:refs/remotes/b/*" || exit 70
