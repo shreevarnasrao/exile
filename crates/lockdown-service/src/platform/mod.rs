@@ -1,4 +1,6 @@
-//! OS layer. Each OS module provides the same functions; the core makes every decision.
+//! OS layer. Each OS module provides the same `Platform`; the core makes every decision.
+
+pub mod api;
 
 #[cfg(windows)]
 mod windows;

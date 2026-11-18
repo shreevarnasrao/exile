@@ -5,6 +5,7 @@ members = [
   "crates/lockdown-service",
   "crates/lockdown-ui",
   "crates/lockdown-ctl",
+  "crates/lockdown-client",
   "crates/ld-fixture",
 ]
 
@@ -23,6 +24,7 @@ sha2 = "0.10"
 hex = "0.4"
 rand = "0.8"
 lockdown-core = { path = "crates/lockdown-core" }
+lockdown-client = { path = "crates/lockdown-client" }
 
 [profile.release]
 opt-level = "z"

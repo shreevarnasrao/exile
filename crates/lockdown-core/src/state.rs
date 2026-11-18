@@ -1,4 +1,5 @@
-//! Signed state (R35). File text: `{"mac":"<hex HMAC-SHA256>","body":<State JSON>}`.
+//! Signed state (R35). File text: line 1 is `LDS1 <hex HMAC-SHA256 of the body bytes>`, then `\n`,
+//! then the body: compact `State` JSON. The MAC covers the exact body bytes.
 
 use crate::model::State;
 
