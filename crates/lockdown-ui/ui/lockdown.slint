@@ -2,7 +2,7 @@
 // the R42 order; every control sits in the tab order and activates on Enter (R50). The panes only
 // show state: every save goes out as an ipc::Request through a callback, and the core judges.
 
-import { Button, CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
 
 export struct AppRow {
     name: string,
@@ -46,7 +46,7 @@ export component LockdownUI inherits Window {
     height: 600px;
     min-width: 640px;
     min-height: 480px;
-    background: #14181d;
+    background: Palette.background;
 
 
     // R42: the tab titles in order, for the view-model test.
@@ -160,14 +160,15 @@ export component LockdownUI inherits Window {
         // The pipe banner (R37): the window keeps working while the service is down.
         if root.service-text != "": Text {
             text: root.service-text;
-            color: #ff9a9a;
-            font-size: 15px;
+            color: Palette.foreground;
+            font-size: 14px;
             horizontal-alignment: center;
         }
 
         if root.tab-index == 0: VerticalLayout {
             spacing: 12px;
-            Text { text: "Settings"; font-size: 18px; }
+            Text { text: "Settings"; font-size: 18px;
+            font-weight: 600; }
             CheckBox {
                 text: "Use the 24-hour clock";
                 checked <=> root.use-24h;
@@ -203,15 +204,15 @@ export component LockdownUI inherits Window {
             // The one-line reason of the disabled controls (R22).
             if root.service-locked: Text {
                 text: "Locked: quit, uninstall, protection off and the looser switches wait until every block ends.";
-                color: #d8b04a;
-                font-size: 13px;
+                color: Palette.foreground;
+                font-size: 14px;
                 wrap: word-wrap;
             }
             Text { text: "Chrome"; font-size: 16px; }
             Text {
                 text: "The Chrome installs you may still use while an allow list runs.";
-                font-size: 13px;
-                color: #9aa4b2;
+                font-size: 14px;
+                color: Palette.alternate-foreground;
                 wrap: word-wrap;
             }
             for p[i] in root.chrome-paths: HorizontalLayout {
@@ -225,8 +226,8 @@ export component LockdownUI inherits Window {
             Text {
                 text: "No Chrome path is allowed.";
                 visible: root.chrome-paths.length == 0;
-                font-size: 13px;
-                color: #9aa4b2;
+                font-size: 14px;
+                color: Palette.alternate-foreground;
             }
             HorizontalLayout {
                 spacing: 8px;
@@ -266,7 +267,8 @@ export component LockdownUI inherits Window {
 
         if root.tab-index == 1: VerticalLayout {
             spacing: 12px;
-            Text { text: "Lists (one list is a named set of apps)"; font-size: 18px; }
+            Text { text: "Lists (one list is a named set of apps)"; font-size: 18px;
+            font-weight: 600; }
             ComboBox {
                 model: root.list-names;
                 current-index <=> root.list-index;
@@ -283,7 +285,7 @@ export component LockdownUI inherits Window {
                     }
                 }
             }
-            Text { text: "Add an app from a file, or from the last session"; font-size: 13px; }
+            Text { text: "Add an app from a file, or from the last session"; font-size: 14px; }
             LineEdit {
                 text <=> root.exe-path;
                 placeholder-text: "C:\\apps\\app.exe or /usr/bin/app";
@@ -336,7 +338,8 @@ export component LockdownUI inherits Window {
 
         if root.tab-index == 2: VerticalLayout {
             spacing: 12px;
-            Text { text: "Duration"; font-size: 18px; }
+            Text { text: "Duration"; font-size: 18px;
+            font-weight: 600; }
             Text { text: "The end of the next block, in IST"; }
             ComboBox {
                 model: [ "Timer — at a date and time (IST)", "Until restart" ];
@@ -362,15 +365,16 @@ export component LockdownUI inherits Window {
             }
             Text {
                 text: "Timer waits for the date and the time; Until restart waits for the boot.";
-                font-size: 13px;
-                color: #9aa4b2;
+                font-size: 14px;
+                color: Palette.alternate-foreground;
                 wrap: word-wrap;
             }
         }
 
         if root.tab-index == 3: VerticalLayout {
             spacing: 12px;
-            Text { text: "Breaks"; font-size: 18px; }
+            Text { text: "Breaks"; font-size: 18px;
+            font-weight: 600; }
             Text {
                 text: "The block does not enforce for the break minutes; it enforces again after. The break never moves a block end later.";
                 wrap: word-wrap;
@@ -391,7 +395,8 @@ export component LockdownUI inherits Window {
 
         if root.tab-index == 4: VerticalLayout {
             spacing: 12px;
-            Text { text: "Start"; font-size: 18px; }
+            Text { text: "Start"; font-size: 18px;
+            font-weight: 600; }
             ComboBox {
                 model: root.start-names;
                 current-index <=> root.start-index;
@@ -405,7 +410,7 @@ export component LockdownUI inherits Window {
             }
             Text {
                 text: "The end comes from the Duration tab; the breaks come from the Breaks tab.";
-                font-size: 13px;
+                font-size: 14px;
             }
             HorizontalLayout {
                 spacing: 8px;
@@ -420,14 +425,15 @@ export component LockdownUI inherits Window {
             }
             Text {
                 text: "Test mode lasts 5 to 10 minutes and you can cancel it at any time.";
-                font-size: 13px;
+                font-size: 14px;
                 wrap: word-wrap;
             }
         }
 
         if root.tab-index == 5: VerticalLayout {
             spacing: 12px;
-            Text { text: "Schedules"; font-size: 18px; }
+            Text { text: "Schedules"; font-size: 18px;
+            font-weight: 600; }
             ScrollView {
                 vertical-stretch: 1;
                 VerticalLayout {
@@ -437,11 +443,11 @@ export component LockdownUI inherits Window {
                         HorizontalLayout {
                             Text { text: s.list; vertical-stretch: 0; }
                             Rectangle {}
-                            Text { text: s.span; color: #9aa4b2; }
+                            Text { text: s.span; color: Palette.alternate-foreground; }
                             Rectangle {}
-                            Text { text: s.repeat; color: #9aa4b2; }
+                            Text { text: s.repeat; color: Palette.alternate-foreground; }
                         }
-                        Rectangle { background: #2a323c; height: 1px; }
+                        Rectangle { background: Palette.alternate-background; height: 1px; }
                     }
                 }
             }
@@ -468,7 +474,7 @@ export component LockdownUI inherits Window {
             }
             Text {
                 text: "A new schedule takes the minutes of the Duration and Breaks tabs. A repeat needs a last date and one occurrence lasts at most 24 hours. A saved schedule is fixed, so the save cannot be undone.";
-                font-size: 13px;
+                font-size: 14px;
                 wrap: word-wrap;
             }
             HorizontalLayout {
@@ -482,34 +488,35 @@ export component LockdownUI inherits Window {
 
         if root.tab-index == 6: VerticalLayout {
             spacing: 12px;
-            Text { text: "Status"; font-size: 18px; }
+            Text { text: "Status"; font-size: 18px;
+            font-weight: 600; }
             // The tampered banner (R35): the exact vm words.
             if root.status-row.tampered: Rectangle {
-                background: #6b2b2b;
+                background: Palette.accent-background;
                 border-radius: 4px;
                 min-height: 44px;
                 Text {
                     text: root.status-row.tampered-text;
-                    color: #ffd9d9;
+                    color: Palette.background;
                     font-size: 14px;
                     wrap: word-wrap;
                 }
             }
             // The locked banner (R22): it lists what is locked now.
             if root.status-row.locked: Rectangle {
-                background: #2b3a6b;
+                background: Palette.alternate-background;
                 border-radius: 4px;
                 min-height: 44px;
                 Text {
                     text: root.status-row.locked-text;
-                    color: #d9e2ff;
+                    color: Palette.foreground;
                     font-size: 14px;
                     wrap: word-wrap;
                 }
             }
-            Text { text: "Locked"; visible: root.status-row.locked; color: #d9e2ff; }
+            Text { text: "Locked"; visible: root.status-row.locked; color: Palette.foreground; }
             Text { text: "Trusted time: " + root.status-row.trusted; wrap: word-wrap; }
-            Text { text: root.status-row.time-label; color: #9aa4b2; }
+            Text { text: root.status-row.time-label; color: Palette.alternate-foreground; }
             Text { text: "Active blocks: " + root.status-row.active; wrap: word-wrap; }
             Text { text: "Scheduled: " + root.status-row.scheduled; wrap: word-wrap; }
             Text { text: "In break: " + root.status-row.in-break; wrap: word-wrap; }
@@ -526,22 +533,22 @@ export component LockdownUI inherits Window {
             Text {
                 text: "No allow list enforces now.";
                 visible: root.enforcing-apps.length == 0;
-                font-size: 13px;
-                color: #9aa4b2;
+                font-size: 14px;
+                color: Palette.alternate-foreground;
             }
             Text { text: "Notices"; font-size: 16px; }
             Text {
                 text: root.notice-text;
                 visible: root.notice-text != "";
-                font-size: 13px;
-                color: #9aa4b2;
+                font-size: 14px;
+                color: Palette.alternate-foreground;
                 wrap: word-wrap;
             }
             Text {
                 text: "No notices yet.";
                 visible: root.notice-text == "";
-                font-size: 13px;
-                color: #9aa4b2;
+                font-size: 14px;
+                color: Palette.alternate-foreground;
             }
         }
     }
@@ -550,23 +557,24 @@ export component LockdownUI inherits Window {
         y: parent.height - 36px;
         x: 16px;
         text: root.message;
-        color: #d8b04a;
+        color: Palette.foreground;
         font-size: 14px;
     }
 
     if root.confirm-shown: Rectangle {
         width: root.width;
         height: root.height;
-        background: #00000056;
+        background: Palette.foreground.with-alpha(0.35);
         Rectangle {
             width: 360px;
             height: 150px;
-            background: #ffffff;
+            background: Palette.alternate-background;
             border-radius: 8px;
             Text {
                 text: root.confirm-text;
-                color: #000000;
+                color: Palette.foreground;
                 font-size: 18px;
+            font-weight: 600;
                 y: 20px;
                 x: 16px;
                 width: parent.width - 32px;
