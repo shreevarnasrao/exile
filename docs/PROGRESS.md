@@ -100,3 +100,10 @@ Issues for round 2, most important first:
 5. Text sizes are mixed on the Status tab (12 px and 14 px); "Notices" heading differs from the other headings.
 6. Lists: "Add recent app" uses the path field; it should pick from the recent apps.
 7. Settings: "When a blocked app starts" repeats its own label; an empty gap in the Chrome section.
+
+## 19 Nov 2026, services green on both systems
+
+- T20B (Windows service) and T17 (fixture) merged. Lead fixes, each with a test: uninstall fails closed when the service does not answer (kill-then-uninstall step in r22); admins and users may start the service, and `ensure` reports access denied; a dev-escape service always scopes to the fixture folder (the SCM gave it no env, so it had no scope); a service log in the data dir; r33 no longer races the tick. Laptop: r22, r33, r36 pass and leave nothing behind.
+- Full CI on `dev`: Windows 156 tests and Linux 108 tests pass; release build and the r40 string check pass. Sizes: lockdownd.exe 1644 KB, lockdown.exe 8830 KB, lockdownctl.exe 282 KB.
+- `vm-run.sh` and `win-run.sh` now drop branch checkouts unused for 2 days (a full VM disk stopped a run).
+- Running: T24 packages, UX round 2, T23 end-to-end tests.
