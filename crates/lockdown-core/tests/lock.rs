@@ -1,0 +1,962 @@
+//! Core tests for the lock: R14, R18, R20, R21, R22, R28, R31.
+//!
+//! `Change` has no operation that edits a saved schedule (only AddSchedule and RemoveSchedule),
+//! which is what R18 fixes by construction.
+
+use lockdown_core::lock::{self, Change, LockError};
+use lockdown_core::model::{
+    AppEntry, AppList, BlockAction, EndRule, ListKind, Millis, Repeat, Schedule, Settings, State,
+};
+use lockdown_core::schedule;
+
+const MIN: Millis = 60_000;
+const DAY: Millis = 86_400_000;
+const T: Millis = 1_795_400_000_000;
+const BOOT: &str = "boot-1";
+const CHROME_A: &str = "C:/Program Files/Google/Chrome/Application/chrome.exe";
+const CHROME_B: &str = "C:/Users/shree/AppData/Local/Google/Chrome Beta/chrome.exe";
+
+fn app(path: &str) -> AppEntry {
+    AppEntry {
+        path: path.to_string(),
+        name: path.rsplit(['/', '\\']).next().unwrap_or(path).to_string(),
+        original_filename: None,
+        product_name: None,
+        sha256: None,
+    }
+}
+
+fn list(id: &str, name: &str, kind: ListKind, paths: &[&str]) -> AppList {
+    AppList {
+        id: id.to_string(),
+        name: name.to_string(),
+        kind,
+        apps: paths.iter().map(|p| app(p)).collect(),
+    }
+}
+
+fn sched(id: &str, list_id: &str, start: Millis, end: Millis) -> Schedule {
+    Schedule {
+        id: id.to_string(),
+        list_id: list_id.to_string(),
+        start,
+        end: EndRule::At { end },
+        repeat: None,
+        breaks: None,
+        test_mode: false,
+        cancelled: false,
+    }
+}
+
+/// One blocklist and one allowlist, no schedules, generation 0.
+fn base_state() -> State {
+    State {
+        generation: 0,
+        settings: Settings::default(),
+        lists: vec![
+            list("block", "Games", ListKind::Block, &["C:/Games/game.exe"]),
+            list(
+                "allow",
+                "Coding",
+                ListKind::Allow,
+                &["C:/Tools/code.exe", "C:/Tools/git.exe"],
+            ),
+        ],
+        schedules: Vec::new(),
+        recent: Vec::new(),
+        last_trusted: None,
+    }
+}
+
+/// Locked by a block that is running right now.
+fn active_locked() -> State {
+    let mut state = base_state();
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::StartNow {
+                list_id: "block".to_string(),
+                minutes: 30,
+                id: "now".to_string()
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    state
+}
+
+/// Locked by a schedule that only starts later.
+fn future_locked() -> State {
+    let mut state = base_state();
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::AddSchedule {
+                schedule: sched("later", "block", T + 10 * MIN, T + 40 * MIN)
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    state
+}
+
+#[test]
+fn r18_saved_schedule_is_fixed() {
+    let mut state = base_state();
+    let future = sched("future", "block", T + 10 * MIN, T + 40 * MIN);
+    let active = sched("active", "block", T - 5 * MIN, T + 20 * MIN);
+    let mut repeat = sched("repeat", "block", T, T + 60 * MIN);
+    repeat.repeat = Some(Repeat::Daily { until: T + 2 * DAY });
+    for s in [&future, &active, &repeat] {
+        assert_eq!(
+            lock::apply(
+                &mut state,
+                Change::AddSchedule {
+                    schedule: s.clone()
+                },
+                Some(T),
+                BOOT
+            ),
+            Ok(())
+        );
+    }
+    // A future, an active and a repeating schedule are fixed until they end. Unknown trusted
+    // time (now None) is fail closed for an At-rule schedule.
+    for now in [Some(T), None] {
+        for id in ["future", "active", "repeat"] {
+            assert_eq!(
+                lock::apply(
+                    &mut state,
+                    Change::RemoveSchedule { id: id.to_string() },
+                    now,
+                    BOOT
+                ),
+                Err(LockError::ScheduleFixed)
+            );
+        }
+    }
+    assert_eq!(state.schedules.len(), 3);
+    // After each has ended, removal works.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::RemoveSchedule {
+                id: "active".to_string()
+            },
+            Some(T + 20 * MIN),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::RemoveSchedule {
+                id: "future".to_string()
+            },
+            Some(T + 40 * MIN),
+            BOOT
+        ),
+        Ok(())
+    );
+    // The last daily occurrence ends one hour after its start on the second day.
+    let last_end = T + DAY + 60 * MIN;
+    assert!(
+        !schedule::has_ended(&repeat, last_end - 1, BOOT),
+        "the repeating schedule is still running a minute earlier"
+    );
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::RemoveSchedule {
+                id: "repeat".to_string()
+            },
+            Some(last_end),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert!(state.schedules.is_empty());
+
+    // With trusted time unknown, an UntilRestart end on an older boot is provably over; on the
+    // current boot it is not (fail closed, R26, R27).
+    let past_boot = Schedule {
+        end: EndRule::UntilRestart {
+            boot_id: "old-boot".to_string(),
+        },
+        ..sched("past", "block", T, T)
+    };
+    let this_boot = Schedule {
+        end: EndRule::UntilRestart {
+            boot_id: BOOT.to_string(),
+        },
+        ..sched("cur", "block", T, T)
+    };
+    let mut probe = base_state();
+    assert!(!lock::is_locked(&probe, None, BOOT));
+    assert_eq!(
+        lock::apply(
+            &mut probe,
+            Change::AddSchedule {
+                schedule: past_boot
+            },
+            None,
+            BOOT
+        ),
+        Ok(())
+    );
+    assert!(!lock::is_locked(&probe, None, BOOT));
+    assert_eq!(
+        lock::apply(
+            &mut probe,
+            Change::RemoveSchedule {
+                id: "past".to_string()
+            },
+            None,
+            BOOT
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        lock::apply(
+            &mut probe,
+            Change::AddSchedule {
+                schedule: this_boot
+            },
+            None,
+            BOOT
+        ),
+        Ok(())
+    );
+    assert!(lock::is_locked(&probe, Some(T), BOOT));
+    assert!(lock::is_locked(&probe, None, BOOT));
+    assert_eq!(
+        lock::apply(
+            &mut probe,
+            Change::RemoveSchedule {
+                id: "cur".to_string()
+            },
+            None,
+            BOOT
+        ),
+        Err(LockError::ScheduleFixed)
+    );
+    // After the restart (the boot id differs) the block has ended and the schedule can go.
+    assert_eq!(
+        lock::apply(
+            &mut probe,
+            Change::RemoveSchedule {
+                id: "cur".to_string()
+            },
+            Some(T),
+            "next-boot"
+        ),
+        Ok(())
+    );
+    assert!(!lock::is_locked(&probe, None, BOOT));
+}
+
+#[test]
+fn r20_stricter_only() {
+    let mut state = base_state();
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::StartNow {
+                list_id: "block".to_string(),
+                minutes: 30,
+                id: "now".to_string()
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::AddSchedule {
+                schedule: sched("later", "allow", T + 10 * MIN, T + 30 * MIN)
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert!(lock::is_locked(&state, Some(T), BOOT));
+
+    // In use: a smaller allowlist (stricter) passes, a larger one fails.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::UpdateList {
+                list: list("allow", "Coding", ListKind::Allow, &["C:/Tools/code.exe"])
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::UpdateList {
+                list: list(
+                    "allow",
+                    "Coding",
+                    ListKind::Allow,
+                    &[
+                        "C:/Tools/code.exe",
+                        "C:/Tools/git.exe",
+                        "C:/Tools/browser.exe"
+                    ]
+                )
+            },
+            Some(T),
+            BOOT
+        ),
+        Err(LockError::Locked)
+    );
+    // In use: a larger blocklist (stricter) passes, a smaller one fails.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::UpdateList {
+                list: list(
+                    "block",
+                    "Games",
+                    ListKind::Block,
+                    &["C:/Games/game.exe", "C:/Games/game2.exe"]
+                )
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::UpdateList {
+                list: list("block", "Games", ListKind::Block, &["C:/Games/game2.exe"])
+            },
+            Some(T),
+            BOOT
+        ),
+        Err(LockError::Locked)
+    );
+    // In use: the kind may not change.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::UpdateList {
+                list: list(
+                    "block",
+                    "Games",
+                    ListKind::Allow,
+                    &["C:/Games/game.exe", "C:/Games/game2.exe"]
+                )
+            },
+            Some(T),
+            BOOT
+        ),
+        Err(LockError::Locked)
+    );
+    // In use: a name change is allowed.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::UpdateList {
+                list: list(
+                    "block",
+                    "Games evening",
+                    ListKind::Block,
+                    &["C:/Games/game.exe", "C:/Games/game2.exe"]
+                )
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+
+    // A list no schedule uses can be edited freely, also while locked, and a new list can be
+    // created while locked.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::CreateList {
+                list: list("spare", "Spare", ListKind::Block, &[])
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::UpdateList {
+                list: list(
+                    "spare",
+                    "Spare time",
+                    ListKind::Allow,
+                    &["C:/Anything/x.exe"]
+                )
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    // A list in use cannot be deleted; a free list can.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::DeleteList {
+                id: "block".to_string()
+            },
+            Some(T),
+            BOOT
+        ),
+        Err(LockError::Locked)
+    );
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::DeleteList {
+                id: "spare".to_string()
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        state
+            .lists
+            .iter()
+            .map(|l| l.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["block", "allow"]
+    );
+}
+
+#[test]
+fn r21_start_now() {
+    let mut state = base_state();
+    // Trusted time is needed.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::StartNow {
+                list_id: "block".to_string(),
+                minutes: 30,
+                id: "n1".to_string()
+            },
+            None,
+            BOOT
+        ),
+        Err(LockError::Invalid("trusted time unknown".to_string()))
+    );
+    // 0 minutes and past one year are refused.
+    for minutes in [0, 525_601] {
+        assert_eq!(
+            lock::apply(
+                &mut state,
+                Change::StartNow {
+                    list_id: "block".to_string(),
+                    minutes,
+                    id: "n1".to_string()
+                },
+                Some(T),
+                BOOT
+            ),
+            Err(LockError::Invalid(
+                "minutes must be 1 to 525600".to_string()
+            ))
+        );
+    }
+    // The list must exist.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::StartNow {
+                list_id: "ghost".to_string(),
+                minutes: 30,
+                id: "n1".to_string()
+            },
+            Some(T),
+            BOOT
+        ),
+        Err(LockError::NotFound)
+    );
+    // A working StartNow: the schedule is active at once, with the chosen end.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::StartNow {
+                list_id: "block".to_string(),
+                minutes: 30,
+                id: "n1".to_string()
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert_eq!(state.generation, 1);
+    let added = &state.schedules[0];
+    assert_eq!(
+        added,
+        &Schedule {
+            id: "n1".to_string(),
+            list_id: "block".to_string(),
+            start: T,
+            end: EndRule::At { end: T + 30 * MIN },
+            repeat: None,
+            breaks: None,
+            test_mode: false,
+            cancelled: false,
+        }
+    );
+    assert!(schedule::is_enforcing(added, T + MIN, BOOT));
+    assert!(lock::is_locked(&state, Some(T), BOOT));
+    // The id must be new.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::StartNow {
+                list_id: "block".to_string(),
+                minutes: 30,
+                id: "n1".to_string()
+            },
+            Some(T + MIN),
+            BOOT
+        ),
+        Err(LockError::Invalid(
+            "a schedule with this id already exists".to_string()
+        ))
+    );
+}
+
+#[test]
+fn r22_locked_actions_fail() {
+    type LooseningOp = Box<dyn Fn(&State) -> Change>;
+
+    // Every loosening action, built from the state it runs on.
+    let loosening_ops: Vec<LooseningOp> = vec![
+        Box::new(|_| Change::Quit),
+        Box::new(|_| Change::Uninstall),
+        Box::new(move |s: &State| Change::UpdateSettings {
+            settings: Settings {
+                protection_on: false,
+                ..s.settings.clone()
+            },
+        }),
+        Box::new(move |_: &State| Change::UpdateList {
+            list: list("block", "Games", ListKind::Block, &[]),
+        }),
+        Box::new(move |s: &State| Change::UpdateSettings {
+            settings: Settings {
+                block_task_manager: false,
+                ..s.settings.clone()
+            },
+        }),
+        Box::new(move |s: &State| Change::UpdateSettings {
+            settings: Settings {
+                action: BlockAction::Minimize,
+                ..s.settings.clone()
+            },
+        }),
+        Box::new(move |s: &State| Change::UpdateSettings {
+            settings: Settings {
+                chrome_allowed: vec![app(CHROME_A), app(CHROME_B)],
+                ..s.settings.clone()
+            },
+        }),
+        Box::new(move |_: &State| Change::AllowChrome {
+            entry: app(CHROME_B),
+        }),
+    ];
+
+    // Every loosening action fails while locked, with an active block in the first setup and a
+    // future-only schedule in the second.
+    let with_chrome = |mut s: State| {
+        s.settings.chrome_allowed = vec![app(CHROME_A)];
+        s
+    };
+    let setups = [
+        (with_chrome(active_locked()), "active block"),
+        (with_chrome(future_locked()), "future schedule"),
+    ];
+    for (setup, label) in setups {
+        for op in &loosening_ops {
+            let before = setup.clone();
+            let mut work = before.clone();
+            let res = lock::apply(&mut work, op(&before), Some(T), BOOT);
+            assert!(res.is_err(), "{label}: this change must fail while locked");
+            assert_eq!(
+                work, before,
+                "{label}: the state is unchanged after a failure"
+            );
+            assert_eq!(
+                work.generation, before.generation,
+                "{label}: the generation is unchanged after a failure"
+            );
+        }
+    }
+
+    // Removing a Chrome entry is stricter, so it passes while locked.
+    let mut work = with_chrome(active_locked());
+    let mut stripped = work.settings.clone();
+    stripped.chrome_allowed.clear();
+    assert_eq!(
+        lock::apply(
+            &mut work,
+            Change::UpdateSettings { settings: stripped },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert!(work.settings.chrome_allowed.is_empty());
+    assert_eq!(work.generation, 2);
+
+    // When nothing is scheduled, all the same actions succeed.
+    let mut state = base_state();
+    assert_eq!(
+        state.generation, 0,
+        "the setups above ran on their own copies"
+    );
+    for op in &loosening_ops {
+        let change = op(&state);
+        assert_eq!(lock::apply(&mut state, change, Some(T), BOOT), Ok(()));
+    }
+    assert!(!state.settings.protection_on);
+    assert!(!state.settings.block_task_manager);
+    assert_eq!(state.settings.action, BlockAction::Minimize);
+    assert_eq!(
+        state.settings.chrome_allowed,
+        vec![app(CHROME_A), app(CHROME_B)]
+    );
+    assert_eq!(
+        state
+            .lists
+            .iter()
+            .find(|l| l.id == "block")
+            .map(|l| l.apps.len()),
+        Some(0),
+        "the loosened list edit went through when nothing was scheduled"
+    );
+    assert_eq!(
+        state.generation, 6,
+        "Quit and Uninstall do not bump the generation"
+    );
+}
+
+#[test]
+fn r28_chrome_blocked_by_default() {
+    let chrome = app(CHROME_A);
+
+    // While a test-mode block runs, Chrome cannot be added.
+    let mut state = base_state();
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::StartTest {
+                list_id: "block".to_string(),
+                minutes: 5,
+                id: "t".to_string()
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    let before = state.clone();
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::AllowChrome {
+                entry: chrome.clone()
+            },
+            Some(T),
+            BOOT
+        ),
+        Err(LockError::Locked)
+    );
+    assert_eq!(state, before);
+
+    // After the test block is cancelled, the lock is gone and Chrome can be added.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::CancelTest {
+                id: "t".to_string()
+            },
+            None,
+            BOOT
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::AllowChrome {
+                entry: chrome.clone()
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert_eq!(state.settings.chrome_allowed, vec![chrome.clone()]);
+    assert_eq!(state.generation, 3);
+    // A second add of the same path does not duplicate the entry, and still counts as a save.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::AllowChrome {
+                entry: chrome.clone()
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert_eq!(state.settings.chrome_allowed, vec![chrome]);
+    assert_eq!(state.generation, 4);
+
+    // With no block at all, from a fresh state, it works.
+    let mut empty = base_state();
+    assert_eq!(
+        lock::apply(
+            &mut empty,
+            Change::AllowChrome {
+                entry: app(CHROME_A)
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert_eq!(empty.settings.chrome_allowed.len(), 1);
+    // A running test-mode block also blocks the add; at the deadline the block has ended by
+    // itself and the add works.
+    assert_eq!(
+        lock::apply(
+            &mut empty,
+            Change::StartTest {
+                list_id: "block".to_string(),
+                minutes: 5,
+                id: "t2".to_string()
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        lock::apply(
+            &mut empty,
+            Change::AllowChrome {
+                entry: app(CHROME_B)
+            },
+            Some(T + 5 * MIN - 1),
+            BOOT
+        ),
+        Err(LockError::Locked)
+    );
+    assert_eq!(
+        lock::apply(
+            &mut empty,
+            Change::AllowChrome {
+                entry: app(CHROME_B)
+            },
+            Some(T + 5 * MIN),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert_eq!(empty.settings.chrome_allowed.len(), 2);
+}
+
+#[test]
+fn r31_test_mode_cancel() {
+    let mut state = base_state();
+    // Test mode lasts 5 to 10 minutes: 4 and 11 are refused.
+    for minutes in [4, 11] {
+        assert_eq!(
+            lock::apply(
+                &mut state,
+                Change::StartTest {
+                    list_id: "block".to_string(),
+                    minutes,
+                    id: "t1".to_string()
+                },
+                Some(T),
+                BOOT
+            ),
+            Err(LockError::Invalid(
+                "test mode lasts 5 to 10 minutes".to_string()
+            ))
+        );
+    }
+    // A test block needs trusted time.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::StartTest {
+                list_id: "block".to_string(),
+                minutes: 5,
+                id: "t1".to_string()
+            },
+            None,
+            BOOT
+        ),
+        Err(LockError::Invalid("trusted time unknown".to_string()))
+    );
+    // A 5-minute test block starts and runs toward its deadline, but does not lock.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::StartTest {
+                list_id: "block".to_string(),
+                minutes: 5,
+                id: "t1".to_string()
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert_eq!(state.generation, 1);
+    assert!(state.schedules[0].test_mode);
+    assert!(!state.schedules[0].cancelled);
+    assert!(schedule::is_enforcing(&state.schedules[0], T + MIN, BOOT));
+    assert!(!lock::is_locked(&state, Some(T), BOOT));
+    assert_eq!(
+        lock::apply(&mut state, Change::Quit, Some(T), BOOT),
+        Ok(()),
+        "a test-mode block does not lock Quit"
+    );
+    assert_eq!(state.generation, 1, "Quit changes nothing");
+
+    // Cancelling the test block works and ends it at once.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::CancelTest {
+                id: "t1".to_string()
+            },
+            Some(T + MIN),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert!(state.schedules[0].cancelled);
+    assert_eq!(state.generation, 2);
+    assert!(!schedule::is_enforcing(
+        &state.schedules[0],
+        T + 2 * MIN,
+        BOOT
+    ));
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::CancelTest {
+                id: "t1".to_string()
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(()),
+        "cancelling a cancelled test block is fine"
+    );
+
+    // A cancelled test block counts as ended and can be removed.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::RemoveSchedule {
+                id: "t1".to_string()
+            },
+            None,
+            BOOT
+        ),
+        Ok(())
+    );
+
+    // Cancel on a normal block is refused.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::StartNow {
+                list_id: "block".to_string(),
+                minutes: 30,
+                id: "n1".to_string()
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::CancelTest {
+                id: "n1".to_string()
+            },
+            Some(T),
+            BOOT
+        ),
+        Err(LockError::NotTestMode)
+    );
+    assert!(!state.schedules.iter().any(|s| s.id == "n1" && s.cancelled));
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::CancelTest {
+                id: "ghost".to_string()
+            },
+            Some(T),
+            BOOT
+        ),
+        Err(LockError::NotFound)
+    );
+}
+
+#[test]
+fn r14_notifications() {
+    let mut state = active_locked();
+
+    let mut quiet = state.settings.clone();
+    quiet.notify_block_start = false;
+    quiet.notify_break_start = false;
+    quiet.notify_break_end = false;
+    quiet.notify_block_end = false;
+    quiet.use_24h = true;
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::UpdateSettings { settings: quiet },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert!(!state.settings.notify_block_start);
+    assert!(!state.settings.notify_break_start);
+    assert!(!state.settings.notify_break_end);
+    assert!(!state.settings.notify_block_end);
+    assert!(
+        state.settings.protection_on,
+        "notice switches must not touch enforcement (R14)"
+    );
+    assert_eq!(state.generation, 2);
+}
