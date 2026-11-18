@@ -29,6 +29,7 @@ mod fake {
                 enforcing_ids: Vec::new(),
                 in_break_ids: Vec::new(),
                 time_ok: true,
+                tampered: false,
             },
         }
     }
