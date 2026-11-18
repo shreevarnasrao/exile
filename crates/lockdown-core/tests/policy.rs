@@ -263,19 +263,11 @@ fn r17_overlap_union() {
     let mut st = state();
     st.lists.push(allow_list(
         "a",
-        &[
-            r"C:\Apps\a\a.exe",
-            r"C:\Apps\b\b.exe",
-            r"C:\Apps\c\c.exe",
-        ],
+        &[r"C:\Apps\a\a.exe", r"C:\Apps\b\b.exe", r"C:\Apps\c\c.exe"],
     ));
     st.lists.push(allow_list(
         "d",
-        &[
-            r"C:\Apps\b\b.exe",
-            r"C:\Apps\c\c.exe",
-            r"C:\Apps\d\d.exe",
-        ],
+        &[r"C:\Apps\b\b.exe", r"C:\Apps\c\c.exe", r"C:\Apps\d\d.exe"],
     ));
     st.schedules.push(sched("s1", "a", at(9, 0), at(12, 0)));
     st.schedules.push(sched("s2", "d", at(11, 0), at(18, 0)));
@@ -305,10 +297,8 @@ fn r17_overlap_union() {
 
     // (b) An allowlist {a,b} plus a blocklist {b} active together: b is blocked, a allowed.
     let mut st2 = state();
-    st2.lists.push(allow_list(
-        "ab",
-        &[r"C:\Apps\a\a.exe", r"C:\Apps\b\b.exe"],
-    ));
+    st2.lists
+        .push(allow_list("ab", &[r"C:\Apps\a\a.exe", r"C:\Apps\b\b.exe"]));
     st2.lists.push(block_list("b", &[r"C:\Apps\b\b.exe"]));
     st2.schedules.push(sched("s1", "ab", at(9, 0), at(12, 0)));
     st2.schedules.push(sched("s2", "b", at(9, 0), at(12, 0)));
@@ -321,16 +311,10 @@ fn r17_overlap_union() {
     let mut st3 = state();
     st3.lists.push(allow_list(
         "a",
-        &[
-            r"C:\Apps\a\a.exe",
-            r"C:\Apps\b\b.exe",
-            r"C:\Apps\c\c.exe",
-        ],
+        &[r"C:\Apps\a\a.exe", r"C:\Apps\b\b.exe", r"C:\Apps\c\c.exe"],
     ));
-    st3.lists.push(allow_list(
-        "d",
-        &[r"C:\Apps\b\b.exe", r"C:\Apps\d\d.exe"],
-    ));
+    st3.lists
+        .push(allow_list("d", &[r"C:\Apps\b\b.exe", r"C:\Apps\d\d.exe"]));
     st3.schedules.push(sched("s1", "a", at(9, 0), at(12, 0)));
     st3.schedules.push(sched("s2", "d", at(12, 0), at(18, 0)));
     let mut ip = input(&st3);
@@ -521,10 +505,7 @@ fn r12_minimize_or_close() {
     // The same block with the action set to Close: every blocked process is killed.
     st.settings.action = BlockAction::Close;
     let ip = input(&st);
-    assert_eq!(
-        plan(&ip, &procs),
-        vec![Action::Kill(11), Action::Kill(22)],
-    );
+    assert_eq!(plan(&ip, &procs), vec![Action::Kill(11), Action::Kill(22)],);
 }
 
 // ---------------------------------------------------------------- r26
@@ -536,8 +517,7 @@ fn r12_minimize_or_close() {
 fn r26_offline_does_not_end_early() {
     let mut st = state();
     st.lists.push(block_list("g", &[r"C:\Games\game.exe"]));
-    st.schedules
-        .push(sched("old", "g", at(1, 0), at(2, 0)));
+    st.schedules.push(sched("old", "g", at(1, 0), at(2, 0)));
     let game = proc(r"C:\Games\game.exe");
     assert_eq!(decide(&input(&st), &game), Verdict::Block);
     // With time known and past the end, the same block is over.
@@ -546,7 +526,9 @@ fn r26_offline_does_not_end_early() {
     assert_eq!(decide(&known, &game), Verdict::Allow);
 
     let mut test_only = state();
-    test_only.lists.push(block_list("g", &[r"C:\Games\game.exe"]));
+    test_only
+        .lists
+        .push(block_list("g", &[r"C:\Games\game.exe"]));
     let mut t = sched("t", "g", at(1, 0), at(1, 5));
     t.test_mode = true;
     test_only.schedules.push(t);
