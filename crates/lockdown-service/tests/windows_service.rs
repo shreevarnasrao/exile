@@ -256,6 +256,20 @@ fn wait_for_token(limit: Duration) -> String {
     }
 }
 
+/// After a restart the service writes a new token: read it again until the pipe answers.
+fn reconnect(limit: Duration) -> PipeClient {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Ok(text) = std::fs::read_to_string(token_path()) {
+            if let Ok(client) = PipeClient::try_connect(text.trim()) {
+                return client;
+            }
+        }
+        assert!(Instant::now() < deadline, "the restarted service never answered");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
 fn wait_for_pipe(token: &str, limit: Duration) -> PipeClient {
     let deadline = Instant::now() + limit;
     loop {
@@ -550,6 +564,30 @@ fn r22_locked_actions_fail() {
         text.contains("RUNNING"),
         "the service must still be RUNNING while locked (R22): {text}"
     );
+
+    // R52 regression (lead review): killing the service and uninstalling at once must not
+    // pass. Before the fix, an unreachable pipe counted as "not locked".
+    let pid = service_pid().expect("the service runs");
+    let _ = Command::new("taskkill.exe")
+        .args(["/F", "/PID", &pid.to_string()])
+        .output();
+    let out = run_lockdownd(&["uninstall"]);
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "uninstall right after killing the service must fail while locked: {}",
+        out_text(&out)
+    );
+    assert!(
+        Command::new("sc.exe")
+            .args(["query", SERVICE])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false),
+        "the service must still be installed"
+    );
+    let mut client = reconnect(Duration::from_secs(90));
+    wait_time_ready(&mut client);
 
     // The escape cancels the young block (R40), and then the real uninstall passes (R22).
     assert_eq!(client.call(&Request::DevEscape), Response::Ok);

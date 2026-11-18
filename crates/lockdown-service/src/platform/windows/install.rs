@@ -188,32 +188,60 @@ pub fn ensure() -> i32 {
 }
 
 /// `lockdownd uninstall` (R22): refuse while locked through the pipe, then remove everything.
+///
+/// Fail closed (lead review): a service that does not answer is not proof that no block runs,
+/// because an admin can kill the service process and run `uninstall` before the SCM restarts
+/// it. So an unreachable service is started again and asked for up to 30 s. Only when no
+/// saved state exists at all (a fresh or never-started install) may an unreachable service be
+/// removed.
 pub fn uninstall() -> i32 {
-    // R22 goes through the pipe first: a locked machine refuses here, with exit 3.
-    // An unreachable service is not a locked one: the service runs blocks only while
-    // it answers, so fall through and remove the install.
-    let refused = match read_token() {
-        Ok(token) => match PipeClient::connect(&token) {
-            Ok(mut client) => match client.call(&Request::Change {
-                change: Change::Uninstall,
-            }) {
-                Ok(Response::Ok) => false,
-                Ok(answer) => {
-                    eprintln!("lockdownd uninstall: the service refused: {answer:?}");
-                    true
-                }
-                Err(_) => false,
-            },
-            Err(_) => false,
-        },
-        Err(_) => false,
-    };
-    if refused {
-        return 3;
+    let deadline = Instant::now() + UNINSTALL_WAIT;
+    loop {
+        match ask_uninstall() {
+            Some(true) => break,
+            Some(false) => return 3,
+            None if !has_saved_state(&data_dir()) => break,
+            None if Instant::now() >= deadline => {
+                eprintln!(
+                    "lockdownd uninstall: the Lockdown service does not answer and saved blocks \
+                     may exist; start the service and try again"
+                );
+                return 4;
+            }
+            None => {
+                let _ = ensure();
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
     }
     remove_install(&data_dir());
     println!("uninstalled {SERVICE_NAME}");
     0
+}
+
+/// How long `uninstall` waits for an unreachable service to come back.
+const UNINSTALL_WAIT: Duration = Duration::from_secs(30);
+
+/// Ask the service whether uninstall is allowed: `Some(true)` yes, `Some(false)` refused (any
+/// answer other than Ok, an error reply included), `None` the service cannot be reached.
+fn ask_uninstall() -> Option<bool> {
+    let token = read_token().ok()?;
+    let mut client = PipeClient::connect(&token).ok()?;
+    match client.call(&Request::Change {
+        change: Change::Uninstall,
+    }) {
+        Ok(Response::Ok) => Some(true),
+        Ok(answer) => {
+            eprintln!("lockdownd uninstall: the service refused: {answer:?}");
+            Some(false)
+        }
+        Err(_) => None,
+    }
+}
+
+/// True when the data dir holds a saved state copy (R35 file names).
+fn has_saved_state(dir: &Path) -> bool {
+    dir.join("state.lds").exists() || dir.join("state.bak.lds").exists()
 }
 
 /// `lockdownd uninstall-check`: 0 when not locked, 3 when locked, 4 when unreachable.
