@@ -8,6 +8,13 @@ license.workspace = true
 name = "lockdown"
 path = "src/main.rs"
 
+# R13: times are shown with lockdown_core::ist. R34: the window sends ipc::Request values
+# on the pipe (or in memory with --fake). R42: the tabs, the dialog text, and the title.
 [dependencies]
 lockdown-core.workspace = true
 serde_json.workspace = true
+lockdown-client = { path = "../lockdown-client" }
+slint = "1.19"
+
+[build-dependencies]
+slint-build = "1.19"
