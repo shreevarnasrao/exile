@@ -49,6 +49,8 @@ export component LockdownUI inherits Window {
     in-out property <string> confirm-text;
     // The one-line message under the panes.
     in-out property <string> message;
+    // The pipe banner (R37): the standing text while the service is not reachable.
+    in-out property <string> service-text;
 
     // Settings (R10 to R14): the switches of model::Settings.
     in-out property <bool> use-24h;
@@ -136,6 +138,14 @@ export component LockdownUI inherits Window {
                 text: t;
                 clicked => { root.tab-picked(i); }
             }
+        }
+
+        // The pipe banner (R37): the window keeps working while the service is down.
+        if root.service-text != "": Text {
+            text: root.service-text;
+            color: #ff9a9a;
+            font-size: 15px;
+            horizontal-alignment: center;
         }
 
         if root.tab-index == 0: VerticalLayout {

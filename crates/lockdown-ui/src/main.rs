@@ -21,11 +21,24 @@ use crate::backend::{list_row, sched_row, Backend, FakeBackend, PipeBackend};
 use crate::vm::{end_choice_from, show_time, tab_titles, AppVM, CONFIRM_TEXT};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let fake = std::env::args().nth(1).as_deref() == Some("--fake");
+    let mut fake = false;
+    let mut background = false;
+    for a in std::env::args().skip(1) {
+        match a.as_str() {
+            "--fake" => fake = true,
+            "--background" => background = true,
+            _ => {}
+        }
+    }
+    if background {
+        return run_background(fake);
+    }
     let backend: Box<dyn Backend> = if fake {
         Box::new(FakeBackend::default())
     } else {
-        Box::new(PipeBackend::connect()?)
+        // The window opens even when the service is down (R37): the lazy pipe retries with
+        // every 2 s poll and the banner says so.
+        Box::new(PipeBackend::new())
     };
     let state = if fake { demo_state() } else { State::default() };
     let app = Rc::new(RefCell::new(AppVM::new(backend, state)));
@@ -57,6 +70,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 type App = Rc<RefCell<AppVM>>;
+
+/// `--background` (R14, R37): no window; the poll and its notices run until the process is
+/// stopped. A pipe that stays down retries with the same 2 s cadence and never busy loops.
+fn run_background(fake: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let backend: Box<dyn Backend> = if fake {
+        Box::new(FakeBackend::default())
+    } else {
+        Box::new(PipeBackend::new())
+    };
+    let mut vm = AppVM::new(backend, State::default());
+    loop {
+        vm.poll();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+}
 
 fn now_millis() -> i64 {
     std::time::SystemTime::now()
@@ -138,6 +166,8 @@ fn store(app: &App, ui: &LockdownUI) {
     ui.set_confirm_shown(vm.confirm_needed());
     ui.set_confirm_text(vm.confirm_text().unwrap_or(CONFIRM_TEXT).into());
     ui.set_message(vm.message.clone().unwrap_or_default().into());
+    // The pipe banner (R37): the standing text while the last call failed.
+    ui.set_service_text(vm.service_message().unwrap_or_default().into());
 
     // Settings tab: the switches of model::Settings, and the action box (R10 to R14).
     ui.set_use_24h(s.settings.use_24h);

@@ -27,6 +27,9 @@ const DAY_MS: Millis = 86_400_000;
 /// The exact dialog text of every save that cannot be undone (R19).
 pub const CONFIRM_TEXT: &str = "This cannot be undone.";
 
+/// The standing text while the pipe is down (R37): the window shows it until a retry answers.
+pub const SERVICE_DOWN_TEXT: &str = "The Lockdown service is not running.";
+
 /// The v1 list file format: `{"format":"lockdown-list/1","list":AppList}` (R5, R6).
 pub const LIST_FORMAT: &str = "lockdown-list/1";
 
@@ -160,6 +163,8 @@ pub struct AppVM {
     pub repeat_until: String,
     /// The notice lines of this session (R14), oldest first; the Status tab shows them.
     pub notice_lines: Vec<String>,
+    /// True when the last backend call failed (R37): the window keeps working and shows it.
+    pub service_down: bool,
     pub message: Option<String>,
     pending: Option<Request>,
 }
@@ -200,6 +205,7 @@ impl AppVM {
             repeat_days: [true, true, true, true, true, false, false],
             repeat_until: default_repeat_until(now_millis()),
             notice_lines: Vec::new(),
+            service_down: false,
             message: None,
             pending: None,
         }
@@ -287,12 +293,23 @@ impl AppVM {
 
     fn call(&mut self, req: Request) -> Option<Response> {
         match self.backend.call(req) {
-            Ok(res) => Some(res),
+            Ok(res) => {
+                self.service_down = false;
+                Some(res)
+            }
             Err(e) => {
+                // R37: a down pipe is not a crash. The window keeps the last known state and
+                // retries with the 2 s poll; the text of the banner comes from service_message.
+                self.service_down = true;
                 self.message = Some(format!("{e}"));
                 None
             }
         }
+    }
+
+    /// The standing banner while the last call failed (R37), else nothing.
+    pub fn service_message(&self) -> Option<&'static str> {
+        self.service_down.then_some(SERVICE_DOWN_TEXT)
     }
 
     fn send(&mut self, req: Request) {
@@ -730,7 +747,7 @@ impl AppVM {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::FakeBackend;
+    use crate::backend::{BackendCall, FakeBackend};
     use lockdown_core::model::State;
 
     fn state_one_list() -> State {
@@ -901,5 +918,66 @@ mod tests {
             "the daily repeat reads in words, got {}",
             row.2
         );
+    }
+
+    /// A backend whose pipe is down until the test turns it on: the R37 case.
+    struct FailingBackend {
+        pub alive: bool,
+    }
+
+    impl Backend for FailingBackend {
+        fn call(&mut self, req: Request) -> BackendCall {
+            if !self.alive {
+                return Err(crate::backend::BackendError::Pipe("connection refused".into()));
+            }
+            match req {
+                Request::GetStatus => Ok(Response::Status {
+                    status: Status {
+                        state: State::default(),
+                        trusted_now: None,
+                        locked: false,
+                        enforcing_ids: Vec::new(),
+                        in_break_ids: Vec::new(),
+                        time_ok: false,
+                        tampered: false,
+                    },
+                }),
+                _ => Ok(Response::Ok),
+            }
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn r37_ui_survives_service_down() {
+        let mut vm = AppVM::new(Box::new(FailingBackend { alive: false }), state_one_list());
+        // The first poll fails: no crash, no panic, and the window shows the standing text (R37).
+        vm.poll();
+        assert_eq!(vm.service_message(), Some(SERVICE_DOWN_TEXT));
+        assert!(vm.status.is_none(), "no status came back");
+        // Two more 2 s polls fail the same way: the retry keeps the same single line.
+        vm.poll();
+        vm.poll();
+        assert_eq!(vm.service_message(), Some(SERVICE_DOWN_TEXT));
+        // The service comes back: the next poll reconnects and the text goes away (R37).
+        vm.backend
+            .as_any_mut()
+            .downcast_mut::<FailingBackend>()
+            .expect("the test backend")
+            .alive = true;
+        vm.poll();
+        assert_eq!(vm.service_message(), None);
+        assert!(vm.status.is_some(), "the status answered again");
+        // A failing refresh after that (the pipe bends) goes back to the banner, not a crash.
+        vm.backend
+            .as_any_mut()
+            .downcast_mut::<FailingBackend>()
+            .expect("the test backend")
+            .alive = false;
+        vm.refresh();
+        assert_eq!(vm.service_message(), Some(SERVICE_DOWN_TEXT));
     }
 }

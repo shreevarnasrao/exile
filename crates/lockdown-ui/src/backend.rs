@@ -62,24 +62,40 @@ fn now_millis() -> Millis {
         .unwrap_or(0)
 }
 
-/// The backend for the pipe to the service (R34).
+/// The backend for the pipe to the service (R34). It connects on the first call and drops the
+/// client after any failure, so the next call reconnects: a window that opened before the
+/// service ran keeps working, one poll every 2 s (R37).
 pub struct PipeBackend {
-    client: Client,
+    client: Option<Client>,
+}
+
+impl Default for PipeBackend {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PipeBackend {
-    pub fn connect() -> Result<Self, BackendError> {
-        let client =
-            Client::connect(&read_token()?).map_err(|e| BackendError::Pipe(e.to_string()))?;
-        Ok(Self { client })
+    pub fn new() -> Self {
+        Self { client: None }
     }
 }
 
 impl Backend for PipeBackend {
     fn call(&mut self, req: Request) -> BackendCall {
-        self.client
-            .call(&req)
-            .map_err(|e| BackendError::Pipe(e.to_string()))
+        if self.client.is_none() {
+            self.client = Some(
+                Client::connect(&read_token()?).map_err(|e| BackendError::Pipe(e.to_string()))?,
+            );
+        }
+        let res = match self.client.as_mut() {
+            Some(client) => client.call(&req).map_err(|e| BackendError::Pipe(e.to_string())),
+            None => Err(BackendError::Pipe("not connected".into())),
+        };
+        if res.is_err() {
+            self.client = None;
+        }
+        res
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
