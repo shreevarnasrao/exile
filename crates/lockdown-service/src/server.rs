@@ -7,9 +7,9 @@
 
 use lockdown_core::ipc::{Request, Response, PROTOCOL};
 use lockdown_core::lock::{self, Change};
-use lockdown_core::model::{AppEntry, ProcessInfo};
+use lockdown_core::model::{AppEntry, EndRule, ProcessInfo};
 #[cfg(feature = "dev-escape")]
-use lockdown_core::model::{EndRule, Millis};
+use lockdown_core::model::Millis;
 use lockdown_core::policy::{decide, Verdict};
 
 use crate::engine::Engine;
@@ -62,6 +62,7 @@ fn apply_change<P: Platform>(e: &mut Engine<P>, change: Change) -> Response {
     let before = e.state.clone();
     let boot_id = e.platform.boot_id();
     let now = e.trusted_now();
+    let change = fill_boot_id(change, &boot_id);
     match lock::apply(&mut e.state, change, now, &boot_id) {
         Ok(()) => {
             if e.store.save(&e.state).is_err() {
@@ -118,6 +119,21 @@ fn allowed_while_tampered(change: &Change) -> bool {
 fn tampered_error() -> Response {
     Response::Error {
         message: "state was tampered with; only stricter changes are allowed".to_string(),
+    }
+}
+
+/// R8: an Until-restart schedule always ends at the restart of THIS boot. Only the service knows
+/// the boot id (on Windows the UI cannot read it), so the id a client sends is replaced. A client
+/// cannot use this to weaken a block: it only makes the block hold until the next restart.
+fn fill_boot_id(change: Change, boot_id: &str) -> Change {
+    match change {
+        Change::AddSchedule { mut schedule } => {
+            if let EndRule::UntilRestart { boot_id: id } = &mut schedule.end {
+                *id = boot_id.to_string();
+            }
+            Change::AddSchedule { schedule }
+        }
+        other => other,
     }
 }
 
@@ -219,6 +235,40 @@ mod tests {
         let (store, load) = open_store(tmp.path());
         let mut e = Engine::new(linux_platform(BOOT1, Vec::new()), store, load, INSTALL);
         assert_eq!(handle(&mut e, hello(PROTOCOL, "wrong")), Response::Ok);
+    }
+
+    /// R8, R52 (UX3 finding): an Until-restart schedule sent with an empty or foreign boot id
+    /// gets the service's boot id, so it enforces until this boot ends. Before the fix the
+    /// Windows UI sent "" and the block counted as already ended.
+    #[test]
+    fn r08_until_restart_gets_service_boot_id() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(testutil::block_list("l1", &["/opt/games/game"]));
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(51, "/opt/games/game")]);
+        anchor_now(&mut e, T0);
+        for (id, sent) in [("u1", ""), ("u2", "someone-else")] {
+            let schedule = testutil::until_restart_schedule(id, "l1", T0, sent);
+            let r = handle(
+                &mut e,
+                Request::Change {
+                    change: Change::AddSchedule { schedule },
+                },
+            );
+            assert_eq!(r, Response::Ok);
+        }
+        for s in &e.state.schedules {
+            assert_eq!(
+                s.end,
+                EndRule::UntilRestart {
+                    boot_id: BOOT1.to_string()
+                }
+            );
+        }
+        e.tick();
+        assert_eq!(e.platform.killed, vec![51]);
     }
 
     /// R31: a test-mode block starts via handle, enforces, and a CancelTest stops it.
