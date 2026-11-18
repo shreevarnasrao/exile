@@ -26,8 +26,11 @@ const MAX_LINE: usize = 1024 * 1024;
 const SOCKET_MODE: u32 = 0o666;
 /// The token file is readable by users, writable only by root (R35).
 const TOKEN_MODE: u32 = 0o644;
-/// One client read waits at most this long (R34).
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// The Hello must land within this window; else the connection closes (R34, lead decision 5).
+pub(crate) const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// A client that sends no complete line for this long is closed; it frees its slot (R34,
+/// lead decision 5).
+pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// The accept loop polls this often, so `stop` ends serve promptly.
 const ACCEPT_POLL: Duration = Duration::from_millis(100);
 /// Clients served at once; extra clients are closed (R34).
@@ -71,8 +74,16 @@ pub fn serve(
                 let live = live.clone();
                 let token = token.clone();
                 thread::spawn(move || {
+                    let mut stream = stream;
                     let uid = peer_uid(&stream);
-                    let result = client_loop(stream, uid, &token, &handler);
+                    let result = client_loop(
+                        &mut stream,
+                        uid,
+                        &token,
+                        &handler,
+                        HELLO_TIMEOUT,
+                        IDLE_TIMEOUT,
+                    );
                     live.fetch_sub(1, Ordering::Relaxed);
                     if let Err(e) = result {
                         eprintln!("lockdownd: pipe client uid {uid:?}: {e}");
@@ -88,16 +99,20 @@ pub fn serve(
     }
 }
 
-/// One client, from Hello to close. Writes one line per request; returns on EOF, on a refused
-/// Hello, on a line over [`MAX_LINE`], or on the [`READ_TIMEOUT`].
-fn client_loop(
-    mut stream: UnixStream,
+/// One client, from Hello to close. The Hello must land within `hello_timeout`; after the
+/// hello, every read waits at most `idle_timeout`, so a client that sends no complete line
+/// in that window is closed (lead decision 5). Returns on EOF, on a refused Hello, on a
+/// line over [`MAX_LINE`], or when a window ends.
+pub(crate) fn client_loop(
+    stream: &mut UnixStream,
     uid: Option<u32>,
     token: &str,
     handler: &Handler,
+    hello_timeout: Duration,
+    idle_timeout: Duration,
 ) -> io::Result<()> {
     stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(READ_TIMEOUT))?;
+    stream.set_read_timeout(Some(hello_timeout))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     eprintln!("lockdownd: pipe client accepted (uid {uid:?})");
     let hello = match read_line(&mut reader)? {
@@ -106,7 +121,7 @@ fn client_loop(
     };
     if !hello_ok(&hello, token) {
         write_response(
-            &mut stream,
+            stream,
             &Response::Error {
                 message: "bad hello".into(),
             },
@@ -114,7 +129,8 @@ fn client_loop(
         eprintln!("lockdownd: pipe client uid {uid:?} refused: bad hello");
         return Ok(());
     }
-    write_response(&mut stream, &Response::Ok)?;
+    write_response(stream, &Response::Ok)?;
+    stream.set_read_timeout(Some(idle_timeout))?;
     loop {
         let line = match read_line(&mut reader)? {
             Some(line) => line,
@@ -126,7 +142,7 @@ fn client_loop(
                 message: "bad request".into(),
             },
         };
-        write_response(&mut stream, &response)?;
+        write_response(stream, &response)?;
     }
 }
 
@@ -510,5 +526,50 @@ mod tests {
             .file_type()
             .is_socket());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r34_idle_client_closed_after_30s() {
+        // RT1-07 / lead decision 5: a client that sends no complete line for the idle
+        // window loses the connection. The windows are parameters of client_loop, so the
+        // test shrinks the 30 s production value to 300 ms (R34).
+        let idle = Duration::from_millis(300);
+        let hello_window = Duration::from_secs(2);
+        let (mut server, mut client) = UnixStream::pair().expect("a socket pair");
+        let handler = handled_handler();
+        let server_thread = thread::spawn(move || {
+            let _ = client_loop(
+                &mut server,
+                None,
+                "test-token",
+                &handler,
+                hello_window,
+                idle,
+            );
+        });
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("the client read timeout sets");
+
+        // The live part first: hello, then one request, both answered.
+        send_line(&mut client, &hello_line("test-token"));
+        assert_eq!(read_line_client(&mut client), ipc::encode(&Response::Ok));
+        send_line(&mut client, &ipc::encode(&Request::GetStatus));
+        let handled = Response::Error {
+            message: "handled".to_string(),
+        };
+        assert_eq!(read_line_client(&mut client), ipc::encode(&handled));
+
+        // A started line without a newline is never complete: the idle window closes it.
+        client
+            .write_all(b"a line that never finishes")
+            .expect("the partial line writes");
+        let started = std::time::Instant::now();
+        assert_closed(&mut client);
+        assert!(
+            started.elapsed() >= idle,
+            "the close came from the idle window, not on the spot"
+        );
+        let _ = server_thread.join();
     }
 }

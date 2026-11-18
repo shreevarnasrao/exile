@@ -7,10 +7,15 @@
 //! name fail, so no other process can squat the pipe.
 //!
 //! Every connection must hand over `Request::Hello` with the protocol version and the
-//! per-boot token before anything else. The token compare is constant-time. A caller
-//! without a good hello gets `Response::Error("bad hello")` and the pipe closes. A line
-//! longer than 1 MiB closes the connection. JSON that is not a known `Request` gets
+//! per-boot token before anything else, within 5 s (R34). The token compare is
+//! constant-time. A caller without a good hello gets `Response::Error("bad hello")` and
+//! the pipe closes. After the hello, a connection that sends no complete line for 30 s
+//! is closed, so an idle client frees its slot (RT1-07, lead decision 5). A line longer
+//! than 1 MiB closes the connection. JSON that is not a known `Request` gets
 //! `Response::Error("bad request")`.
+//!
+//! The pipe instances are overlapped, so a read can wait for bytes and for the idle
+//! window at the same time; each client waits on its own event.
 //!
 //! The engine does not exist in this task's scope, so `serve` takes the handler closure
 //! from its caller.
@@ -24,26 +29,29 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lockdown_core::ipc::{self, Request, Response};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, HANDLE,
-    INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, LocalFree, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED,
+    FALSE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{
-    FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+    FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+    PIPE_ACCESS_DUPLEX,
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
     PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
     PIPE_WAIT,
 };
+use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 /// One request answered by the engine.
 pub type Handler = Arc<dyn Fn(Request) -> Response + Send + Sync>;
@@ -62,6 +70,16 @@ const PIPE_BUFFER: u32 = 65536;
 
 /// The pipe DACL (R34).
 const SDDL_UI_PIPE: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
+
+/// The Hello must land within this window; else the connection closes (R34, lead decision 5).
+pub(crate) const HELLO_WINDOW: Duration = Duration::from_secs(5);
+
+/// A client that sends no complete line for this long is closed; it frees its slot (R34,
+/// lead decision 5: RT1-07).
+pub(crate) const IDLE_WINDOW: Duration = Duration::from_secs(30);
+
+/// How often the pending waits check `stop` (R34).
+const WAIT_SLICE: u32 = 100;
 
 /// Run the pipe server for the UI (R34) until `stop` is set.
 ///
@@ -100,15 +118,44 @@ pub fn serve(
             let name = pipe_name.to_string();
             thread::spawn(move || stop_watcher(stop, served, name));
         }
-        let connected = unsafe { ConnectNamedPipe(handle, null_mut()) };
-        served.store(true, Ordering::Relaxed);
-        if stop.load(Ordering::Relaxed) {
-            close_instance(handle);
-            return Ok(());
-        }
-        if connected == 0 {
+        let connect_ev = match create_event() {
+            Ok(ev) => ev,
+            Err(e) => {
+                close_instance(handle);
+                return Err(e);
+            }
+        };
+        // Connect with an overlapped wait (RT1-07): the wait returns when a client
+        // arrives; between 100 ms slices it also notices `stop`.
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = connect_ev;
+        let connected = unsafe { ConnectNamedPipe(handle, &mut ov) } != 0;
+        if !connected {
             let err = unsafe { GetLastError() };
-            if err != ERROR_PIPE_CONNECTED {
+            if err == ERROR_PIPE_CONNECTED {
+                // The client arrived between create and connect: it is connected.
+            } else if err == ERROR_IO_PENDING {
+                loop {
+                    if stop.load(Ordering::Relaxed) {
+                        unsafe { CancelIoEx(handle, std::ptr::null()) };
+                        unsafe { CloseHandle(connect_ev) };
+                        close_instance(handle);
+                        return Ok(());
+                    }
+                    match unsafe { WaitForSingleObject(connect_ev, WAIT_SLICE) } {
+                        WAIT_OBJECT_0 => break,
+                        WAIT_TIMEOUT => {}
+                        _ => {
+                            let err = unsafe { GetLastError() };
+                            unsafe { CancelIoEx(handle, std::ptr::null()) };
+                            unsafe { CloseHandle(connect_ev) };
+                            close_instance(handle);
+                            return Err(io::Error::from_raw_os_error(err as i32));
+                        }
+                    }
+                }
+            } else {
+                unsafe { CloseHandle(connect_ev) };
                 close_instance(handle);
                 if err == ERROR_NO_DATA {
                     // The client went away before we could serve it.
@@ -116,17 +163,43 @@ pub fn serve(
                 }
                 return Err(io::Error::from_raw_os_error(err as i32));
             }
-            // The client arrived between create and connect: it is connected.
+        }
+        unsafe { CloseHandle(connect_ev) };
+        served.store(true, Ordering::Relaxed);
+        if stop.load(Ordering::Relaxed) {
+            close_instance(handle);
+            return Ok(());
         }
         if clients.load(Ordering::Relaxed) >= MAX_CLIENTS {
             close_instance(handle);
             continue;
         }
+        // The client's own events: reads append to the buffer until a line is complete,
+        // writes push responses; each waits with its window (R34, lead decision 5).
+        let read_ev = match create_event() {
+            Ok(ev) => ev,
+            Err(e) => {
+                close_instance(handle);
+                return Err(e);
+            }
+        };
+        let write_ev = match create_event() {
+            Ok(ev) => ev,
+            Err(e) => {
+                unsafe { CloseHandle(read_ev) };
+                close_instance(handle);
+                return Err(e);
+            }
+        };
         clients.fetch_add(1, Ordering::Relaxed);
         let clients = Arc::clone(&clients);
         let token = token.clone();
         let handler = Arc::clone(&handler);
-        let session = PipeHandle(handle);
+        let session = ClientIo {
+            handle,
+            read_ev,
+            write_ev,
+        };
         thread::spawn(move || {
             client_session(session, &token, &handler);
             clients.fetch_sub(1, Ordering::Relaxed);
@@ -182,18 +255,36 @@ impl Drop for LocalFreeOnDrop {
     }
 }
 
-/// A pipe handle moved to its client thread. A raw pointer is not `Send`, but a Windows
-/// pipe handle has no thread affinity, and this handle has one owner from here on, so the
-/// move is sound.
+/// One client's pipe handle and its two events, moved to the client thread. A raw handle
+/// is not `Send`, but Windows pipe handles have no thread affinity, and each handle and
+/// event here has one owner from here on, so the move is sound (R34).
 #[derive(Clone, Copy)]
-struct PipeHandle(HANDLE);
+pub(crate) struct ClientIo {
+    /// The connected pipe instance.
+    handle: HANDLE,
+    /// Signals when an overlapped read has bytes (or the peer went away).
+    read_ev: HANDLE,
+    /// Signals when an overlapped write is done.
+    write_ev: HANDLE,
+}
 
-unsafe impl Send for PipeHandle {}
+unsafe impl Send for ClientIo {}
+
+/// A fresh auto-reset event for one kind of overlapped wait (R34).
+fn create_event() -> io::Result<HANDLE> {
+    let ev = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+    if ev.is_null() || ev == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(ev)
+}
 
 fn make_instance(name: &[u16], sec: &SECURITY_ATTRIBUTES, first: bool) -> io::Result<HANDLE> {
     // FILE_FLAG_FIRST_PIPE_INSTANCE only on the first call: later calls make more instances
     // of the pipe that now exists, and the flag would fail them with ERROR_ACCESS_DENIED.
-    let mut open_mode = PIPE_ACCESS_DUPLEX;
+    // FILE_FLAG_OVERLAPPED makes ConnectNamedPipe and ReadFile interruptible by an event,
+    // so a read can wait for bytes and for the idle window at once (lead decision 5).
+    let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
     if first {
         open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
     }
@@ -238,35 +329,45 @@ fn stop_watcher(stop: Arc<AtomicBool>, served: Arc<AtomicBool>, name: String) {
 }
 
 /// Talk to one client until it goes away or misbehaves, then close the pipe.
-fn client_session(session: PipeHandle, token: &str, handler: &Handler) {
-    let handle = session.0;
-    client_talk(handle, token, handler);
+fn client_session(session: ClientIo, token: &str, handler: &Handler) {
+    client_talk(&session, token, handler, HELLO_WINDOW, IDLE_WINDOW);
     // Push any response still in the out-buffer to the client before the disconnect
     // drops it. The client reads every response, so this does not wait for long.
     unsafe {
-        let _ = FlushFileBuffers(handle);
+        let _ = FlushFileBuffers(session.handle);
     }
-    close_instance(handle);
+    unsafe { CloseHandle(session.read_ev) };
+    unsafe { CloseHandle(session.write_ev) };
+    close_instance(session.handle);
 }
 
-/// Serve the connected handle until the peer goes away or sends a bad hello.
-fn client_talk(handle: HANDLE, token: &str, handler: &Handler) {
+/// Serve the connected handle until the peer goes away or sends a bad hello. The Hello
+/// must land within `hello_window`; after each complete line the client has
+/// `idle_window` for the next one (R34, lead decision 5: RT1-07). The windows are
+/// parameters so tests can shrink them.
+pub(crate) fn client_talk(
+    io: &ClientIo,
+    token: &str,
+    handler: &Handler,
+    hello_window: Duration,
+    idle_window: Duration,
+) {
     let mut pending: Vec<u8> = Vec::new();
     let mut chunk = [0u8; READ_CHUNK];
 
-    let first = match next_line(handle, &mut pending, &mut chunk) {
+    let first = match next_line(io, &mut pending, &mut chunk, hello_window) {
         NextLine::Line(line) => line,
         NextLine::Gone => return,
     };
     if !is_good_hello(&first, token.as_bytes()) {
-        let _ = write_line(handle, encode_error("bad hello"));
+        let _ = write_line(io, encode_error("bad hello"));
         return;
     }
-    if write_line(handle, ipc::encode(&Response::Ok)).is_err() {
+    if write_line(io, ipc::encode(&Response::Ok)).is_err() {
         return;
     }
     loop {
-        let line = match next_line(handle, &mut pending, &mut chunk) {
+        let line = match next_line(io, &mut pending, &mut chunk, idle_window) {
             NextLine::Line(line) => line,
             NextLine::Gone => return,
         };
@@ -276,7 +377,7 @@ fn client_talk(handle: HANDLE, token: &str, handler: &Handler) {
                 message: "bad request".to_string(),
             },
         };
-        if write_line(handle, ipc::encode(&response)).is_err() {
+        if write_line(io, ipc::encode(&response)).is_err() {
             return;
         }
     }
@@ -288,8 +389,10 @@ enum NextLine {
 }
 
 /// Read from the pipe until one line (without the newline) is complete, the connection
-/// ends, or the line grows past [`MAX_LINE`].
-fn next_line(handle: HANDLE, pending: &mut Vec<u8>, chunk: &mut [u8]) -> NextLine {
+/// ends, or `window` passes with no complete line (R34, lead decision 5).
+fn next_line(io: &ClientIo, pending: &mut Vec<u8>, chunk: &mut [u8], window: Duration) -> NextLine {
+    // Only a complete line (newline seen) resets the window; a partial line does not.
+    let until = Instant::now() + window;
     loop {
         if let Some(end) = pending.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = pending.drain(..end).collect();
@@ -302,7 +405,7 @@ fn next_line(handle: HANDLE, pending: &mut Vec<u8>, chunk: &mut [u8]) -> NextLin
         if pending.len() > MAX_LINE {
             return NextLine::Gone;
         }
-        match read_chunk(handle, chunk) {
+        match read_chunk(io, chunk, until) {
             Ok(0) => return NextLine::Gone,
             Ok(n) => pending.extend_from_slice(&chunk[..n]),
             Err(_) => return NextLine::Gone,
@@ -310,43 +413,117 @@ fn next_line(handle: HANDLE, pending: &mut Vec<u8>, chunk: &mut [u8]) -> NextLin
     }
 }
 
-fn read_chunk(handle: HANDLE, chunk: &mut [u8]) -> io::Result<usize> {
-    let mut read: u32 = 0;
+/// One overlapped read that waits for bytes or the deadline, whichever comes first (R34).
+fn read_chunk(io: &ClientIo, chunk: &mut [u8], until: Instant) -> io::Result<usize> {
+    let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+    ov.hEvent = io.read_ev;
     let ok = unsafe {
         ReadFile(
-            handle,
+            io.handle,
             chunk.as_mut_ptr(),
             chunk.len() as u32,
-            &mut read,
-            null_mut(),
+            std::ptr::null_mut(),
+            &mut ov,
         )
     };
     if ok == 0 {
+        let err = unsafe { GetLastError() };
+        if err != ERROR_IO_PENDING {
+            return Err(io::Error::from_raw_os_error(err as i32));
+        }
+        // Only a pending operation signals the event; one that completes at once has
+        // its result ready for GetOverlappedResult below.
+        loop {
+            let wait = unsafe { WaitForSingleObject(io.read_ev, wait_ms(until)) };
+            if wait == WAIT_OBJECT_0 {
+                break;
+            }
+            if wait == WAIT_TIMEOUT {
+                // The client sent nothing in the window: drop it and free the slot (RT1-07).
+                unsafe { CancelIoEx(io.handle, std::ptr::null()) };
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the client went idle",
+                ));
+            }
+            if unsafe { GetLastError() } == ERROR_IO_PENDING {
+                continue;
+            }
+            return Err(io::Error::last_os_error());
+        }
+    }
+    let mut read: u32 = 0;
+    if unsafe { GetOverlappedResult(io.handle, &ov, &mut read, FALSE) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(read as usize)
 }
 
-fn write_line(handle: HANDLE, line: String) -> io::Result<()> {
-    write_all(handle, line.as_bytes())
+/// Milliseconds to wait until `until`, at least 1 so a wait never spins (R34).
+fn wait_ms(until: Instant) -> u32 {
+    let now = Instant::now();
+    if now >= until {
+        return 1;
+    }
+    let ms = (until - now).as_millis();
+    if ms < 1 {
+        1
+    } else {
+        ms.min(u32::MAX as u128) as u32
+    }
 }
 
-fn write_all(handle: HANDLE, mut data: &[u8]) -> io::Result<()> {
+fn write_line(io: &ClientIo, line: String) -> io::Result<()> {
+    write_all(io, line.as_bytes())
+}
+
+/// Overlapped write in a loop; the wait gives a stalled reader the idle window, then the
+/// connection is dropped (R34, lead decision 5).
+fn write_all(io: &ClientIo, mut data: &[u8]) -> io::Result<()> {
+    let until = Instant::now() + IDLE_WINDOW;
     while !data.is_empty() {
-        let mut written: u32 = 0;
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = io.write_ev;
         let ok = unsafe {
             WriteFile(
-                handle,
+                io.handle,
                 data.as_ptr(),
                 data.len() as u32,
-                &mut written,
-                null_mut(),
+                std::ptr::null_mut(),
+                &mut ov,
             )
         };
         if ok == 0 {
+            let err = unsafe { GetLastError() };
+            if err != ERROR_IO_PENDING {
+                return Err(io::Error::from_raw_os_error(err as i32));
+            }
+            // Only a pending operation signals the event; one that completes at once
+            // has its result ready for GetOverlappedResult below.
+            loop {
+                let wait = unsafe { WaitForSingleObject(io.write_ev, wait_ms(until)) };
+                if wait == WAIT_OBJECT_0 {
+                    break;
+                }
+                if wait == WAIT_TIMEOUT {
+                    unsafe { CancelIoEx(io.handle, std::ptr::null()) };
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "the client stopped reading responses",
+                    ));
+                }
+                if unsafe { GetLastError() } == ERROR_IO_PENDING {
+                    continue;
+                }
+                return Err(io::Error::last_os_error());
+            }
+        }
+        let mut written: u32 = 0;
+        let ok = unsafe { GetOverlappedResult(io.handle, &ov, &mut written, FALSE) };
+        if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        if written == 0 || written as usize > data.len() {
+        if written == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::WriteZero,
                 "pipe write made no progress",
@@ -648,5 +825,106 @@ mod tests {
             "the old bytes are gone"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r34_idle_client_closed_after_30s() {
+        with_deadline(|| {
+            // Lead decision 5 (RT1-07): a connected client that sends no complete line in
+            // the idle window is closed. The windows are parameters of client_talk, so the
+            // test shrinks the 30 s production value to 300 ms (R34).
+            let idle = Duration::from_millis(300);
+            let hello_window = Duration::from_secs(2);
+            let name = unique_pipe();
+            let name_bytes: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            let sd = make_security_descriptor().expect("the SDDL string converts");
+            let _keep = LocalFreeOnDrop(sd);
+            let sec = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: sd,
+                bInheritHandle: 0,
+            };
+            let handle = make_instance(&name_bytes, &sec, true).expect("the pipe instance makes");
+            let read_ev = create_event().expect("the read event makes");
+            let write_ev = create_event().expect("the write event makes");
+
+            // The client half: open the pipe while the server connect is pending.
+            let name2 = name.clone();
+            let client_open = thread::spawn(move || {
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(name2)
+                    .expect("the client opens the pipe")
+            });
+            let connect_ev = create_event().expect("the connect event makes");
+            let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+            ov.hEvent = connect_ev;
+            let mut connected = unsafe { ConnectNamedPipe(handle, &mut ov) } != 0;
+            // The last error is read once, right after the call: anything between the
+            // call and the reading can overwrite it.
+            let err = unsafe { GetLastError() };
+            if !connected {
+                if err == ERROR_IO_PENDING {
+                    // The connect completes when the client's open arrives (R34).
+                    connected = unsafe { WaitForSingleObject(connect_ev, 5000) } == WAIT_OBJECT_0;
+                } else if err == ERROR_PIPE_CONNECTED {
+                    // The client arrived between make_instance and the connect call.
+                    connected = true;
+                }
+            }
+            assert!(connected, "the test client connects (last error {err})");
+            let _ = unsafe { CloseHandle(connect_ev) };
+            let mut file = client_open.join().expect("the client open ends");
+            let io = ClientIo {
+                handle,
+                read_ev,
+                write_ev,
+            };
+            let token = TOKEN.to_string();
+            let handler = handled();
+            // The server thread mirrors client_session: when the talk ends, it closes
+            // the handles, which is what the client sees as the disconnect (R34).
+            let session = thread::spawn(move || {
+                client_talk(&io, &token, &handler, hello_window, idle);
+                unsafe {
+                    let _ = CloseHandle(io.read_ev);
+                    let _ = CloseHandle(io.write_ev);
+                }
+                close_instance(io.handle);
+            });
+
+            let mut reader = reader_of(&file);
+            file.write_all(hello(TOKEN).as_bytes())
+                .expect("hello writes");
+            assert_eq!(read_response(&mut reader), Response::Ok);
+            // The clock starts before the last request: the server's idle window runs
+            // from its response, so the close must land at least a window later (R34).
+            let started = Instant::now();
+            file.write_all(ipc::encode(&Request::GetStatus).as_bytes())
+                .expect("request writes");
+            assert_eq!(
+                read_response(&mut reader),
+                Response::Error {
+                    message: "handled".to_string()
+                }
+            );
+
+            // Now idle: the server closes the connection within the window (R34).
+            assert_closed(&mut reader);
+            let closed = started.elapsed();
+            // The close must come after a real wait, not on the spot: an instant close
+            // measures near 0, so 15 ms of cross-thread measurement slack keeps the
+            // claim (the failing traces all show the full idle wait had run).
+            assert!(
+                closed >= idle - Duration::from_millis(15),
+                "the close came from the idle window, not on the spot"
+            );
+            assert!(
+                closed < Duration::from_secs(5),
+                "the close came within the idle window, not much later"
+            );
+            let _ = session.join();
+        });
     }
 }

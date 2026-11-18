@@ -83,23 +83,31 @@ impl LinuxPlatform {
             })
             .unwrap_or_default();
         let file_stat = fs::metadata(&path).ok();
-        let file_user_writable = file_stat.as_ref().is_some_and(|meta| {
-            let mode = meta.mode();
-            // The file itself: owner write bit for the real uid, the group or other write
-            // bit, or the group write bit when the process's gid matches the file's group.
-            (meta.uid() == uid && mode & 0o200 != 0)
-                || mode & 0o022 != 0
-                || (meta.gid() == gid && mode & 0o020 != 0)
-                // Plus: the real uid may write the parent folder (R43).
-                || Path::new(&path)
-                    .parent()
-                    .and_then(|folder| fs::metadata(folder).ok())
-                    .is_some_and(|folder| uid_may_write(&folder, uid, gid))
-        });
+        let file_user_writable = if deleted {
+            // A deleted exe is fully in the hands of whoever unlinked it: count it
+            // user-writable so an allowlist match still needs the sha (RT1-06).
+            true
+        } else {
+            file_stat.as_ref().is_some_and(|meta| {
+                let mode = meta.mode();
+                // The file itself: owner write bit for the real uid, the group or other
+                // write bit, or the group write bit when the process's gid matches.
+                (meta.uid() == uid && mode & 0o200 != 0)
+                    || mode & 0o022 != 0
+                    || (meta.gid() == gid && mode & 0o020 != 0)
+                    // Plus: the real uid may write the parent folder (R43).
+                    || Path::new(&path)
+                        .parent()
+                        .and_then(|folder| fs::metadata(folder).ok())
+                        .is_some_and(|folder| uid_may_write(&folder, uid, gid))
+            })
+        };
         let sha256 = if deleted {
-            // The link still serves the bytes of the deleted file; no cache, this is a
-            // rarity and not worth a cache row (RT1-06).
-            sha256_file(status_path(pid, "exe").as_path())
+            // The file is gone, but /proc/<pid>/exe still serves its bytes (RT1-06). Key
+            // the cache by the /proc path (unique for this process instance): the unlinked
+            // inode's size, mtime, ctime and inode cannot change, so the hash is read and
+            // computed once, not on every tick.
+            self.cached_sha256(status_path(pid, "exe").as_path())
         } else {
             self.cached_sha256(Path::new(&path))
         };
@@ -254,6 +262,8 @@ fn status_path(pid: u32, leaf: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::parent_id;
     use std::os::unix::process::ExitStatusExt;
     use std::process::{Child, Command, Stdio};
@@ -372,7 +382,7 @@ mod tests {
         let work = std::env::temp_dir().join(format!("lockdown-rtf2-dw-{}", std::process::id()));
         fs::create_dir_all(&work).expect("the temp folder is creatable");
         let bin = work.join("game");
-        fs::copy(&sleep_bin(), &bin).expect("copying sleep works");
+        fs::copy(sleep_bin(), &bin).expect("copying sleep works");
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o555)).expect("chmod works");
         let mut child = Command::new(&bin)
             .arg("30")
@@ -396,12 +406,12 @@ mod tests {
         let work = std::env::temp_dir().join(format!("lockdown-rtf2-dn-{}", std::process::id()));
         fs::create_dir_all(&work).expect("the temp folder is creatable");
         let bin = work.join("game");
-        fs::copy(&sleep_bin(), &bin).expect("copying sleep works");
+        fs::copy(sleep_bin(), &bin).expect("copying sleep works");
         // Sub-folder the uid may not write; the file inside gets no write bit either.
         let sealed = work.join("sealed");
         fs::create_dir_all(&sealed).expect("the sealed folder is creatable");
         let sealed_bin = sealed.join("game-sealed");
-        fs::copy(&sleep_bin(), &sealed_bin).expect("copying sleep works");
+        fs::copy(sleep_bin(), &sealed_bin).expect("copying sleep works");
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o555)).expect("chmod works");
         fs::set_permissions(&sealed_bin, fs::Permissions::from_mode(0o555)).expect("chmod works");
         fs::set_permissions(&sealed, fs::Permissions::from_mode(0o555)).expect("chmod works");
@@ -452,7 +462,7 @@ mod tests {
         let work = std::env::temp_dir().join(format!("lockdown-rtf2-ct-{}", std::process::id()));
         fs::create_dir_all(&work).expect("the temp folder is creatable");
         let bin = work.join("game");
-        fs::copy(&sleep_bin(), &bin).expect("copying sleep works");
+        fs::copy(sleep_bin(), &bin).expect("copying sleep works");
         let before_stat = fs::metadata(&bin).expect("the copy has metadata");
         let atime = (before_stat.atime(), before_stat.atime_nsec());
         let mtime = (before_stat.mtime(), before_stat.mtime_nsec());
@@ -487,7 +497,9 @@ mod tests {
             mtime,
             "the mtime is restored to the nanosecond"
         );
-        let after = platform.cached_sha256(&bin).expect("the cache answers again");
+        let after = platform
+            .cached_sha256(&bin)
+            .expect("the cache answers again");
         assert_ne!(
             after, before,
             "an in-place edit re-hashes: ctime moved, mtime did not"
@@ -597,9 +609,17 @@ mod tests {
         let _ = fs::remove_dir_all(&work);
 
         assert!(!gone.path.ends_with(" (deleted)"));
-        assert_eq!(gone.path, bin.to_string_lossy(), "the path loses the deleted suffix");
+        assert_eq!(
+            gone.path,
+            bin.to_string_lossy(),
+            "the path loses the deleted suffix"
+        );
         assert_eq!(gone.name, "game");
-        assert_eq!(gone.sha256, Some(expected_sha), "the sha comes from the deleted bytes");
+        assert_eq!(
+            gone.sha256,
+            Some(expected_sha),
+            "the sha comes from the deleted bytes"
+        );
         assert!(gone.file_user_writable);
     }
 }
