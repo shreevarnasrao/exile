@@ -356,7 +356,11 @@ impl FixtureGuard {
 
 impl Drop for FixtureGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(FIXTURE_ROOT);
+        // The per-test folder is the user's; then the scope folder too: sudo must do the last
+        // unlink because /var/lib/lockdown-test is root owned (plain remove_dir_all here would
+        // stop at an empty fixtures/).
+        let _ = fs::remove_dir_all(&self.path);
+        let _ = Command::new("sudo").args(["rm", "-rf", FIXTURE_ROOT]).status();
     }
 }
 
