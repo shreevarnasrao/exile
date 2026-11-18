@@ -385,6 +385,13 @@ fn store(app: &App, ui: &LockdownUI) {
             })
             .collect::<Vec<AppRow>>(),
     ))));
+    // The recent apps of the last session as the picker's rows (R3, issue 6 of UX round 2).
+    ui.set_recent_apps(ModelRc::from(Rc::new(VecModel::from(
+        vm.recent_labels()
+            .iter()
+            .map(|l| SharedString::from(l.clone()))
+            .collect::<Vec<SharedString>>(),
+    ))));
     // The chosen list's kind in words (issue 7 of UX round 1): what the list does.
     ui.set_chosen_kind(
         match vm.selected_list().map(|l| l.kind) {
@@ -720,6 +727,8 @@ fn wire(app: &App, ui: &LockdownUI) {
         vm.toggle_app(i.clamp(0, 512) as usize, false)
     }));
     ui.on_add_recent_app(on0(app, ui, |vm, _ui| vm.add_recent_app()));
+    // The recent-apps picker (R3, issue 6 of UX round 2): the chosen row rides the index.
+    ui.on_recent_picked(on1_i32(app, ui, |vm, _ui, i| vm.set_recent_index(i)));
     ui.on_add_exe(on1_str(app, ui, |vm, _ui, p| vm.add_exe_path(&p)));
     ui.on_do_import(on1_str(app, ui, |vm, _ui, p| vm.import_from(&p)));
     ui.on_do_export(on1_str(app, ui, |vm, _ui, p| vm.export_to(&p)));

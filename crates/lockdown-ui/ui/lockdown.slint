@@ -140,6 +140,8 @@ export component LockdownUI inherits Window {
     // The chosen list's kind in words: "Block list: these apps are closed" or the allow words.
     in-out property <string> chosen-kind;
     in-out property <[AppRow]> app-model;
+    // The recent apps of the last session as the picker's rows (R3, issue 6 of UX round 2).
+    in-out property <[string]> recent-apps;
     in-out property <string> exe-path;
     in-out property <string> io-path;
     in-out property <string> new-list-name;
@@ -189,6 +191,7 @@ export component LockdownUI inherits Window {
     callback restart-app(int);
     callback remove-app(int);
     callback list-picked(int);
+    callback recent-picked(int);
     callback add-recent-app();
     callback add-exe(string);
     callback do-import(string);
@@ -405,16 +408,31 @@ export component LockdownUI inherits Window {
                             }
                         }
                         Heading { text: "Add an app"; }
-                        LineEdit {
-                            text <=> root.exe-path;
-                            placeholder-text: "C:\\apps\\app.exe or /usr/bin/app";
+                        // The recent apps of the last session (R3, issue 6 of UX round 2):
+                        // the picker holds them; Add recent app adds the chosen row.
+                        FieldRow {
+                            label: "Recent";
+                            ComboBox {
+                                model: root.recent-apps;
+                                enabled: root.recent-apps.length > 0;
+                                selected => { root.recent-picked(self.current-index); }
+                            }
+                            Button {
+                                text: "Add recent app";
+                                enabled: root.recent-apps.length > 0;
+                                clicked => { root.add-recent-app(); }
+                            }
+                        }
+                        // The path field belongs to "Add exe file" only (issue 6).
+                        FieldRow {
+                            label: "Exe file";
+                            LineEdit {
+                                text <=> root.exe-path;
+                                placeholder-text: "C:\\apps\\app.exe or /usr/bin/app";
+                            }
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            Button {
-                                text: "Add recent app";
-                                clicked => { root.add-recent-app(); }
-                            }
                             Button {
                                 text: "Add exe file";
                                 clicked => { root.add-exe(root.exe-path); }

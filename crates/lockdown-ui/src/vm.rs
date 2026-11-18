@@ -220,6 +220,8 @@ pub struct AppVM {
     pub state: State,
     pub status: Option<Status>,
     pub recent: Vec<AppEntry>,
+    /// The row picked in the recent-apps ComboBox (issue 6 of UX round 2); 0 before a pick.
+    pub recent_index: usize,
     pub list_index: usize,
     pub start_index: usize,
     /// The list picker of the Schedules form (issue 5): its own field, so it does not follow
@@ -294,6 +296,7 @@ impl AppVM {
             state,
             status: None,
             recent: Vec::new(),
+            recent_index: 0,
             list_index: 0,
             start_index: 0,
             schedule_list_index: 0,
@@ -613,13 +616,33 @@ impl AppVM {
         });
     }
 
-    /// R3: the first app of the last session joins the current list.
+    /// R3 (issue 6 of UX round 2): the app picked from the recent apps of the last session
+    /// joins the current list. The picker rides the ComboBox; with no pick yet, the first.
     pub fn add_recent_app(&mut self) {
-        let Some(entry) = self.recent.first().cloned() else {
+        let picked = self
+            .recent
+            .get(self.recent_index)
+            .or_else(|| self.recent.first())
+            .cloned();
+        let Some(entry) = picked else {
             self.message = Some("The last session opened no apps".to_string());
             return;
         };
         self.change_list(|l| l.apps.push(entry));
+    }
+
+    /// The recent apps as the picker's labels (R3): `name (path)` for each.
+    pub fn recent_labels(&self) -> Vec<String> {
+        self.recent
+            .iter()
+            .map(|e| format!("{} ({})", e.name, e.path))
+            .collect()
+    }
+
+    pub fn set_recent_index(&mut self, i: i32) {
+        if i >= 0 {
+            self.recent_index = (i as usize).min(1000);
+        }
     }
 
     /// R4 in v1: the exe path comes from a text field, for no system packages (no native dialog).
@@ -1207,6 +1230,63 @@ mod tests {
         vm.set_sched_end_kind(2);
         vm.new_schedule();
         assert_eq!(vm.confirm_text(), Some(CONFIRM_TEXT));
+    }
+
+    #[test]
+    fn r03_recent_picker_adds_chosen() {
+        // The recent list of the last session feeds a small picker (R3, issue 6 of UX round
+        // 2): the chosen row joins the list, not always the first one.
+        let state = State {
+            lists: vec![AppList {
+                id: "l1".into(),
+                name: "Coding".into(),
+                kind: ListKind::Allow,
+                apps: Vec::new(),
+            }],
+            recent: vec![
+                AppEntry {
+                    path: "C:\\apps\\code.exe".into(),
+                    name: "code.exe".into(),
+                    original_filename: None,
+                    product_name: None,
+                    sha256: None,
+                },
+                AppEntry {
+                    path: "C:\\apps\\game.exe".into(),
+                    name: "game.exe".into(),
+                    original_filename: None,
+                    product_name: None,
+                    sha256: None,
+                },
+            ],
+            ..State::default()
+        };
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state);
+        vm.refresh();
+        assert_eq!(vm.recent_labels().len(), 2);
+        vm.set_recent_index(1);
+        vm.add_recent_app();
+        vm.refresh();
+        assert_eq!(vm.state.lists[0].apps.len(), 1);
+        assert_eq!(vm.state.lists[0].apps[0].name, "game.exe", "the chosen row joined");
+        // With no pick yet, the first recent app joins.
+        let mut plain = AppVM::new(
+            Box::new(FakeBackend {
+                state: state.clone(),
+                ..FakeBackend::default()
+            }),
+            state.clone(),
+        );
+        plain.refresh();
+        plain.add_recent_app();
+        plain.refresh();
+        assert_eq!(plain.state.lists[0].apps[0].name, "code.exe");
+        // A session that opened no apps says so and adds nothing.
+        let mut empty = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        empty.refresh();
+        empty.add_recent_app();
+        assert_eq!(empty.message.as_deref(), Some("The last session opened no apps"));
+        assert!(empty.state.lists[0].apps.is_empty());
     }
 
     #[test]
