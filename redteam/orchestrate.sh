@@ -147,3 +147,36 @@ if [ "$SCEN" = links ]; then
 fi
 
 die "unknown scenario $SCEN"
+
+if [ "$SCEN" = aux ]; then
+  start_child_daemon
+  say "D9 R45 look-alike: a normal user cannot plant an exe in the exempt dirs:"
+  ls -ld /usr/libexec /usr/lib/systemd /usr/lib/xorg /usr/bin 2>&1 | sed 's/^/D9> /'
+  for prog in "mkdir /usr/libexec/rt1x" "touch /usr/bin/rt1x" "mkdir /usr/lib/tag1" ; do
+    msg=$(sudo -n -u nobody sh -c "$prog" 2>&1); rc=$?
+    say "D9> [$prog] rc=$rc msg=$(echo "$msg" | head -1)"
+  done
+  say "D10 second-wave cap: 16 hello clients + a 17th:"
+  python3 - "$RUN" <<'PY'
+import json, socket, sys
+run_dir = sys.argv[1]
+token = open(f"{run_dir}/token").read().strip()
+socks = []
+for i in range(16):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(10)
+    s.connect(f"{run_dir}/lockdown.sock")
+    s.sendall(json.dumps({"req":"hello","protocol":1,"token":token}).encode()+b"\n")
+    r = s.makefile("r").readline().strip()
+    socks.append((s,r))
+print("EVID: D10> 16 hello replies ok:", sum(1 for _,r in socks if '"ok"' in r), "of 16")
+try:
+    x = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); x.settimeout(10)
+    x.connect(f"{run_dir}/lockdown.sock")
+    x.sendall(json.dumps({"req":"hello","protocol":1,"token":token}).encode()+b"\n")
+    r = x.makefile("r").readline().strip()
+    print("EVID: D10> 17th hello reply:", repr(r))
+except OSError as e:
+    print("EVID: D10> 17th client:", e)
+PY
+  exit 0
+fi
