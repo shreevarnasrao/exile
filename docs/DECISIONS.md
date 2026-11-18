@@ -73,3 +73,7 @@ The service runs in session 0 on Windows and as root on Linux, so it cannot show
 ## 19 Nov 2026: the Windows installer is built with NSIS on a Linux VM
 
 The laptop has no installer tool, and nothing may be installed on it. NSIS (`makensis`) runs on Linux and makes a normal Windows installer. So the release exes are built on the laptop, copied back, and packed into `Lockdown-Setup-<version>-unsigned.exe` on a test VM. There is no code-signing certificate, so the name and the first page say "unsigned" (R49).
+
+## 19 Nov 2026: a test build of the service acts only inside the fixture folder
+
+A `dev-escape` build of `lockdownd` (Windows and Linux) always sets its scope to the fixture folder (`C:\lockdown-test\fixtures\` or `/var/lib/lockdown-test/fixtures/`). It does not depend on an environment variable. A Windows service gets no test environment from the SCM, so before this change a test service could enforce on every process of the laptop (R41). Admins and users may also start the service now: starting the enforcer only adds protection, and the uninstaller needs it to ask whether a block runs.

@@ -107,10 +107,10 @@ pub fn run_daemon() -> i32 {
     let mut engine = Engine::new(LinuxPlatform::default(), store, load, INSTALL_DIR);
     #[cfg(not(feature = "dev-escape"))]
     let engine = Engine::new(LinuxPlatform::default(), store, load, INSTALL_DIR);
+    // R41, R47 (lead review): a dev-escape build only ever acts inside the fixture folder,
+    // whether or not the env var is set.
     #[cfg(feature = "dev-escape")]
-    if dev_escape_requested() {
-        engine.set_scope(Some(crate::engine::DEV_SCOPE_LINUX.to_string()));
-    }
+    engine.set_scope(Some(crate::engine::DEV_SCOPE_LINUX.to_string()));
     let engine = Arc::new(Mutex::new(engine));
 
     let token = socket::new_token();
@@ -356,14 +356,6 @@ fn env_dir(name: &str, default: &str) -> PathBuf {
         Ok(value) if !value.trim().is_empty() => PathBuf::from(value),
         _ => PathBuf::from(default),
     }
-}
-
-/// True when LOCKDOWN_DEV_ESCAPE is set to something non-empty (R47).
-#[cfg(feature = "dev-escape")]
-fn dev_escape_requested() -> bool {
-    std::env::var(crate::engine::DEV_SCOPE_ENV)
-        .map(|value| !value.trim().is_empty())
-        .unwrap_or(false)
 }
 
 #[cfg(test)]
