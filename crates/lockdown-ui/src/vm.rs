@@ -371,10 +371,16 @@ impl AppVM {
     }
 
     fn send(&mut self, req: Request) {
-        if let Some(Response::Error { message }) = self.call(req) {
-            self.message = Some(message);
-        }
+        // R22, R28: a change the service refuses shows its error in words. The refresh under
+        // it clears the one-line message, so the refusal goes on after the refresh.
+        let refused = match self.call(req) {
+            Some(Response::Error { message }) => Some(message),
+            _ => None,
+        };
         self.refresh();
+        if let Some(m) = refused {
+            self.message = Some(m);
+        }
     }
 
     /// Pull GetStatus (R34) and Recent (R3) and mirror them.
@@ -420,6 +426,48 @@ impl AppVM {
 
     /// One UpdateSettings to the backend. The service judges the loosening (R22).
     pub fn save_settings(&mut self, settings: Settings) {
+        self.send(Request::Change {
+            change: Change::UpdateSettings { settings },
+        });
+    }
+
+    /// The locked flag of the live status (R22): the window disables the controls that would
+    /// loosen while it is on.
+    pub fn locked(&self) -> bool {
+        self.status.as_ref().is_some_and(|st| st.locked)
+    }
+
+    /// R28: allow one Chrome path. The service refuses it while a block is active or
+    /// scheduled; the refusal shows in words (R22, R34).
+    pub fn add_chrome(&mut self, path: &str) {
+        let p = path.trim();
+        if p.is_empty() {
+            self.message = Some("Give the Chrome exe file".to_string());
+            return;
+        }
+        let name = std::path::Path::new(p)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map_or_else(|| p.to_string(), ToString::to_string);
+        let entry = AppEntry {
+            path: p.to_string(),
+            name,
+            original_filename: None,
+            product_name: None,
+            sha256: None,
+        };
+        self.send(Request::Change {
+            change: Change::AllowChrome { entry },
+        });
+    }
+
+    /// R28: remove one Chrome path again. A removal is stricter, so it passes while locked.
+    pub fn remove_chrome(&mut self, i: usize) {
+        let mut settings = self.state.settings.clone();
+        if i >= settings.chrome_allowed.len() {
+            return;
+        }
+        settings.chrome_allowed.remove(i);
         self.send(Request::Change {
             change: Change::UpdateSettings { settings },
         });
@@ -1084,6 +1132,53 @@ mod tests {
         // An unknown row does nothing.
         vm.restart_app(9);
         assert_eq!(vm.message.as_deref(), Some("Restarted code.exe"));
+    }
+
+    #[test]
+    fn r28_chrome_paths_add_remove_and_refusal() {
+        // A path joins and leaves the allowed Chrome installs (R28): the fake keeps no rules.
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        vm.refresh();
+        vm.add_chrome(" /usr/bin/chrome ");
+        vm.refresh();
+        assert!(
+            vm.state
+                .settings
+                .chrome_allowed
+                .iter()
+                .all(|c| c.path == "/usr/bin/chrome"),
+            "the trimmed path joined, got {:?}",
+            vm.state.settings.chrome_allowed
+        );
+        // The name of the entry is the file name, like an app entry (R43, R28).
+        assert_eq!(vm.state.settings.chrome_allowed[0].name, "chrome");
+        vm.remove_chrome(0);
+        vm.refresh();
+        assert!(
+            vm.state.settings.chrome_allowed.is_empty(),
+            "the removal went out and came back empty"
+        );
+        // A change the service refuses shows its error in words and changes nothing (R22,
+        // R28): the fake refuses like a locked service.
+        let mut locked_vm = AppVM::new(
+            Box::new(FakeBackend {
+                locked: true,
+                refuse_changes: true,
+                ..FakeBackend::default()
+            }),
+            State::default(),
+        );
+        locked_vm.refresh();
+        assert!(locked_vm.locked(), "the status carries the locked flag");
+        locked_vm.add_chrome("/usr/bin/chrome");
+        assert_eq!(
+            locked_vm.message.as_deref(),
+            Some("a block is active or scheduled, so this is locked")
+        );
+        assert!(
+            locked_vm.state.settings.chrome_allowed.is_empty(),
+            "the refusal applied nothing"
+        );
     }
 
     #[test]

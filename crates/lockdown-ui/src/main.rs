@@ -186,6 +186,16 @@ fn store(app: &App, ui: &LockdownUI) {
     ui.set_notify_break_start(s.settings.notify_break_start);
     ui.set_notify_break_end(s.settings.notify_break_end);
     ui.set_notify_block_end(s.settings.notify_block_end);
+    // Chrome (R28): the allowed paths, with one Remove button each; the add waits for the
+    // service while locked.
+    ui.set_service_locked(vm.locked());
+    ui.set_chrome_paths(ModelRc::from(Rc::new(VecModel::from(
+        s.settings
+            .chrome_allowed
+            .iter()
+            .map(|c| SharedString::from(c.path.clone()))
+            .collect::<Vec<SharedString>>(),
+    ))));
 
     // Lists tab: the lists, the apps as checkbox rows, and the recent apps (R15, R3).
     ui.set_lists(ModelRc::from(Rc::new(VecModel::from(
@@ -453,6 +463,15 @@ fn wire(app: &App, ui: &LockdownUI) {
         s.notify_break_end = ui.get_notify_break_end();
         s.notify_block_end = ui.get_notify_block_end();
         vm.save_settings(s);
+    }));
+
+    // The Chrome paths of the Settings tab (R28): one AllowChrome add, one removal per click.
+    ui.on_add_chrome(on1_str(app, ui, |vm, ui, p| {
+        ui.set_chrome_path("".into());
+        vm.add_chrome(p.as_str());
+    }));
+    ui.on_remove_chrome(on1_i32(app, ui, |vm, _ui, i| {
+        vm.remove_chrome(i.clamp(0, 1000) as usize)
     }));
 
     // The text fields of Duration, Breaks, and Start; and the picks (R7 to R9, R21).

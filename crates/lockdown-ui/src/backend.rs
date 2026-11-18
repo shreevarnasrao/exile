@@ -113,6 +113,8 @@ pub struct FakeBackend {
     pub locked: bool,
     pub tampered: bool,
     pub time_ok: bool,
+    /// When set, a change is refused like a locked service does (R22), and nothing applies.
+    pub refuse_changes: bool,
 }
 
 impl FakeBackend {
@@ -195,6 +197,12 @@ impl FakeBackend {
 impl Backend for FakeBackend {
     fn call(&mut self, req: Request) -> BackendCall {
         if let Request::Change { change } = &req {
+            if self.refuse_changes {
+                self.sent.push(req.clone());
+                return Ok(Response::Error {
+                    message: "a block is active or scheduled, so this is locked".to_string(),
+                });
+            }
             self.apply(change.clone(), Some(now_millis()));
         }
         self.sent.push(req.clone());

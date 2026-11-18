@@ -69,6 +69,10 @@ export component LockdownUI inherits Window {
     in-out property <bool> notify-break-start;
     in-out property <bool> notify-break-end;
     in-out property <bool> notify-block-end;
+    // Chrome (R28): the allowed paths, plus the add field; add waits while locked (R22).
+    in-out property <[string]> chrome-paths;
+    in-out property <string> chrome-path;
+    in-out property <bool> service-locked;
 
     // Lists (R15, R3 to R6): the saved lists, and their apps as checkbox rows.
     in-out property <[ListRow]> lists;
@@ -129,6 +133,8 @@ export component LockdownUI inherits Window {
     callback repeat-until-changed(string);
     callback day-toggled(int, bool);
     callback save-settings();
+    callback add-chrome(string);
+    callback remove-chrome(int);
     callback timer-date-changed(string);
     callback timer-time-changed(string);
     callback work-min-changed(string);
@@ -168,23 +174,70 @@ export component LockdownUI inherits Window {
             CheckBox {
                 text: "Block Task Manager";
                 checked <=> root.block-task-manager;
+                // While locked, the switch off would loosen (R22): it waits.
+                enabled: !(root.service-locked && root.block-task-manager);
                 toggled => { root.save-settings(); }
             }
             CheckBox {
                 text: "Block the system settings app";
                 checked <=> root.block-settings;
+                enabled: !(root.service-locked && root.block-settings);
                 toggled => { root.save-settings(); }
             }
             CheckBox {
                 text: "Protection on";
                 checked <=> root.protection-on;
+                enabled: !(root.service-locked && root.protection-on);
                 toggled => { root.save-settings(); }
             }
             Text { text: "When a block runs, a blocked app is"; }
             ComboBox {
                 model: root.action-list;
                 current-index <=> root.action-index;
+                // While locked, minimize would loosen (R22): it waits.
+                enabled: !(root.service-locked && root.action-index == 1);
                 selected => { root.save-settings(); }
+            }
+            // The one-line reason of the disabled controls (R22).
+            if root.service-locked: Text {
+                text: "Locked: quit, uninstall, protection off and the looser switches wait until every block ends (R22).";
+                color: #d8b04a;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            Text { text: "Chrome (R28)"; font-size: 16px; }
+            Text {
+                text: "The Chrome installs you may still use while an allow list runs.";
+                font-size: 13px;
+                color: #9aa4b2;
+                wrap: word-wrap;
+            }
+            for p[i] in root.chrome-paths: HorizontalLayout {
+                spacing: 8px;
+                Text { text: p; vertical-alignment: center; }
+                Button {
+                    text: "Remove";
+                    clicked => { root.remove-chrome(i); }
+                }
+            }
+            Text {
+                text: "No Chrome path is allowed.";
+                visible: root.chrome-paths.length == 0;
+                font-size: 13px;
+                color: #9aa4b2;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                LineEdit {
+                    text <=> root.chrome-path;
+                    placeholder-text: "C:\\Program Files\\Google\\Chrome\\chrome.exe or /usr/bin/chrome";
+                }
+                Button {
+                    text: "Allow Chrome";
+                    // The service refuses a Chrome allow while a block runs (R28, R22).
+                    enabled: !root.service-locked;
+                    clicked => { root.add-chrome(root.chrome-path); }
+                }
             }
             Text { text: "Notices"; font-size: 16px; }
             CheckBox {
