@@ -32,17 +32,27 @@ pub const HTTPS_SITES: &[&str] = &[
 /// `timeout_ms`), or a reply that `parse_ntp_reply` rejects. The sample's `mono` is the time just
 /// after the reply arrived; `rtt` is send to receive.
 pub fn query_ntp(server: &str, mono: &dyn Fn() -> i64, timeout_ms: u64) -> Option<Sample> {
-    let socket = UdpSocket::bind(("0.0.0.0", 0)).ok()?;
+    let addr = resolve(server)?;
+    // Bind a socket of the same family as the server address.
+    let local: SocketAddr = if addr.is_ipv4() {
+        ([0u8; 4], 0).into()
+    } else {
+        ([0u16; 8], 0).into()
+    };
+    let socket = UdpSocket::bind(local).ok()?;
     let timeout = Some(Duration::from_millis(timeout_ms));
     socket.set_read_timeout(timeout).ok()?;
     socket.set_write_timeout(timeout).ok()?;
-    let addr = resolve(server)?;
     let mut request = [0u8; 48];
     request[0] = 0x23; // LI 0, VN 4, mode 3 (client). The rest is zero.
     let t_send = mono();
     socket.send_to(&request, addr).ok()?;
     let mut reply = [0u8; 48];
-    let (n, _) = socket.recv_from(&mut reply).ok()?;
+    let (n, from) = socket.recv_from(&mut reply).ok()?;
+    // Only the server we asked may answer (a stray datagram from elsewhere is not a time source).
+    if from != addr {
+        return None;
+    }
     let t_recv = mono();
     let (utc, rtt) = parse_ntp_reply(&reply[..n], t_send, t_recv)?;
     Some(Sample {
@@ -55,8 +65,15 @@ pub fn query_ntp(server: &str, mono: &dyn Fn() -> i64, timeout_ms: u64) -> Optio
 }
 
 /// Resolve `host:port` to one socket address. Returns `None` on any failure.
+/// The server's address, IPv4 first. Windows often lists IPv6 first, and many networks have no
+/// IPv6 route, so taking the first answer made every NTP query fail on the laptop (lead fix).
 fn resolve(server: &str) -> Option<SocketAddr> {
-    server.to_socket_addrs().ok()?.next()
+    let addrs: Vec<SocketAddr> = server.to_socket_addrs().ok()?.collect();
+    addrs
+        .iter()
+        .find(|a| a.is_ipv4())
+        .or_else(|| addrs.first())
+        .copied()
 }
 
 /// Read the `Date` header of one HTTPS site. Sends HEAD first, GET when HEAD fails. The header has
@@ -252,5 +269,16 @@ mod tests {
         let mono = move || t0.elapsed().as_millis() as i64;
         assert!(query_ntp(&format!("127.0.0.1:{port}"), &mono, 2000).is_none());
         assert!(t0.elapsed() < Duration::from_millis(4_000));
+    }
+
+    /// R52 regression (lead review): `localhost` lists ::1 first on Windows; the query must still
+    /// reach a fake server that listens on 127.0.0.1 only.
+    #[test]
+    fn r52_ntp_prefers_ipv4_address() {
+        with_fake_ntp(fake_reply(1), |addr| {
+            let port = addr.rsplit(':').next().expect("port");
+            let mono = step_clock();
+            assert!(query_ntp(&format!("localhost:{port}"), &mono, 2000).is_some());
+        });
     }
 }
