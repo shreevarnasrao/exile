@@ -270,15 +270,6 @@ pub fn list_row(list: &AppList) -> (String, String) {
     (list.name.clone(), kind.to_string())
 }
 
-/// A date in words for the saved lists (R46): `18 Dec 2026`, in IST.
-pub fn date_words(t: Millis) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let (y, m, d, _, _) = lockdown_core::ist::ist_parts(t);
-    format!("{d} {} {y}", MONTHS[(m - 1) as usize])
-}
-
 /// The day set of a weekday repeat in words (R46): "Every weekday" for Monday to Friday,
 /// "Every day" for all seven, else the picked days by name.
 fn weekday_words(days: &[u8]) -> String {
@@ -336,11 +327,14 @@ pub fn next_start(s: &Schedule, now: Millis) -> Option<Millis> {
 }
 
 /// One row of the schedules table: the list, the start, the end, the repeat, and the state
-/// (Waiting, Running, Ended) in words (R16, R18, R46, issue 5 of UX round 1).
+/// (Waiting, Running, Ended) in words (R16, R18, R46, issue 5 of UX round 1). The dates go
+/// through the friendly words of vm.rs (issue 3 of UX round 2): the caller hands both pieces
+/// in, so this file adds no date format of its own.
 pub fn sched_row(
     s: &Schedule,
     lists: &[AppList],
-    show: &dyn Fn(Millis, bool) -> String,
+    show: &dyn Fn(Millis, Millis, bool) -> String,
+    show_date: &dyn Fn(Millis, Millis) -> String,
     use_24h: bool,
     now: Millis,
 ) -> (String, String, String, String, String) {
@@ -348,16 +342,16 @@ pub fn sched_row(
         .iter()
         .find(|l| l.id == s.list_id)
         .map_or_else(|| "unknown list".to_string(), |l| l.name.clone());
-    let starts = show(s.start, use_24h);
+    let starts = show(s.start, now, use_24h);
     let ends = match &s.end {
-        EndRule::At { end } => show(*end, use_24h),
+        EndRule::At { end } => show(*end, now, use_24h),
         EndRule::UntilRestart { .. } => "until restart".to_string(),
     };
     let repeat = match &s.repeat {
         None => "once".to_string(),
-        Some(Repeat::Daily { until }) => format!("Daily until {}", date_words(*until)),
+        Some(Repeat::Daily { until }) => format!("Daily until {}", show_date(*until, now)),
         Some(Repeat::Weekdays { days, until }) => {
-            format!("{} until {}", weekday_words(days), date_words(*until))
+            format!("{} until {}", weekday_words(days), show_date(*until, now))
         }
     };
     let state = if schedule::has_ended(s, now, "") {

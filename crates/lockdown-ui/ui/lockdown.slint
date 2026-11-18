@@ -544,6 +544,8 @@ export component LockdownUI inherits Window {
                     VerticalLayout {
                         spacing: 8px;
                         PageHeading { text: "Start"; }
+                        // The tab's one IST note (issue 3): no time after this repeats it.
+                        Muted { text: "Times are IST."; }
                         FieldRow {
                             label: "List";
                             ComboBox {
@@ -596,6 +598,8 @@ export component LockdownUI inherits Window {
                     VerticalLayout {
                         spacing: 8px;
                         PageHeading { text: "Schedules"; }
+                        // The tab's one IST note (issue 3): the table and the form share it.
+                        Muted { text: "Times are IST."; }
                         // The saved schedules as a table (issue 5): one header row, one row per
                         // schedule, with its state.
                         HorizontalLayout {
@@ -646,7 +650,7 @@ export component LockdownUI inherits Window {
                             }
                         }
                         FieldRow {
-                            label: "Starts (IST)";
+                            label: "Starts";
                             LineEdit {
                                 text <=> root.sched-date;
                                 min-width: 150px;
@@ -739,6 +743,8 @@ export component LockdownUI inherits Window {
                     VerticalLayout {
                         spacing: 8px;
                         PageHeading { text: "Status"; }
+                        // The tab's one IST note (issue 3): the times below repeat no zone.
+                        Muted { text: "Times are IST."; }
                         // The tampered banner (R35): the exact vm words.
                         if root.status-row.tampered: Rectangle {
                             background: Palette.accent-background;

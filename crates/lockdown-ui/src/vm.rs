@@ -137,9 +137,55 @@ fn default_repeat_until(now: Millis) -> String {
     format!("{y:04}-{mo:02}-{d:02}")
 }
 
-/// A display instant in IST (R13).
-pub fn show_time(t: Millis, use_24h: bool) -> String {
-    ist::format_ist(t, use_24h)
+/// The weekday names of an IST day (R13, R46): 0 = Monday.
+const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/// The month names of an IST date (R13).
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// The IST day number (days since the epoch, in IST days) of an instant.
+fn ist_day(t: Millis) -> i64 {
+    (t + lockdown_core::IST_OFFSET_MS).div_euclid(DAY_MS)
+}
+
+/// The friendly date of an instant (issue 3 of UX round 2): `Today`, `Tomorrow`, else
+/// `Thu 19 Nov`, with the year only when it is not the current year: `Thu 19 Nov 2027`.
+/// The parts come from lockdown_core::ist (R13); the days count on IST days.
+pub fn friendly_date(t: Millis, now: Millis) -> String {
+    let (ty, tmo, td, twd, _) = ist::ist_parts(t);
+    let days = ist_day(t) - ist_day(now);
+    if days == 0 {
+        return "Today".to_string();
+    }
+    if days == 1 {
+        return "Tomorrow".to_string();
+    }
+    let year = if ty == ist::ist_parts(now).0 {
+        String::new()
+    } else {
+        format!(" {ty}")
+    };
+    format!(
+        "{} {td} {}{year}",
+        WEEKDAYS[twd as usize],
+        MONTHS[(tmo - 1) as usize]
+    )
+}
+
+/// One friendly instant (issue 3 of UX round 2): `Today 4:58 PM`, `Tomorrow 9:00 AM`,
+/// `Thu 19 Nov, 4:58 PM`; the year joins the date only when it is not the current year.
+/// The 24-hour clock keeps the same shape: `Today 16:58` (R13). The only place that turns
+/// an instant into date words for the whole window.
+pub fn friendly(t: Millis, now: Millis, use_24h: bool) -> String {
+    let date = friendly_date(t, now);
+    let sep = if date == "Today" || date == "Tomorrow" {
+        " "
+    } else {
+        ", "
+    };
+    format!("{date}{sep}{}", crate::backend::ist_clock_words(t, use_24h))
 }
 
 /// The summary under Start now (issue 4 of UX round 1): exactly what the click will do, from
@@ -1087,6 +1133,33 @@ mod tests {
         assert_eq!(vm.confirm_text(), Some(CONFIRM_TEXT));
     }
 
+    #[test]
+    fn r13_friendly_dates() {
+        // Today, in both clocks (R13, issue 3 of UX round 2). 2026-11-19 is a Thursday.
+        let now = ist::from_ist(2026, 11, 19, 16, 58);
+        assert_eq!(friendly(now, now, false), "Today 4:58 PM");
+        assert_eq!(friendly(now, now, true), "Today 16:58");
+        // Tomorrow, at a minute boundary.
+        let t = ist::from_ist(2026, 11, 20, 9, 0);
+        assert_eq!(friendly(t, now, false), "Tomorrow 9:00 AM");
+        assert_eq!(friendly(t, now, true), "Tomorrow 09:00");
+        assert_eq!(friendly_date(t, now), "Tomorrow");
+        // Another day of the current year: the short date, no year.
+        let t = ist::from_ist(2026, 12, 17, 13, 0);
+        assert_eq!(friendly(t, now, false), "Thu 17 Dec, 1:00 PM");
+        assert_eq!(friendly_date(t, now), "Thu 17 Dec");
+        // Another year: the year joins the date.
+        let t = ist::from_ist(2027, 3, 8, 10, 5);
+        assert_eq!(friendly(t, now, false), "Mon 8 Mar 2027, 10:05 AM");
+        assert_eq!(friendly_date(t, now), "Mon 8 Mar 2027");
+        // Midnight reads as 12 AM, noon as 12 PM.
+        assert_eq!(friendly(ist::from_ist(2026, 11, 19, 0, 5), now, false), "Today 12:05 AM");
+        assert_eq!(
+            friendly(ist::from_ist(2026, 11, 19, 12, 0), now, true),
+            "Today 12:00"
+        );
+    }
+
     /// Point the Duration tab's timer at `hours` from now, as IST date and time text.
     fn set_timer_in(vm: &mut AppVM, hours: i64) {
         let (y, mo, d, _, tod) = ist::ist_parts(now_millis() + hours * 3_600_000);
@@ -1156,8 +1229,14 @@ mod tests {
         }
         lockdown_core::schedule::validate(saved, true).expect("the core takes the same schedule");
         // The saved list says it in words; Monday to Friday reads as "Every weekday" (R46).
-        let row =
-            crate::backend::sched_row(saved, &vm.state.lists, &show_time, false, now_millis());
+        let row = crate::backend::sched_row(
+            saved,
+            &vm.state.lists,
+            &friendly,
+            &friendly_date,
+            false,
+            now_millis(),
+        );
         assert!(
             row.3.starts_with("Every weekday until "),
             "the weekday repeat reads in words, got {}",
@@ -1170,8 +1249,14 @@ mod tests {
         vm.refresh();
         let saved = &vm.state.schedules[1];
         assert!(matches!(&saved.repeat, Some(Repeat::Daily { .. })));
-        let row =
-            crate::backend::sched_row(saved, &vm.state.lists, &show_time, false, now_millis());
+        let row = crate::backend::sched_row(
+            saved,
+            &vm.state.lists,
+            &friendly,
+            &friendly_date,
+            false,
+            now_millis(),
+        );
         assert!(
             row.3.starts_with("Daily until "),
             "the daily repeat reads in words, got {}",
@@ -1379,8 +1464,9 @@ mod tests {
         assert_eq!(locked_vm.time_words(), "Time OK");
         assert_eq!(plain.locked_banner(), None);
         assert_eq!(plain.time_words(), "Waiting for trusted time");
-        // The trusted time shows in IST (R13) once the service has one.
-        let (y, mo, d, _, _) = ist::ist_parts(1_770_000_000_000);
+        // The trusted time shows in IST (R13) once the service has one, in the friendly
+        // words of its day (issue 3 of UX round 2).
+        let (_, mo, d, wd, _) = ist::ist_parts(1_770_000_000_000);
         let st = State {
             last_trusted: Some(1_770_000_000_000),
             ..State::default()
@@ -1393,11 +1479,11 @@ mod tests {
             st,
         );
         shown.refresh();
-        let want = format!("{y:04}-{mo:02}-{d:02}");
+        let want = format!("{} {d} {}", WEEKDAYS[wd as usize], MONTHS[(mo - 1) as usize]);
         assert!(
-            show_time(1_770_000_000_000, false).contains(&want),
-            "the trusted time shows its IST date {want}, got {}",
-            show_time(1_770_000_000_000, false)
+            friendly(1_770_000_000_000, 1_770_000_000_000 + 3 * DAY_MS, false).starts_with(&want),
+            "the trusted time names its IST day {want}, got {}",
+            friendly(1_770_000_000_000, 1_770_000_000_000 + 3 * DAY_MS, false)
         );
         assert_eq!(
             shown.status.as_ref().and_then(|s| s.trusted_now),

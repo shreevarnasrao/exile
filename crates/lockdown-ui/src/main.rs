@@ -21,7 +21,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use crate::backend::{
     list_row, next_start, sched_row, time_left, Backend, FakeBackend, PipeBackend,
 };
-use crate::vm::{end_choice_from, show_time, AppVM, CONFIRM_TEXT};
+use crate::vm::{end_choice_from, friendly, friendly_date, AppVM, CONFIRM_TEXT};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut fake = false;
@@ -433,13 +433,13 @@ fn store(app: &App, ui: &LockdownUI) {
         None => now_millis(),
     };
     // Schedules tab: the saved schedules as a table (R16, R18, issue 5 of UX round 1). A time
-    // goes through `ist` (R13).
+    // goes through vm::friendly (R13, issue 3 of UX round 2).
     ui.set_sched_model(ModelRc::from(Rc::new(VecModel::from(
         s.schedules
             .iter()
             .map(|sc| {
                 let (list, starts, ends, repeats, state) =
-                    sched_row(sc, &s.lists, &show_time, s.settings.use_24h, now);
+                    sched_row(sc, &s.lists, &friendly, &friendly_date, use_24h, now);
                 SchedRow {
                     list: list.into(),
                     starts: starts.into(),
@@ -485,7 +485,7 @@ fn store(app: &App, ui: &LockdownUI) {
             st.locked,
             st.time_ok,
             st.trusted_now
-                .map_or_else(|| "unknown yet".to_string(), |t| show_time(t, use_24h)),
+                .map_or_else(|| "unknown yet".to_string(), |t| friendly(t, now, use_24h)),
             st.tampered,
         ),
         None => (false, false, "unknown yet".to_string(), false),
@@ -518,7 +518,7 @@ fn store(app: &App, ui: &LockdownUI) {
                 continue;
             };
             let (ends, left) = match &sc.end {
-                EndRule::At { end } => (show_time(*end, use_24h), time_left(*end, now)),
+                EndRule::At { end } => (friendly(*end, now, use_24h), time_left(*end, now)),
                 EndRule::UntilRestart { .. } => ("until restart".to_string(), String::new()),
             };
             rows.push(BlockRow {
@@ -542,7 +542,7 @@ fn store(app: &App, ui: &LockdownUI) {
                     format!(
                         "{} — starts {}",
                         crate::notices::label(&st.state, &sc.id),
-                        show_time(ns, use_24h)
+                        friendly(ns, now, use_24h)
                     )
                     .into(),
                 );
