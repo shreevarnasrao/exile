@@ -22,12 +22,8 @@ pub fn is_system_exempt(p: &ProcessInfo, os: Os, install_dir: &str) -> bool {
                     return true;
                 }
             }
-            if under_dir(&path, WINDOWS_SYSTEMAPP_ROOT, '\\')
+            under_dir(&path, WINDOWS_SYSTEMAPP_ROOT, '\\')
                 && WINDOWS_SYSTEMAPP.contains(&file_name_of(&path))
-            {
-                return true;
-            }
-            false
         }
         Os::Linux => {
             if under_dir(&p.path, install_dir, '/') {
