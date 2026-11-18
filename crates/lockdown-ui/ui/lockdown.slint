@@ -39,56 +39,56 @@ export component MainWindow inherits Window {
     color: #e6e6e6;
 
     // R42: the tab titles in order, for the view-model test.
-    public property <[string]> tab-titles;
-    public property <int> tab-index;
+    property <[string]> tab-titles;
+    property <int> tab-index;
     // R19: the confirm dialog with the exact text and the two buttons.
-    public property <bool> confirm-shown;
-    public property <string> confirm-text;
+    property <bool> confirm-shown;
+    property <string> confirm-text;
     // The one-line message under the panes.
-    public property <string> message;
+    property <string> message;
 
     // Settings (R10 to R14): the switches of model::Settings.
-    public property <bool> use-24h;
-    public property <bool> block-task-manager;
-    public property <bool> block-settings;
-    public property <bool> protection-on;
-    public property <int> action-index;
-    public property <[string]> action-list;
-    public property <bool> notify-block-start;
-    public property <bool> notify-break-start;
-    public property <bool> notify-break-end;
-    public property <bool> notify-block-end;
+    property <bool> use-24h;
+    property <bool> block-task-manager;
+    property <bool> block-settings;
+    property <bool> protection-on;
+    property <int> action-index;
+    property <[string]> action-list;
+    property <bool> notify-block-start;
+    property <bool> notify-break-start;
+    property <bool> notify-break-end;
+    property <bool> notify-block-end;
 
     // Lists (R15, R3 to R6): the saved lists, and their apps as checkbox rows.
-    public property <[ListRow]> lists;
-    public property <int> list-index;
-    public property <[AppRow]> app-model;
-    public property <string> exe-path;
-    public property <string> io-path;
-    public property <string> new-list-name;
+    property <[ListRow]> lists;
+    property <int> list-index;
+    property <[AppRow]> app-model;
+    property <string> exe-path;
+    property <string> io-path;
+    property <string> new-list-name;
     // The kind of the next New list (R15): 0 = allow, 1 = block.
-    public property <[string]> list-kinds;
-    public property <int> new-list-kind;
+    property <[string]> list-kinds;
+    property <int> new-list-kind;
 
     // Duration (R7, R8): Timer at an IST date and time, or Until restart.
-    public property <int> end-mode;
-    public property <string> timer-date;
-    public property <string> timer-time;
+    property <int> end-mode;
+    property <string> timer-date;
+    property <string> timer-time;
 
     // Breaks (R9): the work and break minutes.
-    public property <string> work-min;
-    public property <string> break-min;
+    property <string> work-min;
+    property <string> break-min;
 
     // Start (R21, R31): the list picker, the minutes, and the two buttons.
-    public property <[ListRow]> start-lists;
-    public property <int> start-index;
-    public property <string> start-minutes;
+    property <[ListRow]> start-lists;
+    property <int> start-index;
+    property <string> start-minutes;
 
     // Schedules (R16, R18): the saved schedules with their start, end, and repeat.
-    public property <[SchedRow]> sched-model;
+    property <[SchedRow]> sched-model;
 
     // Status (R42): what is active now, what is scheduled, and the trusted time.
-    public property <StatusRow> status-row;
+    property <StatusRow> status-row;
 
     callback tab-picked(int);
     callback list-picked(int);
