@@ -281,22 +281,27 @@ fn store(app: &App, ui: &LockdownUI) {
             .collect::<Vec<DayRow>>(),
     ))));
 
-    // Status tab: the active and scheduled blocks, the trusted time, and the flag (R42).
+    // Status tab: the banners (R35, R22), the active and scheduled blocks, the trusted time.
     ui.set_notice_text(vm.notice_lines.join("\n").into());
-    let (locked, time_ok, in_break, trusted) = match &vm.status {
+    let (locked, time_ok, in_break, trusted, tampered) = match &vm.status {
         Some(st) => (
             st.locked,
             st.time_ok,
             st.in_break_ids.len().to_string(),
             st.trusted_now
                 .map_or_else(|| "unknown yet".to_string(), |t| show_time(t, use_24h)),
+            st.tampered,
         ),
-        None => (false, false, "none".to_string(), "unknown yet".to_string()),
+        None => (false, false, "none".to_string(), "unknown yet".to_string(), false),
     };
     ui.set_status_row(StatusRow {
         locked,
         trusted: trusted.into(),
         time_ok,
+        time_label: vm.time_words().into(),
+        tampered,
+        tampered_text: vm.tampered_banner().unwrap_or_default().into(),
+        locked_text: vm.locked_banner().unwrap_or_default().into(),
         active: vm
             .status
             .as_ref()

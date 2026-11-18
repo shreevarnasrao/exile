@@ -30,6 +30,12 @@ pub const CONFIRM_TEXT: &str = "This cannot be undone.";
 /// The standing text while the pipe is down (R37): the window shows it until a retry answers.
 pub const SERVICE_DOWN_TEXT: &str = "The Lockdown service is not running.";
 
+/// The tampered banner (R35): the stored state failed its checks.
+pub const TAMPERED_TEXT: &str = "The saved state was changed outside Lockdown. Only stricter changes are allowed until every block ends.";
+
+/// The locked banner (R22): what is locked now.
+pub const LOCKED_TEXT: &str = "Locked now: quit, uninstall, turn protection off, and edits that loosen an active list.";
+
 /// The v1 list file format: `{"format":"lockdown-list/1","list":AppList}` (R5, R6).
 pub const LIST_FORMAT: &str = "lockdown-list/1";
 
@@ -310,6 +316,24 @@ impl AppVM {
     /// The standing banner while the last call failed (R37), else nothing.
     pub fn service_message(&self) -> Option<&'static str> {
         self.service_down.then_some(SERVICE_DOWN_TEXT)
+    }
+
+    /// The tampered banner (R35) while the stored state failed its checks.
+    pub fn tampered_banner(&self) -> Option<&'static str> {
+        self.status.as_ref().filter(|st| st.tampered).map(|_| TAMPERED_TEXT)
+    }
+
+    /// The locked banner (R22) while a block is locked.
+    pub fn locked_banner(&self) -> Option<&'static str> {
+        self.status.as_ref().filter(|st| st.locked).map(|_| LOCKED_TEXT)
+    }
+
+    /// The time words (R35, R13): the trusted time is taken when its samples agree.
+    pub fn time_words(&self) -> &'static str {
+        match &self.status {
+            Some(st) if st.time_ok => "Time OK",
+            _ => "Waiting for trusted time",
+        }
     }
 
     fn send(&mut self, req: Request) {
@@ -979,5 +1003,57 @@ mod tests {
             .alive = false;
         vm.refresh();
         assert_eq!(vm.service_message(), Some(SERVICE_DOWN_TEXT));
+    }
+
+    #[test]
+    fn r35_tampered_banner_text() {
+        // The tamper flag turns the banner on with its exact words (R35).
+        let mut vm = AppVM::new(
+            Box::new(FakeBackend { tampered: true, ..FakeBackend::default() }),
+            State::default(),
+        );
+        vm.refresh();
+        assert_eq!(vm.tampered_banner(), Some(TAMPERED_TEXT));
+        assert!(TAMPERED_TEXT.contains("changed outside Lockdown"));
+        assert!(TAMPERED_TEXT.contains("Only stricter changes are allowed"));
+        assert!(TAMPERED_TEXT.ends_with("until every block ends."));
+        // A checked state shows no banner.
+        let mut plain = AppVM::new(Box::new(FakeBackend::default()), State::default());
+        plain.refresh();
+        assert_eq!(plain.tampered_banner(), None);
+        // The locked banner lists what is locked now (R22), and no banner without the flag.
+        let mut locked_vm = AppVM::new(
+            Box::new(FakeBackend { locked: true, time_ok: true, ..FakeBackend::default() }),
+            State::default(),
+        );
+        locked_vm.refresh();
+        assert_eq!(locked_vm.locked_banner(), Some(LOCKED_TEXT));
+        for word in ["quit", "uninstall", "protection off", "loosen"] {
+            assert!(
+                LOCKED_TEXT.contains(word),
+                "the locked banner names {word}, got {LOCKED_TEXT}"
+            );
+        }
+        assert_eq!(locked_vm.time_words(), "Time OK");
+        assert_eq!(plain.locked_banner(), None);
+        assert_eq!(plain.time_words(), "Waiting for trusted time");
+        // The trusted time shows in IST (R13) once the service has one.
+        let (y, mo, d, _, _) = ist::ist_parts(1_770_000_000_000);
+        let st = State { last_trusted: Some(1_770_000_000_000), ..State::default() };
+        let mut shown = AppVM::new(
+            Box::new(FakeBackend { time_ok: true, ..FakeBackend::default() }),
+            st,
+        );
+        shown.refresh();
+        let want = format!("{y:04}-{mo:02}-{d:02}");
+        assert!(
+            show_time(1_770_000_000_000, false).contains(&want),
+            "the trusted time shows its IST date {want}, got {}",
+            show_time(1_770_000_000_000, false)
+        );
+        assert_eq!(
+            shown.status.as_ref().and_then(|s| s.trusted_now),
+            Some(1_770_000_000_000)
+        );
     }
 }

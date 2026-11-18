@@ -29,6 +29,12 @@ export struct StatusRow {
     locked: bool,
     trusted: string,
     time-ok: bool,
+    // The time words (R35): "Time OK" or "Waiting for trusted time".
+    time-label: string,
+    // The tampered banner (R35) and the locked banner (R22) when their flag is on.
+    tampered: bool,
+    tampered-text: string,
+    locked-text: string,
     active: string,
     scheduled: string,
     in-break: string,
@@ -413,17 +419,33 @@ export component LockdownUI inherits Window {
         if root.tab-index == 6: VerticalLayout {
             spacing: 12px;
             Text { text: "Status (R42)"; font-size: 18px; }
-            CheckBox {
-                text: "Locked";
-                checked: root.status-row.locked;
-                enabled: false;
+            // The tampered banner (R35): the exact vm words.
+            if root.status-row.tampered: Rectangle {
+                background: #6b2b2b;
+                border-radius: 4px;
+                min-height: 44px;
+                Text {
+                    text: root.status-row.tampered-text;
+                    color: #ffd9d9;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
             }
+            // The locked banner (R22): it lists what is locked now.
+            if root.status-row.locked: Rectangle {
+                background: #2b3a6b;
+                border-radius: 4px;
+                min-height: 44px;
+                Text {
+                    text: root.status-row.locked-text;
+                    color: #d9e2ff;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+            }
+            Text { text: "Locked"; visible: root.status-row.locked; color: #d9e2ff; }
             Text { text: "Trusted time: " + root.status-row.trusted; wrap: word-wrap; }
-            CheckBox {
-                text: "Time OK";
-                checked: root.status-row.time-ok;
-                enabled: false;
-            }
+            Text { text: root.status-row.time-label; color: #9aa4b2; }
             Text { text: "Active blocks: " + root.status-row.active; wrap: word-wrap; }
             Text { text: "Scheduled: " + root.status-row.scheduled; wrap: word-wrap; }
             Text { text: "In break: " + root.status-row.in-break; wrap: word-wrap; }

@@ -108,6 +108,11 @@ impl Backend for PipeBackend {
 pub struct FakeBackend {
     pub state: State,
     pub sent: Vec<Request>,
+    /// The forced flags of the answers (R31, R35): a fake keeps no lock rules, so the tests
+    /// set these by hand.
+    pub locked: bool,
+    pub tampered: bool,
+    pub time_ok: bool,
 }
 
 impl FakeBackend {
@@ -198,11 +203,11 @@ impl Backend for FakeBackend {
                 status: lockdown_core::ipc::Status {
                     state: self.state.clone(),
                     trusted_now: self.state.last_trusted,
-                    locked: false,
+                    locked: self.locked,
                     enforcing_ids: self.state.schedules.iter().map(|s| s.id.clone()).collect(),
                     in_break_ids: Vec::new(),
-                    time_ok: false,
-                    tampered: false,
+                    time_ok: self.time_ok,
+                    tampered: self.tampered,
                 },
             },
             Request::Recent => Response::Recent {
