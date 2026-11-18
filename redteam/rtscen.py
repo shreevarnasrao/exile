@@ -317,3 +317,7 @@ def scenario_deleted(cli):
     p.wait()
     ok(cli, {"op": "cancel_test", "id": "bt2l"})
     say("[B2] done")
+
+
+if __name__ == "__main__":
+    main()
