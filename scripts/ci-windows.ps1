@@ -121,11 +121,9 @@ if ([string]::IsNullOrEmpty($cargo_target_dir)) {
     $needles = @('LOCKDOWN_DEV_ESCAPE', 'lockdown-test\fixtures', 'lockdown-test/fixtures')
     $hits = New-Object System.Collections.Generic.List[string]
     foreach ($needle in $needles) {
-      $a = [Text.Encoding]::ASCII.GetBytes($needle)
-      $u = [Text.Encoding]::Unicode.GetBytes($needle)
-      if ((Find-ByteArray -Haystack ([IO.File]::ReadAllBytes($r40_path)) -Needle $a) -and
-          (Find-ByteArray -Haystack ([IO.File]::ReadAllBytes($r40_path)) -Needle $u)) {
-        $hits.Add(('{0} (ASCII+UTF-16LE)' -f $needle))
+      # A hit in either encoding fails the check.
+      if (Find-BytePattern -Path $r40_path -Pattern $needle) {
+        $hits.Add($needle)
       }
     }
     if ([IO.File]::Exists($r40_path)) {
