@@ -167,8 +167,9 @@ impl Platform for LinuxPlatform {
     }
 
     fn kill(&mut self, pid: u32) -> bool {
-        if pid == 0 {
-            return false; // pid 0 would signal the whole process group, never one app (R12)
+        // pid 0 or a value that turns negative as pid_t would signal a process group; pid 1 is init.
+        if pid <= 1 || pid > i32::MAX as u32 {
+            return false;
         }
         // SAFETY: kill only sends a signal to the given pid.
         let sent = unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
@@ -365,5 +366,15 @@ mod tests {
             assert_eq!(hashes, vec![expected]);
             assert_eq!(platform.chrome_hashes(), hashes);
         }
+    }
+
+    #[test]
+    fn r52_kill_refuses_group_and_init_pids() {
+        // Regression (lead review): these pids would signal a process group or init.
+        let mut platform = LinuxPlatform::default();
+        assert!(!platform.kill(0));
+        assert!(!platform.kill(1));
+        assert!(!platform.kill(u32::MAX));
+        assert!(!platform.kill(i32::MAX as u32 + 1));
     }
 }
