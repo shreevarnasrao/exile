@@ -391,6 +391,12 @@ fn assert_service_kills_it() {
 
 /// Everything the tests may have created, removed; safe to call twice.
 fn cleanup_all() {
+    // The service log goes with the data dir; print its tail first so a failure can be read.
+    if let Ok(log) = std::fs::read_to_string(data_dir().join("service.log")) {
+        let lines: Vec<&str> = log.lines().collect();
+        let from = lines.len().saturating_sub(40);
+        println!("--- service.log tail ---\n{}", lines[from..].join("\n"));
+    }
     // When the service still answers, free the lock and let it release everything (R22).
     if let Ok(text) = std::fs::read_to_string(token_path()) {
         let token = text.trim().to_string();
