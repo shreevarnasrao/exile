@@ -386,8 +386,8 @@ fn wire(app: &App, ui: &LockdownUI) {
         let minutes = ui.get_start_minutes().parse::<u32>().unwrap_or(25);
         vm.start_test(minutes);
     }));
-    ui.on_do_new_schedule(on0(app, ui, |vm, _ui| {
-        vm.add_schedule(end_choice_from(ui.get_end_mode()));
+    ui.on_do_new_schedule(on1_i32(app, ui, |vm, _ui, e| {
+        vm.add_schedule(end_choice_from(e));
     }));
 
     // The confirm dialog (R19): Yes sends the waiting save, Cancel none.

@@ -102,7 +102,7 @@ export component LockdownUI inherits Window {
     callback start-picked(int);
     callback start-now();
     callback start-test();
-    callback do-new-schedule();
+    callback do-new-schedule(int);
     callback save-settings();
     callback timer-date-changed(string);
     callback timer-time-changed(string);
@@ -360,7 +360,7 @@ export component LockdownUI inherits Window {
                 spacing: 8px;
                 Button {
                     text: "New schedule";
-                    clicked => { root.do-new-schedule(); }
+                    clicked => { root.do-new-schedule(root.end-mode); }
                 }
             }
         }
