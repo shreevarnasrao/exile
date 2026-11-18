@@ -5,18 +5,42 @@ use crate::model::{AppEntry, AppList, Millis, Schedule, Settings, State};
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", tag = "op")]
 pub enum Change {
-    CreateList { list: AppList },
+    CreateList {
+        list: AppList,
+    },
     /// Replace a list. While the list is used by a schedule that has not ended, only stricter edits pass.
-    UpdateList { list: AppList },
-    DeleteList { id: String },
-    AddSchedule { schedule: Schedule },
-    RemoveSchedule { id: String },
+    UpdateList {
+        list: AppList,
+    },
+    DeleteList {
+        id: String,
+    },
+    AddSchedule {
+        schedule: Schedule,
+    },
+    RemoveSchedule {
+        id: String,
+    },
     /// R21: a schedule that starts at `now`.
-    StartNow { list_id: String, minutes: u32, id: String },
-    StartTest { list_id: String, minutes: u32, id: String },
-    CancelTest { id: String },
-    UpdateSettings { settings: Settings },
-    AllowChrome { entry: AppEntry },
+    StartNow {
+        list_id: String,
+        minutes: u32,
+        id: String,
+    },
+    StartTest {
+        list_id: String,
+        minutes: u32,
+        id: String,
+    },
+    CancelTest {
+        id: String,
+    },
+    UpdateSettings {
+        settings: Settings,
+    },
+    AllowChrome {
+        entry: AppEntry,
+    },
     Quit,
     Uninstall,
 }
@@ -44,7 +68,12 @@ pub fn is_locked(state: &State, now: Option<Millis>, boot_id: &str) -> bool {
 
 /// Apply one change. On error the state is unchanged. On success `generation` grows by one.
 /// `Quit` and `Uninstall` change nothing; they return Ok only when not locked.
-pub fn apply(state: &mut State, change: Change, now: Option<Millis>, boot_id: &str) -> Result<(), LockError> {
+pub fn apply(
+    state: &mut State,
+    change: Change,
+    now: Option<Millis>,
+    boot_id: &str,
+) -> Result<(), LockError> {
     let _ = (state, change, now, boot_id);
     todo!("T09")
 }

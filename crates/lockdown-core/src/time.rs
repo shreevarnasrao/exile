@@ -40,7 +40,12 @@ pub fn combine(samples: &[Sample], at_mono: Millis, boot_id: &str) -> Option<Anc
 
 /// Trusted now (R24, R25): anchor time plus monotonic elapsed. `None` when there is no anchor for this
 /// boot. The result is never below `floor` (the last trusted time saved, R27).
-pub fn now(anchor: Option<&Anchor>, mono: Millis, boot_id: &str, floor: Option<Millis>) -> Option<Millis> {
+pub fn now(
+    anchor: Option<&Anchor>,
+    mono: Millis,
+    boot_id: &str,
+    floor: Option<Millis>,
+) -> Option<Millis> {
     let _ = (anchor, mono, boot_id, floor);
     todo!("T10")
 }
@@ -49,7 +54,11 @@ pub fn now(anchor: Option<&Anchor>, mono: Millis, boot_id: &str, floor: Option<M
 /// and the client's send time as written into the request. Returns `None` for a bad or unsynced reply.
 /// Returns (UTC ms at `t_recv_mono`, round trip ms). utc = t3 + (rtt - (t3 - t2)) / 2. Rejects mode != 4,
 /// stratum 0 or >= 16, leap indicator 3, a zero transmit time, or a reply shorter than 48 bytes.
-pub fn parse_ntp_reply(reply: &[u8], t_send_mono: Millis, t_recv_mono: Millis) -> Option<(Millis, Millis)> {
+pub fn parse_ntp_reply(
+    reply: &[u8],
+    t_send_mono: Millis,
+    t_recv_mono: Millis,
+) -> Option<(Millis, Millis)> {
     let _ = (reply, t_send_mono, t_recv_mono);
     todo!("T10")
 }
