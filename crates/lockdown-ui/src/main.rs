@@ -418,3 +418,4 @@ fn wire(app: &App, ui: &LockdownUI) {
     // The confirm dialog (R19): Yes sends the waiting save, Cancel none.
     ui.on_confirm(on0(app, ui, |vm, _ui| vm.confirm()));
     ui.on_cancel(on0(app, ui, |vm, _ui| vm.cancel()));
+}
