@@ -23,7 +23,8 @@ use lockdown_core::lock::Change;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_NOT_ALL_ASSIGNED,
-    ERROR_PIPE_BUSY, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_EXISTS, ERROR_SERVICE_NOT_ACTIVE,
+    ERROR_PIPE_BUSY, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_EXISTS,
+    ERROR_SERVICE_NOT_ACTIVE,
     ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, LUID,
 };
 use windows_sys::Win32::Security::Authorization::{
@@ -61,7 +62,7 @@ use super::service::{data_dir, token_path, SERVICE_NAME};
 /// The service DACL (R33): SYSTEM may start, stop and pause it; admins, interactive and
 /// service users may only query it. Nobody may reconfigure or delete it through this DACL.
 const SDDL_SERVICE: &str =
-    "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWLOCRRC;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)";
+    "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWRPLOCRRC;;;BA)(A;;CCLCSWRPLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)";
 /// The data directory DACL (R35): SYSTEM everything; admins and users read and traverse only.
 const SDDL_DATA_DIR: &str = "D:P(A;OICI;GA;;;SY)(A;OICI;GRGX;;;BA)(A;OICI;GRGX;;;BU)";
 /// The store key file DACL (R35): SYSTEM only.
@@ -161,10 +162,16 @@ pub fn ensure() -> i32 {
     };
     let name = wide(SERVICE_NAME);
     let svc = unsafe { OpenServiceW(scm, name.as_ptr(), SERVICE_QUERY_STATUS | SERVICE_START) };
+    let open_err = io::Error::last_os_error();
     unsafe { CloseServiceHandle(scm) };
     if svc.is_null() {
-        // Not installed: nothing for the watchdog to do.
-        return 0;
+        // Not installed: nothing for the watchdog to do. Any other failure (access denied,
+        // for example) is an error, never "not installed" (R52, lead review).
+        if open_err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) {
+            return 0;
+        }
+        eprintln!("lockdownd ensure: cannot open the service: {open_err}");
+        return 1;
     }
     let mut status = service_status_zeroed();
     if unsafe { QueryServiceStatus(svc, &mut status) } == 0 {
