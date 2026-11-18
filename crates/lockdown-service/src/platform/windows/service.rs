@@ -1,5 +1,59 @@
-//! The Windows service host (R33) and the names, paths and the engine loop shared by
-//! `lockdownd service` and `lockdownd console`.
+//! The Windows service host (R33) and the engine loop shared with console mode.
+//!
+//! `lockdownd service` is what the SCM runs: it reports StartPending, builds the engine,
+//! then reports Running and refreshes the accepted controls on every tick — no
+//! `SERVICE_ACCEPT_STOP` while the machine is locked (R22), so a Stop control is refused
+//! while locked and honored when not. A system shutdown exits cleanly. `lockdownd console`
+//! runs the same loop in the foreground without the SCM.
+//!
+//! Threads, as on Linux: the tick every 500 ms, the trusted-time refresh when the engine
+//! asks for it (the refresh runs outside the engine lock so the tick keeps enforcing), the
+//! UI pipe, and the UI watchdog every 10 s (R36).
+
+use std::error::Error;
+use std::ffi::OsString;
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use lockdown_core::ipc;
+use lockdown_core::lock;
+use lockdown_core::model::EndRule;
+use lockdown_core::schedule;
+
+use windows_service::service::{
+    ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType,
+};
+use windows_service::service_control_handler::{
+    self, ServiceControlHandlerResult, ServiceStatusHandle,
+};
+use windows_service::service_dispatcher;
+use windows_service::define_windows_service;
+
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_SERVICE_CANNOT_ACCEPT_CTRL, FALSE, HANDLE,
+};
+use windows_sys::Win32::System::RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken};
+use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+use windows_sys::Win32::System::Threading::{
+    CreateProcessAsUserW, PROCESS_INFORMATION, STARTUPINFOW,
+};
+
+use crate::engine::{Engine, Event};
+use crate::server;
+use crate::store::Store;
+use crate::timesrc;
+use super::super::api::Platform;
+use super::install::set_dir_acl;
+use super::procs::WinPlatform;
+
+define_windows_service!(ffi_service_main, service_main);
 
 /// The service account name the SCM knows (R33). Dev-escape builds install a parallel
 /// `LockdownTest` service so tests never touch a real `Lockdown` (R47).
@@ -8,22 +62,516 @@ pub const SERVICE_NAME: &str = "LockdownTest";
 #[cfg(not(feature = "dev-escape"))]
 pub const SERVICE_NAME: &str = "Lockdown";
 
+/// One engine step (R33).
+const TICK_MS: u64 = 500;
+/// The UI watchdog period (R36).
+const WATCHDOG_MS: u64 = 10_000;
+/// How often the time thread asks the engine whether a refresh is due.
+const TIME_POLL_MS: u64 = 500;
+/// After a refresh attempt, wait this long before the next one (an offline machine must
+/// not hammer the network).
+const TIME_RETRY_MS: u64 = 5_000;
+/// The wait hint reported while running.
+const RUN_WAIT_HINT: Duration = Duration::from_secs(5);
+/// The UI binary the watchdog keeps alive (R36).
+const UI_EXE: &str = "lockdown.exe";
+
+/// The engine under one lock: the tick, the pipe handler, the watchdog and the SCM's stop
+/// check all share it.
+type EngineRef = Arc<Mutex<Engine<WinPlatform>>>;
+
 /// `%ProgramData%\Lockdown`, dev-escape: `%ProgramData%\LockdownTest` (R35).
-pub fn data_dir() -> std::path::PathBuf {
+pub fn data_dir() -> PathBuf {
     let base = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_string());
-    std::path::Path::new(&base).join(SERVICE_NAME)
+    Path::new(&base).join(SERVICE_NAME)
 }
 
 /// The per-boot token file the UI reads to connect (R35).
-pub fn token_path() -> std::path::PathBuf {
+pub fn token_path() -> PathBuf {
     data_dir().join("token")
 }
 
 /// The folder of the running exe: `lockdownd.exe` and `lockdown.exe` live here (R36).
-pub fn install_dir() -> Result<std::path::PathBuf, String> {
-    let exe =
-        std::env::current_exe().map_err(|e| format!("cannot find the running exe: {e}"))?;
+pub fn install_dir() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find the running exe: {e}"))?;
     exe.parent()
-        .map(std::path::Path::to_path_buf)
+        .map(Path::to_path_buf)
         .ok_or_else(|| "the exe has no parent folder".to_string())
+}
+
+/// `lockdownd service`: hand over to the SCM; returns when the service has stopped (R33).
+pub fn run_service() -> i32 {
+    match service_dispatcher::start(SERVICE_NAME, ffi_service_main) {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("lockdownd: cannot start the service dispatcher: {err}");
+            1
+        }
+    }
+}
+
+/// `lockdownd console`: the same engine loop in the foreground, no SCM (R33).
+pub fn run_console() -> i32 {
+    eprintln!("[lockdownd] console mode; stop with Ctrl+C");
+    let (engine, install) = match build_engine() {
+        Ok(pair) => pair,
+        Err(err) => {
+            eprintln!("lockdownd: {err}");
+            return 1;
+        }
+    };
+    let token = super::pipe::new_token();
+    if let Err(err) = super::pipe::write_token(&token_path(), &token) {
+        eprintln!("lockdownd: cannot write the token: {err}");
+        return 1;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    spawn_workers(engine, stop, None, install, token);
+    // Runs until the process is killed; park for good.
+    loop {
+        thread::park();
+    }
+}
+
+/// The SCM entry point: the dispatcher calls this on its own thread (R33).
+fn service_main(_arguments: Vec<OsString>) {
+    if let Err(err) = run_as_service() {
+        eprintln!("lockdownd service: {err}");
+        // No Stopped report: the SCM records the failure and the failure actions restart
+        // the service after 1 s (FailureActionsOnNonCrashFailures, R36).
+        std::process::exit(1);
+    }
+}
+
+fn run_as_service() -> Result<(), Box<dyn Error>> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let engine_slot: Arc<OnceLock<EngineRef>> = Arc::new(OnceLock::new());
+
+    // The control handler must be registered before anything slow happens.
+    let status_handle = {
+        let stop = Arc::clone(&stop);
+        let stop_tx = stop_tx.clone();
+        let slot = Arc::clone(&engine_slot);
+        service_control_handler::register(SERVICE_NAME, move |control| match control {
+            ServiceControl::Stop => {
+                if slot_locked(&slot) {
+                    // Refuse while locked (R22): the service keeps running.
+                    ServiceControlHandlerResult::Other(ERROR_SERVICE_CANNOT_ACCEPT_CTRL)
+                } else {
+                    stop.store(true, Ordering::SeqCst);
+                    let _ = stop_tx.send(());
+                    ServiceControlHandlerResult::NoError
+                }
+            }
+            ServiceControl::Shutdown => {
+                // A system shutdown exits cleanly (R33).
+                stop.store(true, Ordering::SeqCst);
+                let _ = stop_tx.send(());
+                ServiceControlHandlerResult::NoError
+            }
+            ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+            _ => ServiceControlHandlerResult::NotImplemented,
+        })?
+    };
+    report(
+        &status_handle,
+        ServiceState::StartPending,
+        ServiceControlAccept::empty(),
+        Duration::from_secs(10),
+    )?;
+
+    let (engine, install) = build_engine()?;
+    let _ = engine_slot.set(Arc::clone(&engine));
+
+    let token = super::pipe::new_token();
+    super::pipe::write_token(&token_path(), &token)
+        .map_err(|e| format!("cannot write the token: {e}"))?;
+
+    // Report Running with the controls the current lock state allows; the tick thread
+    // refreshes the accepted controls from every tick on (R22).
+    let controls = if engine_locked(&engine) {
+        ServiceControlAccept::SHUTDOWN
+    } else {
+        ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
+    };
+    report(&status_handle, ServiceState::Running, controls, RUN_WAIT_HINT)?;
+
+    let left = spawn_workers(engine, Arc::clone(&stop), Some(status_handle), install, token);
+
+    // Wait for the stop or shutdown signal from the control handler.
+    loop {
+        match stop_rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+    report(
+        &status_handle,
+        ServiceState::StopPending,
+        ServiceControlAccept::empty(),
+        Duration::from_secs(30),
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while left.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+    }
+    report(
+        &status_handle,
+        ServiceState::Stopped,
+        ServiceControlAccept::empty(),
+        Duration::ZERO,
+    )?;
+    Ok(())
+}
+
+/// Build the engine: the data directory with its ACL (R35), the store, the platform.
+fn build_engine() -> Result<(EngineRef, PathBuf), String> {
+    let install = install_dir()?;
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    set_dir_acl(&dir).map_err(|e| format!("cannot set the ACL of {}: {e}", dir.display()))?;
+    let (store, load) =
+        Store::open(&dir).map_err(|e| format!("cannot open the store in {}: {e}", dir.display()))?;
+    let engine = Engine::new(
+        WinPlatform::new(),
+        store,
+        load,
+        &install.to_string_lossy(),
+    );
+    Ok((Arc::new(Mutex::new(engine)), install))
+}
+
+/// Start the four worker threads; the returned counter drops to zero when all are done.
+fn spawn_workers(
+    engine: EngineRef,
+    stop: Arc<AtomicBool>,
+    status: Option<ServiceStatusHandle>,
+    install: PathBuf,
+    token: String,
+) -> Arc<AtomicUsize> {
+    let left = Arc::new(AtomicUsize::new(4));
+    spawn_worker(Arc::clone(&left), {
+        let engine = Arc::clone(&engine);
+        let stop = Arc::clone(&stop);
+        move || tick_loop(engine, stop, status)
+    });
+    spawn_worker(Arc::clone(&left), {
+        let engine = Arc::clone(&engine);
+        let stop = Arc::clone(&stop);
+        move || time_loop(engine, stop)
+    });
+    spawn_worker(Arc::clone(&left), {
+        let engine = Arc::clone(&engine);
+        let stop = Arc::clone(&stop);
+        move || pipe_loop(engine, stop, token)
+    });
+    spawn_worker(Arc::clone(&left), move || watchdog_loop(engine, stop, install));
+    left
+}
+
+/// One worker thread; the counter also drops when the body panics, so a stop never waits
+/// for a dead worker.
+fn spawn_worker(left: Arc<AtomicUsize>, body: impl FnOnce() + Send + 'static) {
+    thread::spawn(move || {
+        let _done = WorkerDone(left);
+        body();
+    });
+}
+
+struct WorkerDone(Arc<AtomicUsize>);
+
+impl Drop for WorkerDone {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// The tick loop (R33): one engine step every 500 ms, log the events, and refresh the
+/// accepted controls each tick — Stop only when the machine is not locked (R22).
+fn tick_loop(engine: EngineRef, stop: Arc<AtomicBool>, status: Option<ServiceStatusHandle>) {
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let (events, controls) = {
+            let mut guard = lock_engine(&engine);
+            let events = guard.tick();
+            let boot = guard.platform.boot_id();
+            let controls = if lock::is_locked(&guard.state, guard.trusted_now(), &boot) {
+                ServiceControlAccept::SHUTDOWN
+            } else {
+                ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
+            };
+            (events, controls)
+        };
+        for event in &events {
+            log_event(event);
+        }
+        if let Some(handle) = status {
+            if report(&handle, ServiceState::Running, controls, RUN_WAIT_HINT).is_err() {
+                return; // the SCM is gone; nothing left to report to
+            }
+        }
+        rest(&stop, TICK_MS);
+    }
+}
+
+/// The trusted-time loop: refresh when the engine asks, outside the engine lock (R33).
+fn time_loop(engine: EngineRef, stop: Arc<AtomicBool>) {
+    // The anchor's monotonic clock must be the engine's own scale (GetTickCount64, R24);
+    // never the PC clock.
+    let mono = || unsafe { GetTickCount64() } as i64;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let due = lock_engine(&engine).needs_time();
+        if !due {
+            rest(&stop, TIME_POLL_MS);
+            continue;
+        }
+        let boot = lock_engine(&engine).platform.boot_id();
+        if let Some(anchor) = timesrc::refresh(&mono, &boot) {
+            lock_engine(&engine).set_anchor(anchor);
+        }
+        // A failed refresh would otherwise spin; wait before asking again.
+        rest(&stop, TIME_RETRY_MS);
+    }
+}
+
+/// The UI pipe loop (R34): one shared engine behind the handler.
+fn pipe_loop(engine: EngineRef, stop: Arc<AtomicBool>, token: String) {
+    let handler: super::pipe::Handler = Arc::new(move |request| {
+        let mut guard = lock_engine(&engine);
+        server::handle(&mut guard, request)
+    });
+    if let Err(err) = super::pipe::serve(ipc::WINDOWS_PIPE, token, handler, stop) {
+        // The pipe stays off; enforcement continues, and a reboot gives the UI its pipe
+        // back. A second listener on the name cannot take it over (R34).
+        eprintln!("[lockdownd] the UI pipe failed: {err}");
+    }
+}
+
+/// The UI watchdog (R36): every 10 s, while any schedule has not ended, start
+/// `<install>\lockdown.exe --background` in the active console session when it is not
+/// running there. Never in session 0; skipped when no user is logged on.
+fn watchdog_loop(engine: EngineRef, stop: Arc<AtomicBool>, install: PathBuf) {
+    let folder = install.to_string_lossy().into_owned();
+    loop {
+        rest(&stop, WATCHDOG_MS);
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let start_in = {
+            let mut guard = lock_engine(&engine);
+            if !any_schedule_alive(&guard) {
+                continue;
+            }
+            let session = unsafe { WTSGetActiveConsoleSessionId() };
+            if session == 0 || session == u32::MAX {
+                continue; // session 0 never gets a UI (R36)
+            }
+            let running = guard.platform.snapshot().iter().any(|p| {
+                p.name.eq_ignore_ascii_case(UI_EXE)
+                    && p.path
+                        .get(..folder.len())
+                        .is_some_and(|head| head.eq_ignore_ascii_case(&folder))
+                    && p.session == session
+            });
+            (!running).then_some(session)
+        };
+        if let Some(session) = start_in {
+            start_ui(&install, session);
+        }
+    }
+}
+
+/// True while any non-cancelled schedule has not ended (test-mode blocks included: they are
+/// blocks too). With no trusted time the same fail-closed shape the lock uses (R26, R27).
+fn any_schedule_alive<P: Platform>(engine: &Engine<P>) -> bool {
+    let boot = engine.platform.boot_id();
+    match engine.trusted_now() {
+        Some(t) => engine
+            .state
+            .schedules
+            .iter()
+            .any(|s| !s.cancelled && !schedule::has_ended(s, t, &boot)),
+        None => engine.state.schedules.iter().any(|s| {
+            if s.cancelled {
+                return false;
+            }
+            match &s.end {
+                EndRule::At { .. } => true,
+                EndRule::UntilRestart { boot_id: saved } => *saved == boot,
+            }
+        }),
+    }
+}
+
+/// Start the UI in `session` as the logged-on user (R36). Every failure is logged, never
+/// fatal: the watchdog tries again in 10 s.
+fn start_ui(install: &Path, session: u32) {
+    let exe = install.join(UI_EXE);
+    if !exe.exists() {
+        return; // no UI installed next to this exe (a service-only machine)
+    }
+    let mut token: HANDLE = null_mut();
+    if unsafe { WTSQueryUserToken(session, &mut token) } == 0 {
+        return; // no user is logged on in that session (R36)
+    }
+    let _keep = HandleGuard(token);
+    let app: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let mut params: Vec<u16> = format!("\"{}\" --background", exe.display())
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut desktop: Vec<u16> = "winsta0\\default".encode_utf16().chain([0]).collect();
+    let si = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        lpDesktop: desktop.as_mut_ptr(),
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+    let ok = unsafe {
+        CreateProcessAsUserW(
+            token,
+            app.as_ptr(),
+            params.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            FALSE,
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+            &si,
+            &mut pi,
+        )
+    };
+    if ok != 0 {
+        unsafe {
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+        }
+    } else {
+        eprintln!(
+            "[lockdownd] could not start {} in session {session}: {}",
+            exe.display(),
+            io::Error::last_os_error()
+        );
+    }
+}
+
+struct HandleGuard(HANDLE);
+
+impl Drop for HandleGuard {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// The lock answer for the SCM's stop decision (R22). Before the engine exists the service
+/// is still starting and no stop is advertised; refuse to be safe.
+fn slot_locked(slot: &OnceLock<EngineRef>) -> bool {
+    match slot.get() {
+        Some(engine) => engine_locked(engine),
+        None => true,
+    }
+}
+
+fn engine_locked(engine: &EngineRef) -> bool {
+    let guard = lock_engine(engine);
+    let boot = guard.platform.boot_id();
+    lock::is_locked(&guard.state, guard.trusted_now(), &boot)
+}
+
+/// Lock the engine, keeping the service alive when a worker panicked mid-update.
+fn lock_engine(engine: &EngineRef) -> MutexGuard<'_, Engine<WinPlatform>> {
+    engine.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One status report to the SCM.
+fn report(
+    handle: &ServiceStatusHandle,
+    state: ServiceState,
+    controls: ServiceControlAccept,
+    wait_hint: Duration,
+) -> Result<(), Box<dyn Error>> {
+    handle.set_service_status(ServiceStatus {
+        service_type: ServiceType::OWN_PROCESS,
+        current_state: state,
+        controls_accepted: controls,
+        exit_code: ServiceExitCode::Win32(0),
+        checkpoint: 0,
+        wait_hint,
+        process_id: None,
+    })?;
+    Ok(())
+}
+
+/// One event line (R14). A session-0 service cannot show a window; the UI learns about
+/// block and break changes through the pipe, the service only logs (task note).
+fn log_event(event: &Event) {
+    eprintln!("[lockdownd] {event:?}");
+}
+
+/// Sleep `ms` in short slices so a stop is seen quickly.
+fn rest(stop: &AtomicBool, ms: u64) {
+    let mut left = ms;
+    while left > 0 {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let slice = left.min(50);
+        thread::sleep(Duration::from_millis(slice));
+        left -= slice;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::testutil::*;
+
+    #[test]
+    fn r36_watchdog_wakes_for_live_schedules() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let (store, load) = open_store(tmp.path());
+        let mut e = Engine::new(linux_platform(BOOT1, Vec::new()), store, load, INSTALL);
+        assert!(!any_schedule_alive(&e), "no schedules: nothing to keep alive");
+
+        // A block that has not ended keeps the watchdog busy.
+        e.state
+            .schedules
+            .push(at_schedule("s", "l", T0, T0 + 10 * MIN));
+        anchor_now(&mut e, T0);
+        assert!(any_schedule_alive(&e), "a running block is alive");
+
+        // Past the end it is no longer alive.
+        e.platform.mono += 11 * MIN;
+        assert!(!any_schedule_alive(&e), "an ended block is not alive");
+    }
+
+    #[test]
+    fn r36_watchdog_no_trusted_time_fails_closed() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let (store, load) = open_store(tmp.path());
+        let mut e = Engine::new(linux_platform(BOOT1, Vec::new()), store, load, INSTALL);
+
+        // No trusted time (R26): an At block counts as alive.
+        e.state
+            .schedules
+            .push(at_schedule("s", "l", T0, T0 + 10 * MIN));
+        assert!(any_schedule_alive(&e), "no trusted time: an At block stays alive");
+
+        // An UntilRestart block from an older boot is provably over.
+        e.state.schedules.clear();
+        e.state
+            .schedules
+            .push(until_restart_schedule("s", "l", T0, "some-older-boot"));
+        assert!(
+            !any_schedule_alive(&e),
+            "no trusted time: an old UntilRestart block is over"
+        );
+    }
 }
