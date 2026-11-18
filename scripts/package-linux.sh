@@ -120,7 +120,9 @@ if [ "${1-}" = "--inner" ]; then
   install -m 0644 packaging/icon.png \
     "$appdir/usr/share/icons/hicolor/256x256/apps/lockdown.png"
   install -m 0755 packaging/linux/appimage/AppRun "$appdir/AppRun"
-  ln -s usr/share/icons/hicolor/256x256/apps/lockdown.png "$appdir/.DirIcon"
+  install -m 0644 packaging/linux/lockdown.desktop "$appdir/lockdown.desktop"
+  install -m 0644 packaging/icon.png "$appdir/lockdown.png"
+  ln -s lockdown.png "$appdir/.DirIcon"
   appimage="dist/Lockdown-$version-x86_64.AppImage"
   APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "$atool" --no-appstream "$appdir" "$appimage"
   echo "[pkg] inner: built $appimage"
