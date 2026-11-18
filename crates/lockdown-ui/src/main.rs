@@ -11,11 +11,13 @@ slint::include_modules!();
 
 use std::{cell::RefCell, rc::Rc};
 
-use lockdown_core::model::{AppEntry, AppList, BlockAction, EndRule, ListKind, Schedule, Settings, State};
+use lockdown_core::model::{
+    AppEntry, AppList, BlockAction, EndRule, ListKind, Schedule, Settings, State,
+};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::backend::{Backend, FakeBackend, PipeBackend, list_row, sched_row};
-use crate::vm::{AppVM, CONFIRM_TEXT, end_choice_from, show_time, tab_titles};
+use crate::backend::{list_row, sched_row, Backend, FakeBackend, PipeBackend};
+use crate::vm::{end_choice_from, show_time, tab_titles, AppVM, CONFIRM_TEXT};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fake = std::env::args().nth(1).as_deref() == Some("--fake");
@@ -94,7 +96,11 @@ fn list_name(state: &State, id: &str) -> String {
 
 /// The action of a block from the Settings box: minimize, or close (R12).
 fn action_from(i: i32) -> BlockAction {
-    if i >= 1 { BlockAction::Close } else { BlockAction::Minimize }
+    if i >= 1 {
+        BlockAction::Close
+    } else {
+        BlockAction::Minimize
+    }
 }
 
 /// The one-way store: view-model into the window, after every change. A time goes through `ist`
@@ -146,7 +152,10 @@ fn store(app: &App, ui: &LockdownUI) {
     ui.set_list_index(vm.list_index as i32);
     // The names of the lists, for the pickers ([string] models stay in step with the rows).
     ui.set_list_names(ModelRc::from(Rc::new(VecModel::from(
-        s.lists.iter().map(|l| SharedString::from(l.name.clone())).collect::<Vec<SharedString>>(),
+        s.lists
+            .iter()
+            .map(|l| SharedString::from(l.name.clone()))
+            .collect::<Vec<SharedString>>(),
     ))));
     // The kind of the next New list (R15): an allow list, or a block list.
     ui.set_list_kinds(ModelRc::from(Rc::new(VecModel::from(vec![
@@ -187,7 +196,10 @@ fn store(app: &App, ui: &LockdownUI) {
     ))));
     ui.set_start_index(vm.start_index as i32);
     ui.set_start_names(ModelRc::from(Rc::new(VecModel::from(
-        s.lists.iter().map(|l| SharedString::from(l.name.clone())).collect::<Vec<SharedString>>(),
+        s.lists
+            .iter()
+            .map(|l| SharedString::from(l.name.clone()))
+            .collect::<Vec<SharedString>>(),
     ))));
     ui.set_start_minutes(vm.minutes.clone().into());
 
@@ -215,12 +227,7 @@ fn store(app: &App, ui: &LockdownUI) {
             st.trusted_now
                 .map_or_else(|| "unknown yet".to_string(), |t| show_time(t, use_24h)),
         ),
-        None => (
-            false,
-            false,
-            "none".to_string(),
-            "unknown yet".to_string(),
-        ),
+        None => (false, false, "none".to_string(), "unknown yet".to_string()),
     };
     ui.set_status_row(StatusRow {
         locked,
@@ -263,7 +270,9 @@ fn on0<F: Fn(&mut AppVM, &LockdownUI) + 'static>(
     let weak = ui.as_weak();
     Box::new(move || {
         let Some(ui) = weak.upgrade() else { return };
-        let Ok(mut vm) = app.try_borrow_mut() else { return };
+        let Ok(mut vm) = app.try_borrow_mut() else {
+            return;
+        };
         act(&mut vm, &ui);
         drop(vm);
         store(&app, &ui);
@@ -280,7 +289,9 @@ fn on1_i32<F: Fn(&mut AppVM, &LockdownUI, i32) + 'static>(
     let weak = ui.as_weak();
     Box::new(move |i| {
         let Some(ui) = weak.upgrade() else { return };
-        let Ok(mut vm) = app.try_borrow_mut() else { return };
+        let Ok(mut vm) = app.try_borrow_mut() else {
+            return;
+        };
         act(&mut vm, &ui, i);
         drop(vm);
         store(&app, &ui);
@@ -297,7 +308,9 @@ fn on1_str<F: Fn(&mut AppVM, &LockdownUI, SharedString) + 'static>(
     let weak = ui.as_weak();
     Box::new(move |p| {
         let Some(ui) = weak.upgrade() else { return };
-        let Ok(mut vm) = app.try_borrow_mut() else { return };
+        let Ok(mut vm) = app.try_borrow_mut() else {
+            return;
+        };
         act(&mut vm, &ui, p);
         drop(vm);
         store(&app, &ui);
@@ -314,7 +327,9 @@ fn on2_str<F: Fn(&mut AppVM, &LockdownUI, SharedString, i32) + 'static>(
     let weak = ui.as_weak();
     Box::new(move |n, k| {
         let Some(ui) = weak.upgrade() else { return };
-        let Ok(mut vm) = app.try_borrow_mut() else { return };
+        let Ok(mut vm) = app.try_borrow_mut() else {
+            return;
+        };
         act(&mut vm, &ui, n, k);
         drop(vm);
         store(&app, &ui);
@@ -331,7 +346,9 @@ fn on2<F: Fn(&mut AppVM, &LockdownUI, i32, bool) + 'static>(
     let weak = ui.as_weak();
     Box::new(move |i, on| {
         let Some(ui) = weak.upgrade() else { return };
-        let Ok(mut vm) = app.try_borrow_mut() else { return };
+        let Ok(mut vm) = app.try_borrow_mut() else {
+            return;
+        };
         act(&mut vm, &ui, i, on);
         drop(vm);
         store(&app, &ui);
@@ -360,10 +377,18 @@ fn wire(app: &App, ui: &LockdownUI) {
     }));
 
     // The text fields of Duration, Breaks, and Start; and the picks (R7 to R9, R21).
-    ui.on_timer_date_changed(on1_str(app, ui, |vm, _ui, s| vm.set_timer_date(s.to_string())));
-    ui.on_timer_time_changed(on1_str(app, ui, |vm, _ui, s| vm.set_timer_time(s.to_string())));
-    ui.on_work_min_changed(on1_str(app, ui, |vm, _ui, s| vm.set_breaks(s.to_string(), vm.break_min.clone())));
-    ui.on_break_min_changed(on1_str(app, ui, |vm, _ui, s| vm.set_breaks(vm.work_min.clone(), s.to_string())));
+    ui.on_timer_date_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_timer_date(s.to_string())
+    }));
+    ui.on_timer_time_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_timer_time(s.to_string())
+    }));
+    ui.on_work_min_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_breaks(s.to_string(), vm.break_min.clone())
+    }));
+    ui.on_break_min_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_breaks(vm.work_min.clone(), s.to_string())
+    }));
     ui.on_start_minutes_changed(on1_str(app, ui, |vm, _ui, s| vm.set_minutes(s.to_string())));
     ui.on_end_picked(on1_i32(app, ui, |vm, _ui, i| vm.set_end_timer(i == 0)));
     ui.on_list_picked(on1_i32(app, ui, |vm, _ui, i| vm.pick_list(i)));
@@ -393,4 +418,3 @@ fn wire(app: &App, ui: &LockdownUI) {
     // The confirm dialog (R19): Yes sends the waiting save, Cancel none.
     ui.on_confirm(on0(app, ui, |vm, _ui| vm.confirm()));
     ui.on_cancel(on0(app, ui, |vm, _ui| vm.cancel()));
-}

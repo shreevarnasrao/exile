@@ -1,4 +1,3 @@
-//! The view-model of T16: plain Rust on model and ipc types, no Slint types, no window, and no
 //! lock calls. It keeps `model::State`, mirrors the live `ipc::Status` and the recent apps, and
 //! turns the user's actions into `ipc::Request` values for the backend. It decides nothing about
 //! blocking: the backend does (the fake applies with no lock rules; the service judges).
@@ -51,7 +50,6 @@ impl Tab {
     pub fn from_index(i: i32) -> Tab {
         TABS[i.clamp(0, 6) as usize].0
     }
-
 }
 
 /// The tab titles in order (R42), read from the view-model.
@@ -61,7 +59,11 @@ pub fn tab_titles() -> [&'static str; 7] {
 
 /// The tab the window opens on (R50): Start when a list exists, else Lists.
 pub fn initial_tab(state: &State) -> Tab {
-    if state.lists.is_empty() { Tab::Lists } else { Tab::Start }
+    if state.lists.is_empty() {
+        Tab::Lists
+    } else {
+        Tab::Start
+    }
 }
 
 /// The end rule of the next block (R7, R8): Timer at a date and time, or Until restart.
@@ -72,7 +74,11 @@ pub enum EndChoice {
 }
 
 pub fn end_choice_from(i: i32) -> EndChoice {
-    if i >= 1 { EndChoice::Restart } else { EndChoice::Timer }
+    if i >= 1 {
+        EndChoice::Restart
+    } else {
+        EndChoice::Timer
+    }
 }
 
 fn now_millis() -> Millis {
@@ -151,14 +157,10 @@ impl AppVM {
             fake.state = state.clone();
         }
         let tab = initial_tab(&state);
-        let (work_min, break_min) = state
-            .schedules
-            .last()
-            .and_then(|s| s.breaks)
-            .map_or_else(
-                || ("25".to_string(), "5".to_string()),
-                |b| (b.work_min.to_string(), b.break_min.to_string()),
-            );
+        let (work_min, break_min) = state.schedules.last().and_then(|s| s.breaks).map_or_else(
+            || ("25".to_string(), "5".to_string()),
+            |b| (b.work_min.to_string(), b.break_min.to_string()),
+        );
         AppVM {
             backend,
             tab,
@@ -185,7 +187,9 @@ impl AppVM {
 
     /// The current list's apps as checkbox rows, with the recent apps (R3) first.
     pub fn app_rows(&self) -> Vec<AppRowData> {
-        let Some(list) = self.selected_list() else { return Vec::new() };
+        let Some(list) = self.selected_list() else {
+            return Vec::new();
+        };
         let on = |e: &AppEntry| list.apps.iter().any(|a| a.path == e.path);
         let mut rows: Vec<AppRowData> = self
             .recent
@@ -207,10 +211,7 @@ impl AppVM {
     // ---- the confirm dialog (R19) ----
 
     fn save(&mut self, change: Change) {
-        if matches!(
-            change,
-            Change::StartNow { .. } | Change::AddSchedule { .. }
-        ) {
+        if matches!(change, Change::StartNow { .. } | Change::AddSchedule { .. }) {
             self.pending = Some(Request::Change { change });
         } else {
             self.send(Request::Change { change });
@@ -291,12 +292,16 @@ impl AppVM {
     // ---- Lists (R15, R3 to R6) ----
 
     pub fn pick_list(&mut self, i: i32) {
-        if self.state.lists.is_empty() { return; }
+        if self.state.lists.is_empty() {
+            return;
+        }
         self.list_index = (i.clamp(0, 128) as usize).min(self.state.lists.len() - 1);
     }
 
     fn change_list(&mut self, set: impl FnOnce(&mut AppList)) {
-        let Some(mut list) = self.selected_list().cloned() else { return };
+        let Some(mut list) = self.selected_list().cloned() else {
+            return;
+        };
         set(&mut list);
         self.send(Request::Change {
             change: Change::UpdateList { list },
@@ -306,7 +311,9 @@ impl AppVM {
     /// One checkbox row changed: the app joins or leaves the current list. The service judges
     /// whether the edit is stricter or looser (R20, R22); this crate judges nothing.
     pub fn toggle_app(&mut self, i: usize, checked: bool) {
-        let Some((entry, _)) = self.app_rows().get(i).cloned() else { return };
+        let Some((entry, _)) = self.app_rows().get(i).cloned() else {
+            return;
+        };
         self.change_list(|l| {
             l.apps.retain(|a| a.name != entry.name);
             if checked {
@@ -365,7 +372,11 @@ impl AppVM {
             self.message = Some("Not a Lockdown list file".to_string());
             return;
         }
-        let list = match parsed.get("list").cloned().map(serde_json::from_value::<AppList>) {
+        let list = match parsed
+            .get("list")
+            .cloned()
+            .map(serde_json::from_value::<AppList>)
+        {
             Some(Ok(list)) => list,
             _ => {
                 self.message = Some("The file holds no Lockdown list".to_string());
@@ -379,7 +390,9 @@ impl AppVM {
 
     /// R6: export the current list to a file. A second import of that file gives the same apps.
     pub fn export_to(&mut self, path: &str) {
-        let Some(list) = self.selected_list().cloned() else { return };
+        let Some(list) = self.selected_list().cloned() else {
+            return;
+        };
         let text = match serde_json::to_string_pretty(&serde_json::json!({
             "format": LIST_FORMAT,
             "list": list,
@@ -409,7 +422,11 @@ impl AppVM {
                 list: AppList {
                     id: format!("list-{now}"),
                     name: n.to_string(),
-                    kind: if self.new_list_kind >= 1 { ListKind::Block } else { ListKind::Allow },
+                    kind: if self.new_list_kind >= 1 {
+                        ListKind::Block
+                    } else {
+                        ListKind::Allow
+                    },
                     apps: Vec::new(),
                 },
             },
@@ -445,7 +462,8 @@ impl AppVM {
         let (Some((y, mo, d)), Some((h, mi))) =
             (parse_date(&self.timer_date), parse_time(&self.timer_time))
         else {
-            self.message = Some("Timer needs the date as YYYY-MM-DD and the time as HH:MM".to_string());
+            self.message =
+                Some("Timer needs the date as YYYY-MM-DD and the time as HH:MM".to_string());
             return EndRule::UntilRestart {
                 boot_id: String::new(),
             };
@@ -482,13 +500,18 @@ impl AppVM {
             self.message = Some("The break must be shorter than the work span".to_string());
             return None;
         }
-        Some(Breaks { work_min: w, break_min: b })
+        Some(Breaks {
+            work_min: w,
+            break_min: b,
+        })
     }
 
     // ---- Start (R21, R31) ----
 
     pub fn set_start_list(&mut self, i: i32) {
-        if self.state.lists.is_empty() { return; }
+        if self.state.lists.is_empty() {
+            return;
+        }
         self.start_index = (i.clamp(0, 128) as usize).min(self.state.lists.len() - 1);
     }
 
@@ -545,8 +568,12 @@ impl AppVM {
     /// of the Breaks tab. R18: once saved it is fixed, so it cannot be undone and it waits for
     /// the confirm (R19). The repeat picker comes in v2 (R46 stays with the core).
     pub fn new_schedule(&mut self, end: EndChoice) {
-        let Some(list) = self.state.lists.get(self.list_index).cloned() else { return };
-        let Some(breaks) = self.parse_breaks() else { return };
+        let Some(list) = self.state.lists.get(self.list_index).cloned() else {
+            return;
+        };
+        let Some(breaks) = self.parse_breaks() else {
+            return;
+        };
         let start = now_millis();
         let end_rule = self.end_rule(end);
         self.save(Change::AddSchedule {
@@ -588,7 +615,15 @@ mod tests {
         // The tab titles in order (R42).
         assert_eq!(
             tab_titles(),
-            ["Settings", "Lists", "Duration", "Breaks", "Start", "Schedules", "Status"]
+            [
+                "Settings",
+                "Lists",
+                "Duration",
+                "Breaks",
+                "Start",
+                "Schedules",
+                "Status"
+            ]
         );
         // The window opens on Start when a list exists (R50), else on Lists.
         assert_eq!(initial_tab(&state_one_list()), Tab::Start);
@@ -615,13 +650,21 @@ mod tests {
         vm.cancel();
         assert!(vm.confirm_text().is_none());
         {
-            let fake = vm.backend.as_any_mut().downcast_ref::<FakeBackend>().unwrap();
+            let fake = vm
+                .backend
+                .as_any_mut()
+                .downcast_ref::<FakeBackend>()
+                .unwrap();
             assert!(fake.sent.is_empty());
         }
         vm.start_now();
         vm.confirm();
         {
-            let fake = vm.backend.as_any_mut().downcast_ref::<FakeBackend>().unwrap();
+            let fake = vm
+                .backend
+                .as_any_mut()
+                .downcast_ref::<FakeBackend>()
+                .unwrap();
             assert_eq!(fake.sent.len(), 1);
         }
         vm.refresh();

@@ -69,7 +69,8 @@ pub struct PipeBackend {
 
 impl PipeBackend {
     pub fn connect() -> Result<Self, BackendError> {
-        let client = Client::connect(&read_token()?).map_err(|e| BackendError::Pipe(e.to_string()))?;
+        let client =
+            Client::connect(&read_token()?).map_err(|e| BackendError::Pipe(e.to_string()))?;
         Ok(Self { client })
     }
 }
@@ -277,7 +278,9 @@ mod tests {
         })
         .expect("a fake keeps no lock rules");
         fake.call(Request::Change {
-            change: Change::AllowChrome { entry: app("chrome.exe") },
+            change: Change::AllowChrome {
+                entry: app("chrome.exe"),
+            },
         })
         .expect("a fake keeps no lock rules");
         assert_eq!(fake.sent.len(), 3);
@@ -306,12 +309,7 @@ mod tests {
         let Ok(Response::Status { status }) = fake.call(Request::GetStatus) else {
             panic!("a fake answers GetStatus");
         };
-        assert!(
-            status
-                .enforcing_ids
-                .iter()
-                .any(|id| id == "t1")
-        );
+        assert!(status.enforcing_ids.iter().any(|id| id == "t1"));
         assert!(!status.time_ok);
     }
 }
