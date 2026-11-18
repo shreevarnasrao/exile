@@ -25,8 +25,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-    TH32CS_SNAPPROCESS,
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
@@ -269,7 +268,9 @@ fn wide_string(s: &str) -> Vec<u16> {
 
 fn u16_to_string(buf: &[u16]) -> String {
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    OsString::from_wide(&buf[..len]).to_string_lossy().into_owned()
+    OsString::from_wide(&buf[..len])
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn is_frame_host_name(name: &str) -> bool {
@@ -322,10 +323,7 @@ fn pe_string(path: &str, field: &str) -> Option<String> {
     }
     // u16 backing keeps the buffer 2-byte aligned for the version structs.
     let mut data = vec![0u16; (size as usize + 1) / 2];
-    if unsafe {
-        GetFileVersionInfoW(wpath.as_ptr(), 0, size, data.as_mut_ptr().cast())
-    } == FALSE
-    {
+    if unsafe { GetFileVersionInfoW(wpath.as_ptr(), 0, size, data.as_mut_ptr().cast()) } == FALSE {
         return None;
     }
     let query = wide_string("\\VarFileInfo\\Translation");
@@ -382,7 +380,13 @@ fn file_sha256(path: &str) -> Option<String> {
             Err(_) => return None,
         }
     }
-    Some(hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect())
+    Some(
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{:02x}", b))
+            .collect(),
+    )
 }
 
 struct TopWinCtx {
@@ -519,10 +523,12 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(500));
         let mut platform = WinPlatform::new();
         assert!(platform.kill(child.id()), "kill returns true");
-        let status = child
-            .wait()
-            .expect("the child ends after TerminateProcess");
-        assert_eq!(status.code(), Some(1), "the exit code is the one we asked for");
+        let status = child.wait().expect("the child ends after TerminateProcess");
+        assert_eq!(
+            status.code(),
+            Some(1),
+            "the exit code is the one we asked for"
+        );
     }
 
     #[test]
@@ -531,7 +537,10 @@ mod tests {
         let before = platform.mono_ms();
         std::thread::sleep(std::time::Duration::from_millis(50));
         let after = platform.mono_ms();
-        assert!(after > before, "mono_ms moved forward, not from the PC clock");
+        assert!(
+            after > before,
+            "mono_ms moved forward, not from the PC clock"
+        );
     }
 
     #[test]
