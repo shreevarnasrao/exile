@@ -282,6 +282,7 @@ def main():
         "cache": scenario_cache,
         "race": scenario_race,
         "deleted": scenario_deleted,
+        "links": scenario_links,
     }[scenario](cli)
 
 
@@ -318,3 +319,31 @@ def scenario_deleted(cli):
 
 if __name__ == "__main__":
     main()
+
+
+def scenario_links(cli):
+    say("[H] what should hold: symlink, hardlink, other-folder copy, exec wrapper")
+    d = f"{FTX}/rt1h"
+    os.makedirs(d, exist_ok=True)
+    game = fixture("rt1h", "game")
+    os.makedirs(f"{FTX}/rt1hoo", exist_ok=True)
+    other = f"{FTX}/rt1hoo/game-elsewhere"
+    with open(game, "rb") as a, open(other, "wb") as b:
+        b.write(a.read())
+    os.chmod(other, 0o755)
+    os.symlink(game, f"{d}/game-symlink")
+    os.link(game, f"{d}/game-hardlink")
+    wrapper = f"{d}/wrapper"
+    with open(wrapper, "w") as f:
+        f.write(f"#!/bin/sh\nexec '{game}' 300\n")
+    os.chmod(wrapper, 0o755)
+    ok(cli, {"op": "create_list", "list": {
+        "id": "h1", "name": "rt1h-block", "kind": "block", "apps": [app_entry(game)]}})
+    ok(cli, {"op": "start_test", "list_id": "h1", "minutes": 5, "id": "ht1"})
+    time.sleep(1)
+    say("H EVID symlink:", alive_after(f"{d}/game-symlink", KILL_LIMIT))
+    say("H EVID hardlink:", alive_after(f"{d}/game-hardlink", KILL_LIMIT))
+    say("H EVID other-folder copy:", alive_after(other, KILL_LIMIT))
+    say("H EVID exec wrapper:", alive_after(wrapper, KILL_LIMIT))
+    ok(cli, {"op": "cancel_test", "id": "ht1"})
+    say("[H] done")

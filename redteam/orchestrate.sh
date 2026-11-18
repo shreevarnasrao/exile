@@ -140,4 +140,10 @@ if [ "$SCEN" = deleted ]; then
   exit 0
 fi
 
+if [ "$SCEN" = links ]; then
+  start_child_daemon
+  python3 redteam/rtscen.py "$RUN" links
+  exit 0
+fi
+
 die "unknown scenario $SCEN"
