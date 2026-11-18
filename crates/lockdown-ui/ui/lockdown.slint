@@ -52,23 +52,17 @@ export struct StatusRow {
     locked-text: string,
 }
 
-// A page title (R50): 18 px, semibold.
-component PageHeading inherits Text {
-    font-size: 18px;
+// Every section heading (issue 5 of UX round 2): one heading style on every tab, page title
+// or group, 16 px semibold. The Status tab's "Notices" heading uses it too.
+component Heading inherits Text {
+    font-size: 16px;
     font-weight: 600;
     color: Palette.foreground;
     vertical-stretch: 0;
 }
 
-// A small heading of one control group (issues 7 and 10 of UX round 1).
-component GroupHeading inherits Text {
-    font-size: 14px;
-    font-weight: 600;
-    color: Palette.foreground;
-    vertical-stretch: 0;
-}
-
-// Quiet helper text: the theme's own muted color, never a hard-coded one.
+// Quiet helper text (issue 5 of UX round 2): 12 px, for secondary text only — paths and
+// hints; never a heading or a body line. The theme's own muted color, never a hard-coded one.
 component Muted inherits Text {
     font-size: 12px;
     color: Palette.alternate-foreground;
@@ -256,14 +250,14 @@ export component LockdownUI inherits Window {
                 ScrollView {
                     VerticalLayout {
                         spacing: 8px;
-                        PageHeading { text: "Settings"; }
-                        GroupHeading { text: "Clock"; }
+                        Heading { text: "Settings"; }
+                        Heading { text: "Clock"; }
                         CheckBox {
                             text: "Use the 24-hour clock";
                             checked <=> root.use-24h;
                             toggled => { root.save-settings(); }
                         }
-                        GroupHeading { text: "Protection"; }
+                        Heading { text: "Protection"; }
                         CheckBox {
                             text: "Block Task Manager";
                             checked <=> root.block-task-manager;
@@ -283,7 +277,7 @@ export component LockdownUI inherits Window {
                             enabled: !(root.service-locked && root.protection-on);
                             toggled => { root.save-settings(); }
                         }
-                        GroupHeading { text: "When a blocked app starts"; }
+                        Heading { text: "When a blocked app starts"; }
                         Text { text: "When a block runs, a blocked app is"; }
                         ComboBox {
                             model: root.action-list;
@@ -299,17 +293,15 @@ export component LockdownUI inherits Window {
                             font-size: 14px;
                             wrap: word-wrap;
                         }
-                        GroupHeading { text: "Chrome"; }
-                        Text {
+                        Heading { text: "Chrome"; }
+                        Muted {
                             text: "The Chrome installs you may still use while an allow list runs.";
-                            font-size: 14px;
-                            color: Palette.alternate-foreground;
                             wrap: word-wrap;
                         }
                         for p[i] in root.chrome-paths: HorizontalLayout {
                             spacing: 8px;
                             min-height: 32px;
-                            Text { text: p; vertical-alignment: center; }
+                            Muted { text: p; vertical-alignment: center; }
                             // The spacer keeps the Remove button small (issue 6).
                             Rectangle { }
                             Button {
@@ -318,11 +310,8 @@ export component LockdownUI inherits Window {
                                 clicked => { root.remove-chrome(i); }
                             }
                         }
-                        Text {
+                        if root.chrome-paths.length == 0: Muted {
                             text: "No Chrome path is allowed.";
-                            visible: root.chrome-paths.length == 0;
-                            font-size: 14px;
-                            color: Palette.alternate-foreground;
                         }
                         HorizontalLayout {
                             spacing: 8px;
@@ -337,7 +326,7 @@ export component LockdownUI inherits Window {
                                 clicked => { root.add-chrome(root.chrome-path); }
                             }
                         }
-                        GroupHeading { text: "Notices"; }
+                        Heading { text: "Notices"; }
                         CheckBox {
                             text: "When a block starts";
                             checked <=> root.notify-block-start;
@@ -370,7 +359,7 @@ export component LockdownUI inherits Window {
                 ScrollView {
                     VerticalLayout {
                         spacing: 8px;
-                        PageHeading { text: "Lists"; }
+                        Heading { text: "Lists"; }
                         FieldRow {
                             label: "List";
                             ComboBox {
@@ -385,11 +374,8 @@ export component LockdownUI inherits Window {
                             font-size: 14px;
                             color: Palette.foreground;
                         }
-                        Text {
+                        if root.app-model.length == 0: Muted {
                             text: "No app is on this list yet. Add one below.";
-                            visible: root.app-model.length == 0;
-                            font-size: 14px;
-                            color: Palette.alternate-foreground;
                         }
                         for app[i] in root.app-model: VerticalLayout {
                             spacing: 2px;
@@ -418,7 +404,7 @@ export component LockdownUI inherits Window {
                                 height: 1px;
                             }
                         }
-                        GroupHeading { text: "Add an app"; }
+                        Heading { text: "Add an app"; }
                         LineEdit {
                             text <=> root.exe-path;
                             placeholder-text: "C:\\apps\\app.exe or /usr/bin/app";
@@ -434,7 +420,7 @@ export component LockdownUI inherits Window {
                                 clicked => { root.add-exe(root.exe-path); }
                             }
                         }
-                        GroupHeading { text: "Import and export"; }
+                        Heading { text: "Import and export"; }
                         LineEdit {
                             text <=> root.io-path;
                             placeholder-text: "path to the list file";
@@ -450,7 +436,7 @@ export component LockdownUI inherits Window {
                                 clicked => { root.do-export(root.io-path); }
                             }
                         }
-                        GroupHeading { text: "New list"; }
+                        Heading { text: "New list"; }
                         LineEdit {
                             text <=> root.new-list-name;
                             placeholder-text: "name of the new list";
@@ -478,7 +464,7 @@ export component LockdownUI inherits Window {
                 ScrollView {
                     VerticalLayout {
                         spacing: 8px;
-                        PageHeading { text: "Duration"; }
+                        Heading { text: "Duration"; }
                         // UX round 2, issue 1: a schedule keeps its end on the Schedules tab
                         // and Start now keeps its minutes on the Start tab. This pane says
                         // where the ends live, so no field here plays both parts.
@@ -503,9 +489,11 @@ export component LockdownUI inherits Window {
                 ScrollView {
                     VerticalLayout {
                         spacing: 8px;
-                        PageHeading { text: "Breaks"; }
+                        Heading { text: "Breaks"; }
                         Text {
                             text: "The block does not enforce for the break minutes; it enforces again after. The break never moves a block end later.";
+                            font-size: 14px;
+                            color: Palette.foreground;
                             wrap: word-wrap;
                         }
                         FieldRow {
@@ -536,7 +524,7 @@ export component LockdownUI inherits Window {
                 ScrollView {
                     VerticalLayout {
                         spacing: 8px;
-                        PageHeading { text: "Start"; }
+                        Heading { text: "Start"; }
                         // The tab's one IST note (issue 3): no time after this repeats it.
                         Muted { text: "Times are IST."; }
                         FieldRow {
@@ -577,10 +565,8 @@ export component LockdownUI inherits Window {
                             color: Palette.foreground;
                             wrap: word-wrap;
                         }
-                        Text {
+                        Muted {
                             text: "Test mode lasts 5 to 10 minutes and you can cancel it at any time.";
-                            font-size: 14px;
-                            color: Palette.alternate-foreground;
                             wrap: word-wrap;
                         }
                         Rectangle { vertical-stretch: 1; }
@@ -593,7 +579,7 @@ export component LockdownUI inherits Window {
                 ScrollView {
                     VerticalLayout {
                         spacing: 8px;
-                        PageHeading { text: "Schedules"; }
+                        Heading { text: "Schedules"; }
                         // The tab's one IST note (issue 3): the table and the form share it.
                         Muted { text: "Times are IST."; }
                         // The saved schedules as a table (issue 2 of UX round 2): one header
@@ -629,7 +615,7 @@ export component LockdownUI inherits Window {
                                 height: 1px;
                             }
                         }
-                        GroupHeading { text: "New schedule"; }
+                        Heading { text: "New schedule"; }
                         FieldRow {
                             label: "List";
                             ComboBox {
@@ -772,10 +758,8 @@ export component LockdownUI inherits Window {
                                 clicked => { root.do-new-schedule(); }
                             }
                         }
-                        Text {
+                        Muted {
                             text: "A saved schedule is fixed: the save cannot be undone, and one occurrence lasts at most 24 hours.";
-                            font-size: 14px;
-                            color: Palette.alternate-foreground;
                             wrap: word-wrap;
                         }
                         Rectangle { vertical-stretch: 1; }
@@ -788,7 +772,7 @@ export component LockdownUI inherits Window {
                 ScrollView {
                     VerticalLayout {
                         spacing: 8px;
-                        PageHeading { text: "Status"; }
+                        Heading { text: "Status"; }
                         // The tab's one IST note (issue 3): the times below repeat no zone.
                         Muted { text: "Times are IST."; }
                         // The tampered banner (R35): the exact vm words.
@@ -815,12 +799,13 @@ export component LockdownUI inherits Window {
                                 wrap: word-wrap;
                             }
                         }
-                        Text { text: "Trusted time: " + root.status-row.trusted; wrap: word-wrap; }
+                        Text { text: "Trusted time: " + root.status-row.trusted; font-size: 14px; color: Palette.foreground; wrap: word-wrap; }
                         Text {
                             text: root.status-row.time-label;
+                            font-size: 14px;
                             color: Palette.alternate-foreground;
                         }
-                        GroupHeading { text: "Active blocks"; }
+                        Heading { text: "Active blocks"; }
                         // One row per active block (issue 8): the list, the end, the time left,
                         // and the In break chip while the break holds.
                         if root.block-rows.length == 0: Text {
@@ -866,7 +851,7 @@ export component LockdownUI inherits Window {
                                 vertical-alignment: center;
                             }
                         }
-                        GroupHeading { text: "Scheduled"; }
+                        Heading { text: "Scheduled"; }
                         // The blocks that wait (issue 8): the next start of each.
                         if root.scheduled-next.length == 0: Text {
                             text: "Nothing is scheduled.";
@@ -880,11 +865,10 @@ export component LockdownUI inherits Window {
                             wrap: word-wrap;
                         }
                         // A frozen app of an enforcing allow list restarts here (R32, issue 9).
-                        GroupHeading { text: "Restart a frozen app"; }
-                        Text {
+                        Heading { text: "Restart a frozen app"; }
+                        Muted {
                             text: "If an allowed app stops answering, restart it here.";
-                            font-size: 14px;
-                            color: Palette.alternate-foreground;
+                            wrap: word-wrap;
                         }
                         if root.enforcing-apps.length == 0: Text {
                             text: "No allow list enforces now.";
@@ -906,7 +890,8 @@ export component LockdownUI inherits Window {
                                 clicked => { root.restart-app(i); }
                             }
                         }
-                        Text { text: "Notices"; font-size: 16px; }
+                        // The notices heading uses the one Heading style now (issue 5).
+                        Heading { text: "Notices"; }
                         Text {
                             text: root.notice-text;
                             visible: root.notice-text != "";
@@ -946,7 +931,7 @@ export component LockdownUI inherits Window {
             Text {
                 text: root.confirm-text;
                 color: Palette.foreground;
-                font-size: 18px;
+                font-size: 16px;
                 font-weight: 600;
                 y: 20px;
                 x: 16px;
