@@ -53,7 +53,7 @@ appimage=$(ls dist/Lockdown-*x86_64.AppImage 2>/dev/null | head -1)
 # state dir from an earlier run would carry old blocks into this install, so
 # the check starts from a clean state (a throwaway test VM; sudo is fine there).
 echo "[check] step: install $deb; the service must be active"
-sudo systemctl disable --now lockdownd >/dev/null 2>&1
+sudo systemctl disable --now lockdownd >/dev/null 2>&1 || true
 sudo rm -rf /var/lib/lockdown /run/lockdown
 sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall "./$deb" ||
   fail_step "apt-get install $deb"
