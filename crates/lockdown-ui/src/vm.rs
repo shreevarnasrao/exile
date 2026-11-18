@@ -166,7 +166,7 @@ impl AppVM {
         self.tab = Tab::from_index(i);
     }
 
-    pub fn new(backend: Box<dyn Backend>, state: State) -> Self {
+    pub fn new(mut backend: Box<dyn Backend>, state: State) -> Self {
         // The fake mirrors the state it is opened with, so a refresh after a save reads the
         // same lists back (R3); the pipe leaves the state to the service.
         if let Some(fake) = backend.as_any_mut().downcast_mut::<FakeBackend>() {
