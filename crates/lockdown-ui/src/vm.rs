@@ -84,19 +84,10 @@ pub fn initial_tab(state: &State) -> Tab {
     }
 }
 
-/// The end rule of the next block (R7, R8): Timer at a date and time, or Until restart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EndChoice {
-    Timer,
-    Restart,
-}
-
-pub fn end_choice_from(i: i32) -> EndChoice {
-    if i >= 1 {
-        EndChoice::Restart
-    } else {
-        EndChoice::Timer
-    }
+/// Minutes: a whole count from 1 to 120.
+fn parse_minutes(s: &str) -> Option<u32> {
+    let m = s.trim().parse().ok()?;
+    ((1..=120).contains(&m)).then_some(m)
 }
 
 fn now_millis() -> Millis {
@@ -106,10 +97,11 @@ fn now_millis() -> Millis {
         .unwrap_or(0)
 }
 
-/// Minutes: a whole count from 1 to 120.
-fn parse_minutes(s: &str) -> Option<u32> {
-    let m = s.trim().parse().ok()?;
-    ((1..=120).contains(&m)).then_some(m)
+/// A count for the Schedules form's "Lasts" fields (issue 1 of UX round 2): a whole number
+/// from 0 to `max`. The minutes may roll past 59: `1 h 90 min` lasts 150 minutes.
+fn parse_lasts(s: &str, max: i64) -> Option<i64> {
+    let v = s.trim().parse::<i64>().ok()?;
+    ((0..=max).contains(&v)).then_some(v)
 }
 
 /// `YYYY-MM-DD`.
@@ -137,9 +129,63 @@ fn default_repeat_until(now: Millis) -> String {
     format!("{y:04}-{mo:02}-{d:02}")
 }
 
-/// A display instant in IST (R13).
-pub fn show_time(t: Millis, use_24h: bool) -> String {
-    ist::format_ist(t, use_24h)
+/// The weekday names of an IST day (R13, R46): 0 = Monday.
+const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/// The month names of an IST date (R13).
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// The IST day number (days since the epoch, in IST days) of an instant.
+fn ist_day(t: Millis) -> i64 {
+    (t + lockdown_core::IST_OFFSET_MS).div_euclid(DAY_MS)
+}
+
+/// The friendly date of an instant (issue 3 of UX round 2): `Today`, `Tomorrow`, else
+/// `Thu 19 Nov`, with the year only when it is not the current year: `Thu 19 Nov 2027`.
+/// The parts come from lockdown_core::ist (R13); the days count on IST days.
+pub fn friendly_date(t: Millis, now: Millis) -> String {
+    let (ty, tmo, td, twd, _) = ist::ist_parts(t);
+    let days = ist_day(t) - ist_day(now);
+    if days == 0 {
+        return "Today".to_string();
+    }
+    if days == 1 {
+        return "Tomorrow".to_string();
+    }
+    let year = if ty == ist::ist_parts(now).0 {
+        String::new()
+    } else {
+        format!(" {ty}")
+    };
+    format!(
+        "{} {td} {}{year}",
+        WEEKDAYS[twd as usize],
+        MONTHS[(tmo - 1) as usize]
+    )
+}
+
+/// One friendly instant (issue 3 of UX round 2): `Today 4:58 PM`, `Tomorrow 9:00 AM`,
+/// `Thu 19 Nov, 4:58 PM`; the year joins the date only when it is not the current year.
+/// The 24-hour clock keeps the same shape: `Today 16:58` (R13). The only place that turns
+/// an instant into date words for the whole window.
+pub fn friendly(t: Millis, now: Millis, use_24h: bool) -> String {
+    let date = friendly_date(t, now);
+    let sep = if date == "Today" || date == "Tomorrow" {
+        " "
+    } else {
+        ", "
+    };
+    format!("{date}{sep}{}", crate::backend::ist_clock_words(t, use_24h))
+}
+
+/// The breaks words shared by both summary lines (R9): the span, or none.
+fn breaks_words(work: &str, brk: &str) -> String {
+    match (parse_minutes(work), parse_minutes(brk)) {
+        (Some(w), Some(b)) if b < w => format!(" Breaks: {b} minutes after every {w}."),
+        _ => " Breaks: none.".to_string(),
+    }
 }
 
 /// The summary under Start now (issue 4 of UX round 1): exactly what the click will do, from
@@ -156,10 +202,7 @@ pub fn start_summary(
     match parse_minutes(minutes) {
         Some(m) => {
             let until = crate::backend::ist_clock_words(now + i64::from(m) * 60_000, use_24h);
-            let breaks = match (parse_minutes(work), parse_minutes(brk)) {
-                (Some(w), Some(b)) if b < w => format!(" Breaks: {b} minutes after every {w}."),
-                _ => " Breaks: none.".to_string(),
-            };
+            let breaks = breaks_words(work, brk);
             format!("Blocks the apps in {list} for {m} minutes, until {until} IST.{breaks}")
         }
         None => "Pick the minutes first: a count from 1 to 120.".to_string(),
@@ -177,6 +220,8 @@ pub struct AppVM {
     pub state: State,
     pub status: Option<Status>,
     pub recent: Vec<AppEntry>,
+    /// The row picked in the recent-apps ComboBox (issue 6 of UX round 2); 0 before a pick.
+    pub recent_index: usize,
     pub list_index: usize,
     pub start_index: usize,
     /// The list picker of the Schedules form (issue 5): its own field, so it does not follow
@@ -187,9 +232,16 @@ pub struct AppVM {
     pub sched_time: String,
     pub new_list_kind: usize,
     /// The end rule of the next block: `true` = Timer at a date and time (IST), else Until restart.
-    pub end_timer: bool,
-    pub timer_date: String,
-    pub timer_time: String,
+    /// The end of the Schedules form's own schedule (issue 1 of UX round 2): 0 = Lasts
+    /// (hours and minutes from the start), 1 = Ends at (an IST date and time), 2 = Until
+    /// restart. No field of the Duration tab feeds a schedule.
+    pub sched_end_kind: usize,
+    /// The "Lasts" fields: hours and minutes counted from the schedule's start.
+    pub sched_lasts_h: String,
+    pub sched_lasts_m: String,
+    /// The "Ends at" fields: an IST date (YYYY-MM-DD) and time (HH:MM).
+    pub sched_end_date: String,
+    pub sched_end_time: String,
     pub work_min: String,
     pub break_min: String,
     pub minutes: String,
@@ -235,21 +287,27 @@ impl AppVM {
         );
         let now = now_millis();
         let (y, mo, d, _, tod) = ist::ist_parts(now);
+        // The "Ends at" fields open 90 minutes after the start's now, so a quick schedule
+        // saves from the fields as they are.
+        let (ey, emo, ed, _, etod) = ist::ist_parts(now + 90 * 60_000);
         AppVM {
             backend,
             tab,
             state,
             status: None,
             recent: Vec::new(),
+            recent_index: 0,
             list_index: 0,
             start_index: 0,
             schedule_list_index: 0,
             sched_date: format!("{y:04}-{mo:02}-{d:02}"),
             sched_time: format!("{:02}:{:02}", tod / 3_600_000, (tod % 3_600_000) / 60_000),
+            sched_end_kind: 0,
+            sched_lasts_h: "4".to_string(),
+            sched_lasts_m: "0".to_string(),
+            sched_end_date: format!("{ey:04}-{emo:02}-{ed:02}"),
+            sched_end_time: format!("{:02}:{:02}", etod / 3_600_000, (etod % 3_600_000) / 60_000),
             new_list_kind: 0,
-            end_timer: true,
-            timer_date: String::new(),
-            timer_time: String::new(),
             work_min,
             break_min,
             minutes: "60".to_string(),
@@ -558,13 +616,33 @@ impl AppVM {
         });
     }
 
-    /// R3: the first app of the last session joins the current list.
+    /// R3 (issue 6 of UX round 2): the app picked from the recent apps of the last session
+    /// joins the current list. The picker rides the ComboBox; with no pick yet, the first.
     pub fn add_recent_app(&mut self) {
-        let Some(entry) = self.recent.first().cloned() else {
+        let picked = self
+            .recent
+            .get(self.recent_index)
+            .or_else(|| self.recent.first())
+            .cloned();
+        let Some(entry) = picked else {
             self.message = Some("The last session opened no apps".to_string());
             return;
         };
         self.change_list(|l| l.apps.push(entry));
+    }
+
+    /// The recent apps as the picker's labels (R3): `name (path)` for each.
+    pub fn recent_labels(&self) -> Vec<String> {
+        self.recent
+            .iter()
+            .map(|e| format!("{} ({})", e.name, e.path))
+            .collect()
+    }
+
+    pub fn set_recent_index(&mut self, i: i32) {
+        if i >= 0 {
+            self.recent_index = (i as usize).min(1000);
+        }
     }
 
     /// R4 in v1: the exe path comes from a text field, for no system packages (no native dialog).
@@ -689,16 +767,26 @@ impl AppVM {
         self.sched_time = s;
     }
 
-    pub fn set_end_timer(&mut self, timer: bool) {
-        self.end_timer = timer;
+    // The end of the Schedules form's own schedule (issue 1 of UX round 2).
+
+    pub fn set_sched_end_kind(&mut self, i: i32) {
+        self.sched_end_kind = i.clamp(0, 2) as usize;
     }
 
-    pub fn set_timer_date(&mut self, s: String) {
-        self.timer_date = s;
+    pub fn set_sched_lasts_h(&mut self, s: String) {
+        self.sched_lasts_h = s;
     }
 
-    pub fn set_timer_time(&mut self, s: String) {
-        self.timer_time = s;
+    pub fn set_sched_lasts_m(&mut self, s: String) {
+        self.sched_lasts_m = s;
+    }
+
+    pub fn set_sched_end_date(&mut self, s: String) {
+        self.sched_end_date = s;
+    }
+
+    pub fn set_sched_end_time(&mut self, s: String) {
+        self.sched_end_time = s;
     }
 
     /// The start instant of the Schedules form: its own date and time fields, in IST. `None`
@@ -715,25 +803,41 @@ impl AppVM {
         }
     }
 
-    /// The end rule from the Duration fields: Timer ends at the chosen IST date and time, or
-    /// Until restart with an empty boot id. Bad text stands back to Until restart, with a note.
-    fn end_rule(&mut self, choice: EndChoice) -> EndRule {
-        if choice == EndChoice::Restart {
-            return EndRule::UntilRestart {
+    /// The end rule from the Schedules form's own fields (issue 1 of UX round 2): Lasts
+    /// counts hours and minutes from the start, Ends at holds an IST date and time, and
+    /// Until restart ends at the next boot. `None` means refused: the message says what is
+    /// missing and the caller sends nothing.
+    fn sched_end_rule(&mut self, start: Millis) -> Option<EndRule> {
+        if self.sched_end_kind == 2 {
+            return Some(EndRule::UntilRestart {
                 boot_id: String::new(),
-            };
+            });
         }
-        let (Some((y, mo, d)), Some((h, mi))) =
-            (parse_date(&self.timer_date), parse_time(&self.timer_time))
-        else {
-            self.message =
-                Some("Timer needs the date as YYYY-MM-DD and the time as HH:MM".to_string());
-            return EndRule::UntilRestart {
-                boot_id: String::new(),
+        if self.sched_end_kind == 1 {
+            let (Some((y, mo, d)), Some((h, mi))) = (
+                parse_date(&self.sched_end_date),
+                parse_time(&self.sched_end_time),
+            ) else {
+                self.message =
+                    Some("Ends at needs the date as YYYY-MM-DD and the time as HH:MM".to_string());
+                return None;
             };
-        };
-        let end = ist::from_ist(y, mo, d, h, mi);
-        EndRule::At { end }
+            return Some(EndRule::At {
+                end: ist::from_ist(y, mo, d, h, mi),
+            });
+        }
+        let h = parse_lasts(&self.sched_lasts_h, 2_000);
+        let m = parse_lasts(&self.sched_lasts_m, 1_439);
+        match (h, m) {
+            (Some(h), Some(m)) if h * 60 + m > 0 => Some(EndRule::At {
+                end: start.saturating_add((h * 60 + m) * 60_000),
+            }),
+            _ => {
+                self.message =
+                    Some("Lasts needs hours and minutes as numbers, at least one minute.".into());
+                None
+            }
+        }
     }
 
     /// The start summary of the Start tab: the chosen list, the minutes, and the Breaks tab
@@ -755,70 +859,106 @@ impl AppVM {
         )
     }
 
-    /// The summary line of the Schedules form: its list, start, end, repeat, and breaks in
-    /// one line, built from the same fields the save would use.
+    /// The summary line of the Schedules form (issue 1 of UX round 2): its list, its
+    /// repeat, and its own start and end in one line, read from the fields the save would
+    /// use, at the current clock. It reads like the round-2 example: `Blocks the apps in
+    /// Focus every weekday, 9:00 AM to 1:00 PM IST, until Thu 17 Dec. Breaks: 5 minutes
+    /// after every 25.`
     pub fn schedule_summary_text(&self) -> String {
-        let list = self
-            .state
-            .lists
-            .get(self.schedule_list_index)
-            .map(|l| l.name.as_str())
-            .unwrap_or("");
-        if list.is_empty() {
+        self.schedule_summary_at(now_millis())
+    }
+
+    /// The same line at a given clock, so the test can freeze the day (R13).
+    pub fn schedule_summary_at(&self, now: Millis) -> String {
+        let Some(list) = self.state.lists.get(self.schedule_list_index) else {
             return "Pick a list first: the Schedules form blocks the apps on one list."
                 .to_string();
-        }
+        };
+        let list = list.name.as_str();
         let use_24h = self.state.settings.use_24h;
-        let start = match (parse_date(&self.sched_date), parse_time(&self.sched_time)) {
-            (Some((y, mo, d)), Some((h, mi))) => {
-                ist::format_ist(ist::from_ist(y, mo, d, h, mi), use_24h)
-            }
-            _ => "a start date and time yet".to_string(),
+        let breaks = breaks_words(&self.work_min, &self.break_min);
+        let Some(start) = (match (parse_date(&self.sched_date), parse_time(&self.sched_time)) {
+            (Some((y, mo, d)), Some((h, mi))) => Some(ist::from_ist(y, mo, d, h, mi)),
+            _ => None,
+        }) else {
+            return "The schedule needs a start: a date as YYYY-MM-DD and a time as HH:MM."
+                .to_string();
         };
-        let end_words = self.duration_words();
-        let breaks = match (
-            parse_minutes(&self.work_min),
-            parse_minutes(&self.break_min),
-        ) {
-            (Some(w), Some(b)) if b < w => format!(" Breaks: {b} minutes after every {w}."),
-            _ => " Breaks: none.".to_string(),
-        };
-        let repeat = self.repeat_words();
-        format!("Schedules the apps in {list} from {start} IST to {end_words}, {repeat}.{breaks}")
-    }
-
-    /// The end of the Duration rule in words, for the read-only field of the Schedules form.
-    pub fn duration_words(&self) -> String {
-        if !self.end_timer {
-            return "the next restart".to_string();
-        }
-        match (parse_date(&self.timer_date), parse_time(&self.timer_time)) {
-            (Some((y, mo, d)), Some((h, mi))) => {
-                ist::format_ist(ist::from_ist(y, mo, d, h, mi), self.state.settings.use_24h)
+        let start_clock = crate::backend::ist_clock_words(start, use_24h);
+        // The start's day stands where the repeat clause stands for a repeat (issue 3).
+        let day = {
+            let d = friendly_date(start, now);
+            match d.as_str() {
+                "Today" => "today".to_string(),
+                "Tomorrow" => "tomorrow".to_string(),
+                _ => format!("on {d}"),
             }
-            _ => "no end on the Duration tab yet".to_string(),
+        };
+        if self.sched_end_kind == 2 {
+            let mut line = format!(
+                "Blocks the apps in {list} {day}, from {start_clock} until the next restart.",
+            );
+            if self.repeat_kind >= 1 {
+                line.push_str(" A repeat cannot end at the restart.");
+            }
+            line.push_str(&breaks);
+            return line;
         }
-    }
-
-    /// The repeat of the Schedules form in words (R46): once, daily, or the picked days.
-    pub fn repeat_words(&self) -> String {
+        let end = if self.sched_end_kind == 1 {
+            match (
+                parse_date(&self.sched_end_date),
+                parse_time(&self.sched_end_time),
+            ) {
+                (Some((y, mo, d)), Some((h, mi))) => ist::from_ist(y, mo, d, h, mi),
+                _ => {
+                    return "The end needs a date as YYYY-MM-DD and a time as HH:MM.".to_string();
+                }
+            }
+        } else {
+            match (
+                parse_lasts(&self.sched_lasts_h, 2_000),
+                parse_lasts(&self.sched_lasts_m, 1_439),
+            ) {
+                (Some(h), Some(m)) if h * 60 + m > 0 => start.saturating_add((h * 60 + m) * 60_000),
+                _ => {
+                    return "The end needs hours and minutes as numbers, at least one minute."
+                        .to_string();
+                }
+            }
+        };
+        let end_clock = crate::backend::ist_clock_words(end, use_24h);
         if self.repeat_kind == 0 {
-            return "once".to_string();
+            return format!(
+                "Blocks the apps in {list} {day}, {start_clock} to {end_clock} IST.{breaks}"
+            );
         }
-        if self.repeat_kind == 1 {
-            return "daily".to_string();
+        let clause = self.repeat_clause();
+        match parse_date(&self.repeat_until) {
+            Some((y, mo, d)) => format!(
+                "Blocks the apps in {list} {clause}, {start_clock} to {end_clock} IST, until {}.{breaks}",
+                friendly_date(ist::from_ist(y, mo, d, 23, 59), now)
+            ),
+            None => format!(
+                "Blocks the apps in {list} {clause}, {start_clock} to {end_clock} IST, and the repeat needs a last date.{breaks}"
+            ),
         }
-        let days: Vec<&str> = (0..7)
-            .filter(|i| self.repeat_days[*i as usize])
-            .map(|i| {
-                const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-                DAYS[i as usize]
-            })
-            .collect();
-        if days.is_empty() {
+    }
+
+    /// The repeat in the summary's clause spot (R46, issue 1 of UX round 2): `every day`,
+    /// `every weekday` for Monday to Friday, or the picked days as `on Mon, Wed`.
+    fn repeat_clause(&self) -> String {
+        let chosen: Vec<usize> = (0..7).filter(|i| self.repeat_days[*i]).collect();
+        if self.repeat_kind == 1 || chosen.len() == 7 {
+            return "every day".to_string();
+        }
+        if self.repeat_kind == 2 && chosen.len() == 5 && chosen.iter().all(|d| *d <= 4) {
+            return "every weekday".to_string();
+        }
+        if chosen.is_empty() {
             return "on no day of the week yet".to_string();
         }
-        days.join(", ")
+        let days: Vec<&str> = chosen.iter().map(|i| WEEKDAYS[*i]).collect();
+        format!("on {}", days.join(", "))
     }
 
     // ---- Breaks (R9) ----
@@ -897,12 +1037,13 @@ impl AppVM {
 
     // ---- Schedules (R16, R18) ----
 
-    /// A new schedule from the Schedules form's own list (issue 5), with its own start date
-    /// and time (IST), the end rule of the Duration tab, the breaks of the Breaks tab, and
-    /// the repeat of the Schedules tab. R18: once saved it is fixed, it cannot be undone,
-    /// so it waits for the confirm (R19). A repeat without a last date, or with an occurrence
-    /// longer than 24 hours, is refused here and sends nothing (R46).
-    pub fn new_schedule(&mut self, end: EndChoice) {
+    /// A new schedule from the Schedules form's own fields (issue 5, issue 1 of UX round
+    /// 2): its own list, start date and time (IST), end (Lasts, Ends at, or Until restart),
+    /// breaks, and repeat — all from its own tab; the Duration tab feeds nothing. R18: once
+    /// saved it is fixed, it cannot be undone, so it waits for the confirm (R19). A repeat
+    /// without a last date, or with an occurrence longer than 24 hours, is refused here and
+    /// sends nothing (R46).
+    pub fn new_schedule(&mut self) {
         let Some(list) = self.state.lists.get(self.schedule_list_index).cloned() else {
             return;
         };
@@ -912,7 +1053,10 @@ impl AppVM {
         let Some(start) = self.start_instant() else {
             return;
         };
-        let end_rule = self.end_rule(end);
+        let Some(end_rule) = self.sched_end_rule(start) else {
+            // The refusal set the message; nothing waits and nothing is sent.
+            return;
+        };
         let Some(repeat) = self.build_repeat(start, &end_rule) else {
             // The refusal set the message; nothing waits and nothing is sent (R46).
             return;
@@ -939,8 +1083,7 @@ impl AppVM {
         }
         let EndRule::At { end } = end_rule else {
             self.message = Some(
-                "A repeating block needs an end date on the Duration tab; until restart never ends."
-                    .to_string(),
+                "A repeating schedule needs its own end; until restart never ends.".to_string(),
             );
             return None;
         };
@@ -1081,17 +1224,112 @@ mod tests {
         vm.refresh();
         assert_eq!(vm.state.schedules.len(), 1);
         // A new schedule also cannot be undone, so it waits for the same dialog (R19). The
-        // Breaks tab set its minutes first, as a user would.
+        // Breaks tab set its minutes first, as a user would; the end comes from the form's
+        // own "Until restart" switch (issue 1 of UX round 2).
         vm.set_breaks("25".to_string(), "5".to_string());
-        vm.new_schedule(EndChoice::Restart);
+        vm.set_sched_end_kind(2);
+        vm.new_schedule();
         assert_eq!(vm.confirm_text(), Some(CONFIRM_TEXT));
     }
 
-    /// Point the Duration tab's timer at `hours` from now, as IST date and time text.
-    fn set_timer_in(vm: &mut AppVM, hours: i64) {
+    #[test]
+    fn r03_recent_picker_adds_chosen() {
+        // The recent list of the last session feeds a small picker (R3, issue 6 of UX round
+        // 2): the chosen row joins the list, not always the first one.
+        let state = State {
+            lists: vec![AppList {
+                id: "l1".into(),
+                name: "Coding".into(),
+                kind: ListKind::Allow,
+                apps: Vec::new(),
+            }],
+            recent: vec![
+                AppEntry {
+                    path: "C:\\apps\\code.exe".into(),
+                    name: "code.exe".into(),
+                    original_filename: None,
+                    product_name: None,
+                    sha256: None,
+                },
+                AppEntry {
+                    path: "C:\\apps\\game.exe".into(),
+                    name: "game.exe".into(),
+                    original_filename: None,
+                    product_name: None,
+                    sha256: None,
+                },
+            ],
+            ..State::default()
+        };
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state.clone());
+        vm.refresh();
+        assert_eq!(vm.recent_labels().len(), 2);
+        vm.set_recent_index(1);
+        vm.add_recent_app();
+        vm.refresh();
+        assert_eq!(vm.state.lists[0].apps.len(), 1);
+        assert_eq!(
+            vm.state.lists[0].apps[0].name, "game.exe",
+            "the chosen row joined"
+        );
+        // With no pick yet, the first recent app joins.
+        let mut plain = AppVM::new(
+            Box::new(FakeBackend {
+                state: state.clone(),
+                ..FakeBackend::default()
+            }),
+            state.clone(),
+        );
+        plain.refresh();
+        plain.add_recent_app();
+        plain.refresh();
+        assert_eq!(plain.state.lists[0].apps[0].name, "code.exe");
+        // A session that opened no apps says so and adds nothing.
+        let mut empty = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        empty.refresh();
+        empty.add_recent_app();
+        assert_eq!(
+            empty.message.as_deref(),
+            Some("The last session opened no apps")
+        );
+        assert!(empty.state.lists[0].apps.is_empty());
+    }
+
+    #[test]
+    fn r13_friendly_dates() {
+        // Today, in both clocks (R13, issue 3 of UX round 2). 2026-11-19 is a Thursday.
+        let now = ist::from_ist(2026, 11, 19, 16, 58);
+        assert_eq!(friendly(now, now, false), "Today 4:58 PM");
+        assert_eq!(friendly(now, now, true), "Today 16:58");
+        // Tomorrow, at a minute boundary.
+        let t = ist::from_ist(2026, 11, 20, 9, 0);
+        assert_eq!(friendly(t, now, false), "Tomorrow 9:00 AM");
+        assert_eq!(friendly(t, now, true), "Tomorrow 09:00");
+        assert_eq!(friendly_date(t, now), "Tomorrow");
+        // Another day of the current year: the short date, no year.
+        let t = ist::from_ist(2026, 12, 17, 13, 0);
+        assert_eq!(friendly(t, now, false), "Thu 17 Dec, 1:00 PM");
+        assert_eq!(friendly_date(t, now), "Thu 17 Dec");
+        // Another year: the year joins the date.
+        let t = ist::from_ist(2027, 3, 8, 10, 5);
+        assert_eq!(friendly(t, now, false), "Mon 8 Mar 2027, 10:05 AM");
+        assert_eq!(friendly_date(t, now), "Mon 8 Mar 2027");
+        // Midnight reads as 12 AM, noon as 12 PM.
+        assert_eq!(
+            friendly(ist::from_ist(2026, 11, 19, 0, 5), now, false),
+            "Today 12:05 AM"
+        );
+        assert_eq!(
+            friendly(ist::from_ist(2026, 11, 19, 12, 0), now, true),
+            "Today 12:00"
+        );
+    }
+
+    /// Point the Schedules form's own "Ends at" fields `hours` from now, as IST text.
+    fn set_sched_end_in(vm: &mut AppVM, hours: i64) {
         let (y, mo, d, _, tod) = ist::ist_parts(now_millis() + hours * 3_600_000);
-        vm.set_timer_date(format!("{y:04}-{mo:02}-{d:02}"));
-        vm.set_timer_time(format!(
+        vm.set_sched_end_date(format!("{y:04}-{mo:02}-{d:02}"));
+        vm.set_sched_end_time(format!(
             "{:02}:{:02}",
             tod / 3_600_000,
             (tod % 3_600_000) / 60_000
@@ -1105,8 +1343,9 @@ mod tests {
         // A daily repeat with no last date is refused before anything is sent (R46).
         vm.set_repeat_kind(1);
         vm.set_repeat_until(String::new());
-        set_timer_in(&mut vm, 2);
-        vm.new_schedule(EndChoice::Timer);
+        vm.set_sched_end_kind(1);
+        set_sched_end_in(&mut vm, 2);
+        vm.new_schedule();
         assert!(
             matches!(vm.message.as_deref(), Some(m) if m.contains("last date")),
             "the refusal names the last date, got {:?}",
@@ -1118,7 +1357,7 @@ mod tests {
         for d in 0..7 {
             vm.set_repeat_day(d, false);
         }
-        vm.new_schedule(EndChoice::Timer);
+        vm.new_schedule();
         assert!(
             matches!(vm.message.as_deref(), Some(m) if m.contains("day of the week")),
             "got {:?}",
@@ -1126,8 +1365,8 @@ mod tests {
         );
         // An occurrence longer than 24 hours is refused (R46).
         vm.set_repeat_day(0, true);
-        set_timer_in(&mut vm, 25);
-        vm.new_schedule(EndChoice::Timer);
+        set_sched_end_in(&mut vm, 25);
+        vm.new_schedule();
         assert!(
             matches!(vm.message.as_deref(), Some(m) if m.contains("24 hours")),
             "got {:?}",
@@ -1135,13 +1374,13 @@ mod tests {
         );
         assert!(!vm.confirm_needed(), "nothing waits to be sent");
         // A weekday repeat with a last date waits for the confirm (R19) and then goes out,
-        // built exactly as model.rs defines Repeat (R46).
-        set_timer_in(&mut vm, 2);
+        // built exactly as model.rs defines Repeat (R46). The form's own "Ends at" holds it.
+        set_sched_end_in(&mut vm, 2);
         vm.set_repeat_until("2030-06-15".to_string());
         for d in 0..5 {
             vm.set_repeat_day(d, true);
         }
-        vm.new_schedule(EndChoice::Timer);
+        vm.new_schedule();
         assert_eq!(vm.confirm_text(), Some(CONFIRM_TEXT));
         vm.confirm();
         vm.refresh();
@@ -1156,8 +1395,14 @@ mod tests {
         }
         lockdown_core::schedule::validate(saved, true).expect("the core takes the same schedule");
         // The saved list says it in words; Monday to Friday reads as "Every weekday" (R46).
-        let row =
-            crate::backend::sched_row(saved, &vm.state.lists, &show_time, false, now_millis());
+        let row = crate::backend::sched_row(
+            saved,
+            &vm.state.lists,
+            &friendly,
+            &friendly_date,
+            false,
+            now_millis(),
+        );
         assert!(
             row.3.starts_with("Every weekday until "),
             "the weekday repeat reads in words, got {}",
@@ -1165,13 +1410,19 @@ mod tests {
         );
         // A daily repeat names its last date too (R46).
         vm.set_repeat_kind(1);
-        vm.new_schedule(EndChoice::Timer);
+        vm.new_schedule();
         vm.confirm();
         vm.refresh();
         let saved = &vm.state.schedules[1];
         assert!(matches!(&saved.repeat, Some(Repeat::Daily { .. })));
-        let row =
-            crate::backend::sched_row(saved, &vm.state.lists, &show_time, false, now_millis());
+        let row = crate::backend::sched_row(
+            saved,
+            &vm.state.lists,
+            &friendly,
+            &friendly_date,
+            false,
+            now_millis(),
+        );
         assert!(
             row.3.starts_with("Daily until "),
             "the daily repeat reads in words, got {}",
@@ -1379,8 +1630,9 @@ mod tests {
         assert_eq!(locked_vm.time_words(), "Time OK");
         assert_eq!(plain.locked_banner(), None);
         assert_eq!(plain.time_words(), "Waiting for trusted time");
-        // The trusted time shows in IST (R13) once the service has one.
-        let (y, mo, d, _, _) = ist::ist_parts(1_770_000_000_000);
+        // The trusted time shows in IST (R13) once the service has one, in the friendly
+        // words of its day (issue 3 of UX round 2).
+        let (_, mo, d, wd, _) = ist::ist_parts(1_770_000_000_000);
         let st = State {
             last_trusted: Some(1_770_000_000_000),
             ..State::default()
@@ -1393,11 +1645,15 @@ mod tests {
             st,
         );
         shown.refresh();
-        let want = format!("{y:04}-{mo:02}-{d:02}");
+        let want = format!(
+            "{} {d} {}",
+            WEEKDAYS[wd as usize],
+            MONTHS[(mo - 1) as usize]
+        );
         assert!(
-            show_time(1_770_000_000_000, false).contains(&want),
-            "the trusted time shows its IST date {want}, got {}",
-            show_time(1_770_000_000_000, false)
+            friendly(1_770_000_000_000, 1_770_000_000_000 + 3 * DAY_MS, false).starts_with(&want),
+            "the trusted time names its IST day {want}, got {}",
+            friendly(1_770_000_000_000, 1_770_000_000_000 + 3 * DAY_MS, false)
         );
         assert_eq!(
             shown.status.as_ref().and_then(|s| s.trusted_now),
@@ -1445,40 +1701,92 @@ mod tests {
     }
 
     #[test]
-    fn r50_schedule_summary_text() {
-        // The summary of the Schedules form names its own list, start, end, repeat, and
-        // breaks (issue 5), from the fields the save would use.
+    fn r46_schedule_summary_text() {
+        // The summary of the Schedules form names its own list, its repeat, its own start
+        // and end, and breaks, in the round-2 words (issue 1), from the fields the save
+        // would use. The clock is frozen, so the day words are exact (R13).
         let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
-        vm.set_sched_date("2026-12-17".to_string());
-        vm.set_sched_time("16:00".to_string());
-        vm.set_timer_date("2026-12-17".to_string());
-        vm.set_timer_time("17:30".to_string());
-        vm.set_repeat_kind(1);
-        vm.set_repeat_until("2030-06-15".to_string());
-        let summary = vm.schedule_summary_text();
+        let now = ist::from_ist(2026, 11, 19, 8, 30);
+        vm.set_sched_date("2026-11-19".to_string());
+        vm.set_sched_time("09:00".to_string());
+        vm.set_sched_end_kind(1);
+        vm.set_sched_end_date("2026-11-19".to_string());
+        vm.set_sched_end_time("13:00".to_string());
+        vm.set_repeat_kind(2);
+        vm.set_repeat_until("2026-12-17".to_string());
+        vm.set_breaks("25".to_string(), "5".to_string());
         assert_eq!(
-            summary,
-            "Schedules the apps in Coding from 2026-12-17 4:00 PM IST to 2026-12-17 5:30 PM, daily. Breaks: 5 minutes after every 25."
+            vm.schedule_summary_at(now),
+            "Blocks the apps in Coding every weekday, 9:00 AM to 1:00 PM IST, until Thu 17 Dec. Breaks: 5 minutes after every 25."
         );
-        // No end on the Duration tab: the summary says so instead of a time.
-        vm.set_timer_date(String::new());
-        vm.set_timer_time(String::new());
+        // The 24-hour clock keeps the shape (R13).
+        vm.state.settings.use_24h = true;
+        assert_eq!(
+            vm.schedule_summary_at(now),
+            "Blocks the apps in Coding every weekday, 09:00 to 13:00 IST, until Thu 17 Dec. Breaks: 5 minutes after every 25."
+        );
+        vm.state.settings.use_24h = false;
+        // A once schedule names its day; today reads as "today".
         vm.set_repeat_kind(0);
-        let open = vm.schedule_summary_text();
-        assert!(
-            open.contains("no end on the Duration tab yet"),
-            "the open end reads in words, got {open}"
+        assert_eq!(
+            vm.schedule_summary_at(now),
+            "Blocks the apps in Coding today, 9:00 AM to 1:00 PM IST. Breaks: 5 minutes after every 25."
         );
+        // "Lasts" builds the end from hours and minutes from the start: 4 h 0 min after
+        // 9:00 AM ends at 1:00 PM, like the "Ends at" pick above.
+        vm.set_sched_end_kind(0);
+        vm.set_sched_lasts_h("4".to_string());
+        vm.set_sched_lasts_m("0".to_string());
+        assert_eq!(
+            vm.schedule_summary_at(now),
+            "Blocks the apps in Coding today, 9:00 AM to 1:00 PM IST. Breaks: 5 minutes after every 25."
+        );
+        // A start on another day names the short date, and the year joins it in another
+        // year (issue 3).
+        vm.set_sched_date("2026-12-17".to_string());
+        vm.set_sched_end_kind(1);
+        vm.set_sched_end_date("2026-12-17".to_string());
+        vm.set_sched_end_time("13:00".to_string());
         assert!(
-            open.ends_with(", once. Breaks: 5 minutes after every 25."),
+            vm.schedule_summary_at(now)
+                .starts_with("Blocks the apps in Coding on Thu 17 Dec, 9:00 AM to 1:00 PM IST."),
+            "got {}",
+            vm.schedule_summary_at(now)
+        );
+        // Repeat + until restart cannot save; the summary says so in words (R46).
+        vm.set_repeat_kind(1);
+        vm.set_sched_end_kind(2);
+        let open = vm.schedule_summary_at(now);
+        assert!(
+            open.contains("A repeat cannot end at the restart."),
             "got {open}"
         );
-        // A missing start reads the same way.
+        assert!(open.contains("until the next restart"), "got {open}");
+        // A repeat with a last date in another year shows the year on it.
+        vm.set_sched_end_kind(1);
+        vm.set_sched_end_date("2026-11-19".to_string());
+        vm.set_sched_end_time("10:00".to_string());
+        vm.set_repeat_until("2027-03-08".to_string());
+        assert!(
+            vm.schedule_summary_at(now)
+                .ends_with("until Mon 8 Mar 2027. Breaks: 5 minutes after every 25."),
+            "got {}",
+            vm.schedule_summary_at(now)
+        );
+        // A missing last date reads as the fix, and a missing start says what to give.
+        vm.set_repeat_until(String::new());
+        assert!(
+            vm.schedule_summary_at(now)
+                .contains("the repeat needs a last date"),
+            "got {}",
+            vm.schedule_summary_at(now)
+        );
         vm.set_sched_date(String::new());
         assert!(
-            vm.schedule_summary_text()
-                .contains("a start date and time yet"),
-            "a missing start reads in words"
+            vm.schedule_summary_at(now)
+                .starts_with("The schedule needs a start:"),
+            "got {}",
+            vm.schedule_summary_at(now)
         );
     }
 }

@@ -21,7 +21,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use crate::backend::{
     list_row, next_start, sched_row, time_left, Backend, FakeBackend, PipeBackend,
 };
-use crate::vm::{end_choice_from, show_time, AppVM, CONFIRM_TEXT};
+use crate::vm::{friendly, friendly_date, AppVM, CONFIRM_TEXT};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut fake = false;
@@ -385,6 +385,13 @@ fn store(app: &App, ui: &LockdownUI) {
             })
             .collect::<Vec<AppRow>>(),
     ))));
+    // The recent apps of the last session as the picker's rows (R3, issue 6 of UX round 2).
+    ui.set_recent_apps(ModelRc::from(Rc::new(VecModel::from(
+        vm.recent_labels()
+            .iter()
+            .map(|l| SharedString::from(l.clone()))
+            .collect::<Vec<SharedString>>(),
+    ))));
     // The chosen list's kind in words (issue 7 of UX round 1): what the list does.
     ui.set_chosen_kind(
         match vm.selected_list().map(|l| l.kind) {
@@ -396,10 +403,8 @@ fn store(app: &App, ui: &LockdownUI) {
         .into(),
     );
 
-    // Duration tab: the end rule of the next block (R7, R8), and the Breaks minutes (R9).
-    ui.set_end_mode(if vm.end_timer { 0 } else { 1 });
-    ui.set_timer_date(vm.timer_date.clone().into());
-    ui.set_timer_time(vm.timer_time.clone().into());
+    // Duration tab: the Breaks minutes (R9). A schedule keeps its end on the Schedules tab
+    // now (issue 1 of UX round 2); the Duration pane says where ends live.
     ui.set_work_min(vm.work_min.clone().into());
     ui.set_break_min(vm.break_min.clone().into());
 
@@ -433,13 +438,13 @@ fn store(app: &App, ui: &LockdownUI) {
         None => now_millis(),
     };
     // Schedules tab: the saved schedules as a table (R16, R18, issue 5 of UX round 1). A time
-    // goes through `ist` (R13).
+    // goes through vm::friendly (R13, issue 3 of UX round 2).
     ui.set_sched_model(ModelRc::from(Rc::new(VecModel::from(
         s.schedules
             .iter()
             .map(|sc| {
                 let (list, starts, ends, repeats, state) =
-                    sched_row(sc, &s.lists, &show_time, s.settings.use_24h, now);
+                    sched_row(sc, &s.lists, &friendly, &friendly_date, use_24h, now);
                 SchedRow {
                     list: list.into(),
                     starts: starts.into(),
@@ -456,7 +461,6 @@ fn store(app: &App, ui: &LockdownUI) {
     ui.set_sched_date(vm.sched_date.clone().into());
     ui.set_sched_time(vm.sched_time.clone().into());
     ui.set_start_summary(vm.start_summary_text().into());
-    ui.set_duration_words(vm.duration_words().into());
     ui.set_schedule_summary(vm.schedule_summary_text().into());
     // The repeat picker of the next schedule (R46): kind, last date, weekday checkboxes.
     ui.set_repeat_kind(vm.repeat_kind as i32);
@@ -485,7 +489,7 @@ fn store(app: &App, ui: &LockdownUI) {
             st.locked,
             st.time_ok,
             st.trusted_now
-                .map_or_else(|| "unknown yet".to_string(), |t| show_time(t, use_24h)),
+                .map_or_else(|| "unknown yet".to_string(), |t| friendly(t, now, use_24h)),
             st.tampered,
         ),
         None => (false, false, "unknown yet".to_string(), false),
@@ -518,7 +522,7 @@ fn store(app: &App, ui: &LockdownUI) {
                 continue;
             };
             let (ends, left) = match &sc.end {
-                EndRule::At { end } => (show_time(*end, use_24h), time_left(*end, now)),
+                EndRule::At { end } => (friendly(*end, now, use_24h), time_left(*end, now)),
                 EndRule::UntilRestart { .. } => ("until restart".to_string(), String::new()),
             };
             rows.push(BlockRow {
@@ -542,7 +546,7 @@ fn store(app: &App, ui: &LockdownUI) {
                     format!(
                         "{} — starts {}",
                         crate::notices::label(&st.state, &sc.id),
-                        show_time(ns, use_24h)
+                        friendly(ns, now, use_24h)
                     )
                     .into(),
                 );
@@ -685,19 +689,26 @@ fn wire(app: &App, ui: &LockdownUI) {
         vm.remove_chrome(i.clamp(0, 1000) as usize)
     }));
 
-    // The text fields of Duration, Breaks, and Start; and the picks (R7 to R9, R21).
-    ui.on_timer_date_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_timer_date(s.to_string())
-    }));
-    // The start date and time of the Schedules form (issue 5 of UX round 1).
+    // The start date and time of the Schedules form (issue 5 of UX round 1), and its own
+    // end: the Lasts, Ends at, and Until-restart fields (issue 1 of UX round 2).
     ui.on_sched_date_changed(on1_str(app, ui, |vm, _ui, s| {
         vm.set_sched_date(s.to_string())
     }));
     ui.on_sched_time_changed(on1_str(app, ui, |vm, _ui, s| {
         vm.set_sched_time(s.to_string())
     }));
-    ui.on_timer_time_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_timer_time(s.to_string())
+    ui.on_sched_end_changed(on1_i32(app, ui, |vm, _ui, i| vm.set_sched_end_kind(i)));
+    ui.on_sched_lasts_h_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_sched_lasts_h(s.to_string())
+    }));
+    ui.on_sched_lasts_m_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_sched_lasts_m(s.to_string())
+    }));
+    ui.on_sched_end_date_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_sched_end_date(s.to_string())
+    }));
+    ui.on_sched_end_time_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_sched_end_time(s.to_string())
     }));
     ui.on_work_min_changed(on1_str(app, ui, |vm, _ui, s| {
         vm.set_breaks(s.to_string(), vm.break_min.clone())
@@ -706,7 +717,6 @@ fn wire(app: &App, ui: &LockdownUI) {
         vm.set_breaks(vm.work_min.clone(), s.to_string())
     }));
     ui.on_start_minutes_changed(on1_str(app, ui, |vm, _ui, s| vm.set_minutes(s.to_string())));
-    ui.on_end_picked(on1_i32(app, ui, |vm, _ui, i| vm.set_end_timer(i == 0)));
     ui.on_list_picked(on1_i32(app, ui, |vm, _ui, i| vm.pick_list(i)));
     ui.on_start_picked(on1_i32(app, ui, |vm, _ui, i| vm.set_start_list(i)));
 
@@ -717,6 +727,8 @@ fn wire(app: &App, ui: &LockdownUI) {
         vm.toggle_app(i.clamp(0, 512) as usize, false)
     }));
     ui.on_add_recent_app(on0(app, ui, |vm, _ui| vm.add_recent_app()));
+    // The recent-apps picker (R3, issue 6 of UX round 2): the chosen row rides the index.
+    ui.on_recent_picked(on1_i32(app, ui, |vm, _ui, i| vm.set_recent_index(i)));
     ui.on_add_exe(on1_str(app, ui, |vm, _ui, p| vm.add_exe_path(&p)));
     ui.on_do_import(on1_str(app, ui, |vm, _ui, p| vm.import_from(&p)));
     ui.on_do_export(on1_str(app, ui, |vm, _ui, p| vm.export_to(&p)));
@@ -731,9 +743,9 @@ fn wire(app: &App, ui: &LockdownUI) {
         let minutes = ui.get_start_minutes().parse::<u32>().unwrap_or(25);
         vm.start_test(minutes);
     }));
-    ui.on_do_new_schedule(on1_i32(app, ui, |vm, ui, e| {
+    ui.on_do_new_schedule(on0(app, ui, |vm, ui| {
         vm.set_schedule_list_index(ui.get_schedule_list_index());
-        vm.new_schedule(end_choice_from(e));
+        vm.new_schedule();
     }));
 
     // The repeat picker of the Schedules tab (R46).
