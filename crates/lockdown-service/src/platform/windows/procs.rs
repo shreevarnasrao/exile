@@ -588,7 +588,7 @@ mod zz_diag {
         let ok = unsafe { GetFileVersionInfoW(wpath.as_ptr(), 0, size, data.as_mut_ptr().cast()) };
         println!("getinfo ok={ok}");
         let q = wide_string("\\VarFileInfo\\Translation");
-        let mut buf: *mut u8 = data.as_ptr().cast_mut();
+        let mut buf: *mut u8 = data.as_ptr().cast_mut().cast();
         let mut blen: u32 = 0;
         let ok2 = unsafe {
             VerQueryValueW(data.as_ptr().cast(), q.as_ptr(), &mut buf.cast(), &mut blen)
