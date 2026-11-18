@@ -7,3 +7,6 @@ license.workspace = true
 # A test app. `ld-fixture window` opens a small window; `ld-fixture nowindow` runs without one;
 # `ld-fixture spawn N` starts N children of itself (R30). Copied and renamed under the fixture folder.
 [dependencies]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
