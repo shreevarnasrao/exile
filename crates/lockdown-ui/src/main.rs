@@ -109,7 +109,7 @@ fn store(app: &App, ui: &LockdownUI) {
     ))));
     ui.set_tab_index(vm.tab as i32);
     ui.set_confirm_shown(vm.confirm_needed());
-    ui.set_confirm_text(CONFIRM_TEXT.into());
+    ui.set_confirm_text(vm.confirm_text().unwrap_or(CONFIRM_TEXT).into());
     ui.set_message(vm.message.clone().unwrap_or_default().into());
 
     // Settings tab: the switches of model::Settings, and the action box (R10 to R14).

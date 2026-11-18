@@ -9,7 +9,7 @@ use lockdown_client::Client;
 use lockdown_core::{
     ipc::{Request, Response},
     lock::Change,
-    model::{AppEntry, AppList, EndRule, ListKind, Millis, Schedule, Settings, State},
+    model::{AppList, EndRule, ListKind, Millis, Schedule, State},
 };
 
 /// The per-boot token the service wrote for this user (R34). Linux: `/run/lockdown/token`.
@@ -32,15 +32,12 @@ pub fn read_token() -> Result<String, BackendError> {
 pub enum BackendError {
     /// The pipe is down, or the token cannot read.
     Pipe(String),
-    /// The service refused the request.
-    Rejected(String),
 }
 
 impl std::fmt::Display for BackendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             BackendError::Pipe(m) => write!(f, "the pipe is down: {m}"),
-            BackendError::Rejected(m) => write!(f, "the service says no: {m}"),
         }
     }
 }
@@ -52,7 +49,6 @@ pub type BackendCall = Result<Response, BackendError>;
 pub trait Backend: std::any::Any {
     fn call(&mut self, req: Request) -> BackendCall;
     /// The downcast for the tests: both backends hold themselves (Any).
-    fn as_any(&self) -> &dyn std::any::Any;
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 }
 
@@ -82,10 +78,6 @@ impl Backend for PipeBackend {
             .map_err(|e| BackendError::Pipe(e.to_string()))
     }
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -99,11 +91,6 @@ pub struct FakeBackend {
 }
 
 impl FakeBackend {
-    /// The state after the applied changes, for a test that reads it back.
-    pub fn stored(&self) -> &State {
-        &self.state
-    }
-
     /// The changes the fake applied, with no lock rule and no `lock` call.
     fn apply(&mut self, change: Change, now: Option<Millis>) {
         self.state.generation += 1;
@@ -205,10 +192,6 @@ impl Backend for FakeBackend {
         Ok(res)
     }
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -295,14 +278,14 @@ mod tests {
         })
         .expect("a fake keeps no lock rules");
         assert_eq!(fake.sent.len(), 3);
-        assert!(fake.stored().lists.iter().any(|l| l.id == "l1"));
-        assert_eq!(
-            fake.stored()
+        assert!(fake.state.lists.iter().any(|l| l.id == "l1"));
+        assert!(
+            fake.state
                 .settings
                 .chrome_allowed
                 .iter()
                 .any(|c| c.path == "C:\\apps\\chrome.exe"),
-            true
+            "the chrome entry survived the update"
         );
     }
 
@@ -326,6 +309,6 @@ mod tests {
                 .iter()
                 .any(|id| id == "t1")
         );
-        assert_eq!(status.time_ok, false);
+        assert!(!status.time_ok);
     }
 }

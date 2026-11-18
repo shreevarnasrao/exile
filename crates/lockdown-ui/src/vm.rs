@@ -14,9 +14,7 @@ use lockdown_core::{
     ipc::{Request, Response, Status},
     ist,
     lock::Change,
-    model::{
-        AppEntry, AppList, Breaks, EndRule, ListKind, Millis, Repeat, Schedule, Settings, State,
-    },
+    model::{AppEntry, AppList, Breaks, EndRule, ListKind, Millis, Schedule, State},
 };
 
 use crate::backend::{Backend, FakeBackend};
@@ -50,10 +48,6 @@ pub enum Tab {
 }
 
 impl Tab {
-    fn title(self) -> &'static str {
-        TABS[self as usize].1
-    }
-
     pub fn from_index(i: i32) -> Tab {
         TABS[i.clamp(0, 6) as usize].0
     }
@@ -117,22 +111,6 @@ fn parse_time(s: &str) -> Option<(u32, u32)> {
 pub fn show_time(t: Millis, use_24h: bool) -> String {
     std::panic::catch_unwind(|| ist::format_ist(t, use_24h))
         .unwrap_or_else(|_| format!("{t} (the IST view needs T10)"))
-}
-
-/// The label of a repeat for the schedules tab.
-pub fn repeat_text(r: Option<&Repeat>) -> String {
-    match r {
-        None => "once".to_string(),
-        Some(Repeat::Daily { .. }) => "daily".to_string(),
-        Some(Repeat::Weekdays { days, .. }) => {
-            let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-            let day = |d: &u8| names[(*d).min(6) as usize];
-            format!(
-                "on {}",
-                days.iter().map(day).collect::<Vec<_>>().join(" ")
-            )
-        }
-    }
 }
 
 /// One row of the app list: the app and whether it is on the current list.
@@ -273,9 +251,8 @@ impl AppVM {
     }
 
     fn send(&mut self, req: Request) {
-        match self.call(req) {
-            Some(Response::Error { message }) => self.message = Some(message),
-            _ => {}
+        if let Some(Response::Error { message }) = self.call(req) {
+            self.message = Some(message);
         }
         self.refresh();
     }
@@ -558,14 +535,6 @@ impl AppVM {
 
     // ---- Schedules (R16, R18) ----
 
-    pub fn set_work_min(&mut self, s: String) {
-        self.work_min = s;
-    }
-
-    pub fn set_break_min(&mut self, s: String) {
-        self.break_min = s;
-    }
-
     /// A new schedule from the picked list, with the end rule of the Duration tab and the breaks
     /// of the Breaks tab. R18: once saved it is fixed, so the save waits for the confirm (R19).
     pub fn add_schedule(&mut self, end: EndChoice) {
@@ -638,7 +607,7 @@ mod tests {
         assert_eq!(vm.confirm_text(), Some(CONFIRM_TEXT));
         assert!(vm.confirm_needed());
         {
-            let Some(fake) = vm.backend.as_any().downcast_ref::<FakeBackend>() else {
+            let Some(fake) = vm.backend.as_any_mut().downcast_ref::<FakeBackend>() else {
                 panic!("not the fake backend");
             };
             assert!(fake.sent.is_empty());
@@ -646,13 +615,13 @@ mod tests {
         vm.cancel();
         assert!(vm.confirm_text().is_none());
         {
-            let fake = vm.backend.as_any().downcast_ref::<FakeBackend>().unwrap();
+            let fake = vm.backend.as_any_mut().downcast_ref::<FakeBackend>().unwrap();
             assert!(fake.sent.is_empty());
         }
         vm.start_now();
         vm.confirm();
         {
-            let fake = vm.backend.as_any().downcast_ref::<FakeBackend>().unwrap();
+            let fake = vm.backend.as_any_mut().downcast_ref::<FakeBackend>().unwrap();
             assert_eq!(fake.sent.len(), 1);
         }
         vm.refresh();
