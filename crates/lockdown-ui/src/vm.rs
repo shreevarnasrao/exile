@@ -19,6 +19,7 @@ use lockdown_core::{
 };
 
 use crate::backend::{Backend, FakeBackend};
+use crate::notices::notices;
 
 /// One IST day in milliseconds.
 const DAY_MS: Millis = 86_400_000;
@@ -157,6 +158,8 @@ pub struct AppVM {
     pub repeat_days: [bool; 7],
     /// The last date of the repeat as YYYY-MM-DD (R46). The default is 4 weeks from today.
     pub repeat_until: String,
+    /// The notice lines of this session (R14), oldest first; the Status tab shows them.
+    pub notice_lines: Vec<String>,
     pub message: Option<String>,
     pending: Option<Request>,
 }
@@ -196,6 +199,7 @@ impl AppVM {
             repeat_kind: 0,
             repeat_days: [true, true, true, true, true, false, false],
             repeat_until: default_repeat_until(now_millis()),
+            notice_lines: Vec::new(),
             message: None,
             pending: None,
         }
@@ -261,6 +265,26 @@ impl AppVM {
 
     // ---- backend calls ----
 
+    /// Pull the live status (R34) and mirror it. Shared by the save flow and the 2 s poll.
+    fn fetch_status(&mut self) -> Option<Status> {
+        match self.call(Request::GetStatus) {
+            Some(Response::Status { status }) => Some(status),
+            _ => None,
+        }
+    }
+
+    fn sync_status(&mut self) {
+        if let Some(status) = &self.status {
+            self.state = status.state.clone();
+        }
+        if self.list_index >= self.state.lists.len() {
+            self.list_index = self.state.lists.len().saturating_sub(1);
+        }
+        if self.start_index >= self.state.lists.len() {
+            self.start_index = self.state.lists.len().saturating_sub(1);
+        }
+    }
+
     fn call(&mut self, req: Request) -> Option<Response> {
         match self.backend.call(req) {
             Ok(res) => Some(res),
@@ -282,21 +306,38 @@ impl AppVM {
     pub fn refresh(&mut self) {
         self.status = None;
         self.message = None;
-        if let Some(Response::Status { status }) = self.call(Request::GetStatus) {
-            self.status = Some(status);
-        }
-        if let Some(status) = &self.status {
-            self.state = status.state.clone();
-        }
+        self.status = self.fetch_status();
+        self.sync_status();
         self.recent = match self.call(Request::Recent) {
             Some(Response::Recent { apps }) => apps,
             _ => Vec::new(),
         };
-        if self.list_index >= self.state.lists.len() {
-            self.list_index = self.state.lists.len().saturating_sub(1);
+    }
+
+    /// The 2 s poll (R14, R37): one GetStatus, the notice diff, and no wipe of the one-line
+    /// message. A pipe error leaves the window alive; sync_status keeps the last known state.
+    pub fn poll(&mut self) {
+        let prev = self.status.clone();
+        self.status = self.fetch_status();
+        self.sync_status();
+        let Some(next) = &self.status else {
+            return;
+        };
+        let settings = next.state.settings.clone();
+        if let Some(prev) = &prev {
+            for line in notices(prev, next, &settings) {
+                self.push_notice(line);
+            }
         }
-        if self.start_index >= self.state.lists.len() {
-            self.start_index = self.state.lists.len().saturating_sub(1);
+    }
+
+    /// One notice line (R14): an OS notification and a line in the Status tab. The tab keeps
+    /// the last lines, oldest first.
+    pub fn push_notice(&mut self, line: String) {
+        crate::notices::show_os_notice(&line);
+        self.notice_lines.push(line);
+        if self.notice_lines.len() > 8 {
+            self.notice_lines.remove(0);
         }
     }
 

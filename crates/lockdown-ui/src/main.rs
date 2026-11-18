@@ -5,6 +5,7 @@
 //! and every control is reachable with Tab (R50).
 
 mod backend;
+mod notices;
 mod vm;
 
 slint::include_modules!();
@@ -31,6 +32,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ui = LockdownUI::new()?;
     store(&app, &ui);
     wire(&app, &ui);
+    // The 2 s poll (R14, R37): a new status becomes notices and a fresh Status tab. The map is
+    // the only place that sends GetStatus by itself (R34, R42).
+    let timer = slint::Timer::default();
+    {
+        let app = app.clone();
+        let ui_weak = ui.as_weak();
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(2),
+            move || {
+                let Some(ui) = ui_weak.upgrade() else { return };
+                let Ok(mut vm) = app.try_borrow_mut() else {
+                    return;
+                };
+                vm.poll();
+                drop(vm);
+                store(&app, &ui);
+            },
+        );
+    }
     ui.run()?;
     Ok(())
 }
@@ -231,6 +252,7 @@ fn store(app: &App, ui: &LockdownUI) {
     ))));
 
     // Status tab: the active and scheduled blocks, the trusted time, and the flag (R42).
+    ui.set_notice_text(vm.notice_lines.join("\n").into());
     let (locked, time_ok, in_break, trusted) = match &vm.status {
         Some(st) => (
             st.locked,

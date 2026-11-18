@@ -96,8 +96,10 @@ export component LockdownUI inherits Window {
     in-out property <string> repeat-until;
     in-out property <[DayRow]> day-model;
 
-    // Status (R42): what is active now, what is scheduled, and the trusted time.
+    // Status (R42): what is active now, what is scheduled, and the trusted time. The notice
+    // lines of the polls show here (R14).
     in-out property <StatusRow> status-row;
+    in-out property <string> notice-text;
 
     callback tab-picked(int);
     callback list-picked(int);
@@ -415,6 +417,20 @@ export component LockdownUI inherits Window {
             Text { text: "Active blocks: " + root.status-row.active; wrap: word-wrap; }
             Text { text: "Scheduled: " + root.status-row.scheduled; wrap: word-wrap; }
             Text { text: "In break: " + root.status-row.in-break; wrap: word-wrap; }
+            Text { text: "Notices"; font-size: 16px; }
+            Text {
+                text: root.notice-text;
+                visible: root.notice-text != "";
+                font-size: 13px;
+                color: #9aa4b2;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "No notices yet.";
+                visible: root.notice-text == "";
+                font-size: 13px;
+                color: #9aa4b2;
+            }
         }
     }
 
