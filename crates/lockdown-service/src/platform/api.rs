@@ -2,6 +2,7 @@
 
 use lockdown_core::{Os, ProcessInfo};
 
+#[allow(dead_code)] // used by the engine (T19)
 pub trait Platform {
     fn os(&self) -> Os;
     /// Every process. `sha256` is cached by (path, size, modified time) so a snapshot stays cheap (R38).

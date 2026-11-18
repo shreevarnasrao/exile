@@ -87,9 +87,14 @@ impl Default for Settings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum Repeat {
-    Daily { until: Millis },
+    Daily {
+        until: Millis,
+    },
     /// Weekdays on IST days. 0 = Monday ... 6 = Sunday.
-    Weekdays { days: Vec<u8>, until: Millis },
+    Weekdays {
+        days: Vec<u8>,
+        until: Millis,
+    },
 }
 
 /// Pomodoro breaks (R9): `work_min` of enforcement, then `break_min` without, from the occurrence start.

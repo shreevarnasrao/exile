@@ -1,5 +1,32 @@
 # Progress
 
+## Step 3 of 6 in progress: wave 1 build (19 Nov 2026)
+
+Lead from 19 Nov 2026: Claude Opus 5.5 (the thread moved from Grok 4.7). Workers: GLM-5.3 Flash through Mistral Vibe, 13 running, limit 15.
+
+Done by the lead:
+
+- Spec R42 to R52 added (five tabs, app matching, Chrome detection, system exemption, repeat end, test scope, CI, packages, UX targets, documents, regression tests). No requirement was removed.
+- Decisions added to `docs/DECISIONS.md`: laptop is the Windows test machine; lock tests scoped to fixture folders; stricter edits allowed; repeats need a last date; helper grouping only in private folders; children are not allowed by parent; fixed system exemption list.
+- Cargo workspace skeleton: `lockdown-core`, `lockdown-service` (`lockdownd`), `lockdown-client`, `lockdown-ctl` (`lockdownctl`), `lockdown-ui` (`lockdown`), `ld-fixture`. Core types and every module signature are the contract for the workers. The skeleton builds on `instabox5` and on `shreevarna`.
+- Runners: `scripts/vm-run.sh` (Linux VMs `instabox2` to `instabox7`) and `scripts/win-run.sh` (laptop, key `win_build`). Omen builds nothing.
+
+Wave 1 tasks (one branch and worktree each): T03 lists, T04 matching, T05 chrome, T06 exempt, T07 schedule and IST, T10 time, T11 state, T13 Windows processes, T14 Linux processes, T15 client and lockdownctl, T16 UI shell, T17 fixture, T18 ci-linux.
+
+`docs/PLAN.md` and `docs/linux-port.md` are written. The full task text lives in each worktree's `TASK.txt`.
+
+Merged into `dev`: T03 lists, T11 state, T18 ci-linux. The lead formatted the skeleton and allowed the unused `Platform` trait until T19.
+
+`scripts/ci-linux.sh dev` at `74609db` on an InstaBox VM: fmt ok, clippy ok, test ok, release build ok, r40 ok. Last line: `PASS 4 tests`.
+
+Merged next: T10 time (plus two lead regression fixes: non-ASCII `Date` header, NTP era 2036), T04 matching, T05 chrome, T06 exempt, T07 schedule. At `cd7cf04` on a VM: fmt ok, clippy ok, 24 core tests pass, 0 fail. Wave 2 started: T08 policy, T09 lock, T12 timesrc.
+
+Merged next: T14 Linux processes (lead fix: never signal pid 0, 1, or a negative pid), T09 lock (lead fix: stricter-only list edits compare whole entries, not only paths), T13 Windows processes (lead fix: an unknown session counted as session 0, which is exempt: fail open; now counts as a user session), T12 time sources, T08 policy (lead added the missing r26 test). At this point: 42 core tests pass on the VM; clippy is clean on the VM (Rust 1.99) and on the laptop (Rust 1.100).
+
+Wave 3 started: T19 engine, T20A Windows pipe, T21A Linux socket, T22 ci-windows.
+
+Restarts: T05, T06, and T14 ended after about 20 seconds with no work (a Vibe provider stop, not a test failure). They were restarted; this does not count as an attempt.
+
 ## Step 2 of 6 done: the spec is frozen
 
 The spec is `docs/SPEC.md`. The shape is `docs/ARCHITECTURE.md`. Both are on `dev`.

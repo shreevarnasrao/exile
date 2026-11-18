@@ -7,8 +7,8 @@
 pub mod chrome;
 pub mod enforce;
 pub mod exempt;
-pub mod ist;
 pub mod ipc;
+pub mod ist;
 pub mod lists;
 pub mod lock;
 pub mod matching;

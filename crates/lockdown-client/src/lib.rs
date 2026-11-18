@@ -1,2 +1,329 @@
-//! T15: `Client::connect()` opens `ipc::WINDOWS_PIPE` or `ipc::LINUX_SOCKET`, sends `Hello`, then
-//! `Client::call(Request) -> Result<Response, ClientError>`.
+//! T15: the client side of the pipe (R34). `Client::connect(token)` opens `ipc::WINDOWS_PIPE`
+//! (Windows) or `ipc::LINUX_SOCKET` (Linux), sends `Request::Hello` with `ipc::PROTOCOL`, and
+//! reads `Response::Ok`. Then `Client::call(&Request)` writes one JSON line and reads one JSON
+//! line back; a reply line longer than 1 MiB is refused (R34). `read_token()` reads the token
+//! file the service wrote. `app_entry()` builds an `AppEntry` from a path: the file name, its
+//! lower-case SHA-256 (R43), and on Windows the PE `OriginalFilename`/`ProductName` strings.
+
+use std::fmt;
+use std::io::{Read, Write};
+
+use lockdown_core::ipc::{self, Request, Response};
+use lockdown_core::model::AppEntry;
+use sha2::{Digest, Sha256};
+
+/// 1 MiB. A longer reply line is refused before it is read in full (R34).
+pub const MAX_LINE: usize = 1 << 20;
+
+#[derive(Debug)]
+pub enum ClientError {
+    Io(std::io::Error),
+    /// The reply broke the protocol: not UTF-8, bad JSON, not `Ok` at hello, or over 1 MiB.
+    Protocol(String),
+}
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ClientError::Io(e) => write!(f, "{e}"),
+            ClientError::Protocol(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ClientError::Io(e) => Some(e),
+            ClientError::Protocol(_) => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for ClientError {
+    fn from(e: std::io::Error) -> Self {
+        ClientError::Io(e)
+    }
+}
+
+/// One end of the pipe: a Unix stream on Linux, a named pipe in byte mode on Windows.
+enum Conn {
+    #[cfg(unix)]
+    Unix(std::os::unix::net::UnixStream),
+    #[cfg(windows)]
+    Pipe(std::fs::File),
+}
+
+impl Read for Conn {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            #[cfg(unix)]
+            Conn::Unix(s) => s.read(buf),
+            #[cfg(windows)]
+            Conn::Pipe(f) => f.read(buf),
+        }
+    }
+}
+
+impl Write for Conn {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            #[cfg(unix)]
+            Conn::Unix(s) => s.write(buf),
+            #[cfg(windows)]
+            Conn::Pipe(f) => f.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Conn::Unix(s) => s.flush(),
+            #[cfg(windows)]
+            Conn::Pipe(f) => f.flush(),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn open_path(path: &str) -> std::io::Result<Conn> {
+    unsafe {
+        use std::os::windows::io::FromRawHandle as _;
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{CreateFileW, OPEN_EXISTING};
+        use windows_sys::Win32::System::Pipes::{SetNamedPipeHandleState, PIPE_READMODE_BYTE};
+
+        let mut wide: Vec<u16> = path.encode_utf16().collect();
+        wide.push(0);
+        // Read and write, existing only: the pipe is already there (R34). Share mode 0 keeps the
+        // pipe to one client; no security attributes are given.
+        let handle = CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        );
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        // Byte mode: the client reads one JSON object per line, never a message-mode block.
+        let mode = PIPE_READMODE_BYTE;
+        if SetNamedPipeHandleState(handle, &mode, std::ptr::null(), std::ptr::null()) == 0 {
+            let err = std::io::Error::last_os_error();
+            CloseHandle(handle);
+            return Err(err);
+        }
+        Ok(Conn::Pipe(std::fs::File::from_raw_handle(handle)))
+    }
+}
+
+#[cfg(not(windows))]
+fn open_path(path: &str) -> std::io::Result<Conn> {
+    Ok(Conn::Unix(std::os::unix::net::UnixStream::connect(path)?))
+}
+
+pub struct Client {
+    conn: std::io::BufReader<Conn>,
+}
+
+impl Client {
+    /// Connect to `ipc::LINUX_SOCKET` (Linux) or `ipc::WINDOWS_PIPE` (Windows), send `Hello`
+    /// with `ipc::PROTOCOL`, and read `Response::Ok` before any other call.
+    pub fn connect(token: &str) -> Result<Client, ClientError> {
+        #[cfg(windows)]
+        {
+            Client::connect_at(ipc::WINDOWS_PIPE, token)
+        }
+        #[cfg(not(windows))]
+        {
+            Client::connect_at(ipc::LINUX_SOCKET, token)
+        }
+    }
+
+    /// Like `connect`, but on a path of the caller's choice, for tests.
+    pub fn connect_at(path: &str, token: &str) -> Result<Client, ClientError> {
+        let mut client = Client {
+            conn: std::io::BufReader::new(open_path(path)?),
+        };
+        client.send(&Request::Hello {
+            protocol: ipc::PROTOCOL,
+            token: token.to_string(),
+        })?;
+        match client.read_reply()? {
+            Response::Ok => Ok(client),
+            Response::Error { message } => Err(ClientError::Protocol(format!(
+                "the service refused hello: {message}"
+            ))),
+            other => Err(ClientError::Protocol(format!(
+                "hello was answered {other:?}, expected ok"
+            ))),
+        }
+    }
+
+    /// Send one request, read one reply.
+    pub fn call(&mut self, request: &Request) -> Result<Response, ClientError> {
+        self.send(request)?;
+        self.read_reply()
+    }
+
+    fn send(&mut self, request: &Request) -> Result<(), ClientError> {
+        let line = ipc::encode(request);
+        self.conn.get_mut().write_all(line.as_bytes())?;
+        self.conn.get_mut().flush()?;
+        Ok(())
+    }
+
+    fn read_reply(&mut self) -> Result<Response, ClientError> {
+        let line = self.read_line()?;
+        ipc::decode(&line).map_err(|e| ClientError::Protocol(format!("bad reply: {e}")))
+    }
+
+    /// One line, at most [`MAX_LINE`] bytes. The line is refused as soon as it grows past the
+    /// limit, so the client never holds more than about 1 MiB for one reply (R34).
+    fn read_line(&mut self) -> Result<String, ClientError> {
+        let mut line = Vec::new();
+        let mut byte = [0u8; 1];
+        loop {
+            let b = match self.conn.read(&mut byte) {
+                Ok(0) => break,
+                Ok(_) => byte[0],
+                Err(e) => return Err(ClientError::Io(e)),
+            };
+            if b == b'\n' {
+                break;
+            }
+            line.push(b);
+            if line.len() > MAX_LINE {
+                return Err(ClientError::Protocol(format!(
+                    "reply line is longer than {MAX_LINE} bytes"
+                )));
+            }
+        }
+        String::from_utf8(line).map_err(|_| ClientError::Protocol("reply is not UTF-8".into()))
+    }
+}
+
+fn token_path() -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        // %ProgramData%\Lockdown\token. ProgramData is the standard share place; the directory is
+        // the service's, not the caller's.
+        let base = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_string());
+        std::path::Path::new(&base).join("Lockdown").join("token")
+    }
+    #[cfg(not(windows))]
+    {
+        std::path::PathBuf::from("/run/lockdown/token")
+    }
+}
+
+/// Read the token the service wrote: `%ProgramData%\Lockdown\token` (Windows) or
+/// `/run/lockdown/token` (Linux). Trailing whitespace is dropped.
+pub fn read_token() -> std::io::Result<String> {
+    let text = std::fs::read_to_string(token_path())?;
+    Ok(text.trim().to_string())
+}
+
+/// Build one `AppEntry` for `path`: the file name, its lower-case SHA-256 (R43), and on Windows
+/// the PE `OriginalFilename`/`ProductName` strings when the file carries them. A file with no
+/// version block still gets a name and a hash.
+pub fn app_entry(path: &str) -> std::io::Result<AppEntry> {
+    let name = file_name(path);
+    let sha256 = sha256_file(path)?;
+    #[cfg(windows)]
+    let (original_filename, product_name) = pe_strings(path);
+    #[cfg(not(windows))]
+    let (original_filename, product_name) = (None, None);
+    Ok(AppEntry {
+        path: path.to_string(),
+        name,
+        original_filename,
+        product_name,
+        sha256: Some(sha256),
+    })
+}
+
+/// The piece of `path` after the last `/` or `\`.
+fn file_name(path: &str) -> String {
+    path.rsplit(['\\', '/'])
+        .find(|part| !part.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn sha256_file(path: &str) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        match file.read(&mut buf)? {
+            0 => break,
+            n => hash.update(&buf[..n]),
+        }
+    }
+    Ok(hex::encode(hash.finalize()))
+}
+
+#[cfg(windows)]
+fn pe_strings(path: &str) -> (Option<String>, Option<String>) {
+    unsafe {
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileVersionInfoSizeW, GetFileVersionInfoW,
+        };
+        let mut wide: Vec<u16> = path.encode_utf16().collect();
+        wide.push(0);
+        let size = GetFileVersionInfoSizeW(wide.as_ptr(), std::ptr::null_mut());
+        if size == 0 {
+            return (None, None);
+        }
+        let mut block = vec![0u8; size as usize];
+        if GetFileVersionInfoW(wide.as_ptr(), 0, size, block.as_mut_ptr() as *mut _) == 0 {
+            return (None, None);
+        }
+        // 040904b0 is the usual US English/UTF-16 pair; the others cover builds that carry
+        // another code page. A missing string is None, never an error.
+        let langs = ["040904b0", "040904e4", "000004b0"];
+        let original_filename = pe_string(&block, &langs, "OriginalFilename");
+        let product_name = pe_string(&block, &langs, "ProductName");
+        (original_filename, product_name)
+    }
+}
+
+#[cfg(windows)]
+/// Read one string from a version block. Safety: `block` lives across the call; the pointer the
+/// call hands back points into it, and it is read inside this call only.
+unsafe fn pe_string(block: &[u8], langs: &[&str], key: &str) -> Option<String> {
+    unsafe {
+        use windows_sys::Win32::Storage::FileSystem::VerQueryValueW;
+        for lang in langs {
+            let sub = format!("\\StringFileInfo\\{lang}\\{key}");
+            let mut sub_w: Vec<u16> = sub.encode_utf16().collect();
+            sub_w.push(0);
+            let mut value: *const u16 = std::ptr::null();
+            let mut len = 0u32;
+            if VerQueryValueW(
+                block.as_ptr() as *const _,
+                sub_w.as_ptr(),
+                &mut value as *mut *const u16 as *mut *mut _,
+                &mut len,
+            ) == 0
+                || value.is_null()
+                || len == 0
+            {
+                continue;
+            }
+            let mut n = 0usize;
+            while n < len as usize && *value.add(n) != 0 {
+                n += 1;
+            }
+            let slice = std::slice::from_raw_parts(value, n);
+            return Some(String::from_utf16_lossy(slice));
+        }
+        None
+    }
+}

@@ -11,11 +11,18 @@ pub const LINUX_SOCKET: &str = "/run/lockdown/lockdown.sock";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "req")]
 pub enum Request {
-    Hello { protocol: u32, token: String },
+    Hello {
+        protocol: u32,
+        token: String,
+    },
     GetStatus,
-    Change { change: Change },
+    Change {
+        change: Change,
+    },
     /// R32: start an allowed app again. Refused if the app is not allowed now.
-    RestartApp { entry: AppEntry },
+    RestartApp {
+        entry: AppEntry,
+    },
     /// R3: apps seen in this session.
     Recent,
 }

@@ -5,3 +5,4 @@ pub fn run() {
 }
 
 pub mod procs;
+pub mod socket;

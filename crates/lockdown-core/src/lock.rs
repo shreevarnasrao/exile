@@ -1,22 +1,60 @@
 //! The lock (R18 to R22, R28, R31, R32). Every change to `State` goes through `apply`.
 
-use crate::model::{AppEntry, AppList, Millis, Schedule, Settings, State};
+use crate::model::{
+    AppEntry, AppList, BlockAction, EndRule, ListKind, Millis, Schedule, Settings, State,
+};
+use crate::schedule;
+
+const MIN_MS: Millis = 60_000;
+/// `StartNow` runs one minute to one year (R21).
+const START_NOW_MAX_MIN: u32 = 525_600;
+/// Test mode lasts 5 to 10 minutes (R31).
+const TEST_MIN_MINUTES: u32 = 5;
+const TEST_MAX_MINUTES: u32 = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", tag = "op")]
 pub enum Change {
-    CreateList { list: AppList },
+    CreateList {
+        list: AppList,
+    },
     /// Replace a list. While the list is used by a schedule that has not ended, only stricter edits pass.
-    UpdateList { list: AppList },
-    DeleteList { id: String },
-    AddSchedule { schedule: Schedule },
-    RemoveSchedule { id: String },
+    UpdateList {
+        list: AppList,
+    },
+    DeleteList {
+        id: String,
+    },
+    /// Add a schedule. Allowed any time, locked or not: a new schedule only adds a block (R20).
+    AddSchedule {
+        schedule: Schedule,
+    },
+    /// Works only when the schedule has already ended (R18).
+    RemoveSchedule {
+        id: String,
+    },
     /// R21: a schedule that starts at `now`.
-    StartNow { list_id: String, minutes: u32, id: String },
-    StartTest { list_id: String, minutes: u32, id: String },
-    CancelTest { id: String },
-    UpdateSettings { settings: Settings },
-    AllowChrome { entry: AppEntry },
+    StartNow {
+        list_id: String,
+        minutes: u32,
+        id: String,
+    },
+    /// R31: a cancellable block of 5 to 10 minutes.
+    StartTest {
+        list_id: String,
+        minutes: u32,
+        id: String,
+    },
+    CancelTest {
+        id: String,
+    },
+    UpdateSettings {
+        settings: Settings,
+    },
+    /// R28: Chrome may be allowed only while no block is active and none is scheduled.
+    AllowChrome {
+        entry: AppEntry,
+    },
     Quit,
     Uninstall,
 }
@@ -35,22 +73,271 @@ pub enum LockError {
     Invalid(String),
 }
 
-/// True when any schedule (not test mode) has not ended. Unknown time (`None`) counts as locked
-/// if any non-test schedule exists that has not provably ended.
+/// True when the schedule may still enforce: it has not ended. With trusted time unknown every
+/// schedule that is not provably over counts, fail closed (R26, R27); an `UntilRestart` end from
+/// an older boot is provably over, an `At` end is not.
+fn may_enforce(s: &Schedule, now: Option<Millis>, boot_id: &str) -> bool {
+    match now {
+        Some(t) => !schedule::has_ended(s, t, boot_id),
+        None => {
+            !s.cancelled
+                && match &s.end {
+                    EndRule::UntilRestart { boot_id: saved } => saved == boot_id,
+                    EndRule::At { .. } => true,
+                }
+        }
+    }
+}
+
+/// True when a schedule that has not ended uses this list. With trusted time unknown every
+/// schedule that was not cancelled counts (fail closed).
+fn list_in_use(state: &State, list_id: &str, now: Option<Millis>, boot_id: &str) -> bool {
+    state.schedules.iter().any(|s| {
+        s.list_id == list_id
+            && match now {
+                Some(t) => !schedule::has_ended(s, t, boot_id),
+                None => !s.cancelled,
+            }
+    })
+}
+
+/// True when every app in `smaller` is on `larger` as an identical entry. Comparing the whole
+/// entry matters: dropping a stored PE name or hash from an allowlist entry at the same path would
+/// let another exe at that path pass (lead review, R20).
+fn subset_of(smaller: &[AppEntry], larger: &[AppEntry]) -> bool {
+    smaller.iter().all(|sought| larger.contains(sought))
+}
+
+/// True when `new` is `old` with some entries removed, in the same order: only removals are
+/// allowed for `chrome_allowed` through `UpdateSettings` while locked (removing is stricter).
+fn chrome_removals_only(old: &[AppEntry], new: &[AppEntry]) -> bool {
+    let mut rest = old.iter();
+    for want in new {
+        if !rest.by_ref().any(|have| have == want) {
+            return false;
+        }
+    }
+    true
+}
+
+/// `t` plus `minutes` minutes, or None on overflow.
+fn end_after(t: Millis, minutes: u32) -> Option<Millis> {
+    i64::from(minutes)
+        .checked_mul(MIN_MS)
+        .and_then(|len| t.checked_add(len))
+}
+
+fn trusted_time(now: Option<Millis>) -> Result<Millis, LockError> {
+    now.ok_or_else(|| LockError::Invalid("trusted time unknown".to_string()))
+}
+
+fn require_unused_schedule_id(state: &State, id: &str) -> Result<(), LockError> {
+    if state.schedules.iter().any(|s| s.id == id) {
+        return Err(LockError::Invalid(
+            "a schedule with this id already exists".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// True when the machine is locked: some non-test schedule (R31) has not ended. With trusted time
+/// unknown (`now` None) the answer is fail closed (R26, R27): a non-test, non-cancelled schedule
+/// counts unless its `UntilRestart` boot id differs from the current boot, which proves it ended.
 pub fn is_locked(state: &State, now: Option<Millis>, boot_id: &str) -> bool {
-    let _ = (state, now, boot_id);
-    todo!("T09")
+    state
+        .schedules
+        .iter()
+        .any(|s| !s.test_mode && may_enforce(s, now, boot_id))
 }
 
 /// Apply one change. On error the state is unchanged. On success `generation` grows by one.
 /// `Quit` and `Uninstall` change nothing; they return Ok only when not locked.
-pub fn apply(state: &mut State, change: Change, now: Option<Millis>, boot_id: &str) -> Result<(), LockError> {
-    let _ = (state, change, now, boot_id);
-    todo!("T09")
+pub fn apply(
+    state: &mut State,
+    change: Change,
+    now: Option<Millis>,
+    boot_id: &str,
+) -> Result<(), LockError> {
+    match change {
+        Change::CreateList { list } => {
+            if list.name.trim().is_empty() {
+                return Err(LockError::Invalid("the list name is empty".to_string()));
+            }
+            if state.lists.iter().any(|l| l.id == list.id) {
+                return Err(LockError::Invalid(
+                    "a list with this id already exists".to_string(),
+                ));
+            }
+            state.lists.push(list);
+        }
+        Change::UpdateList { list } => {
+            let Some(pos) = state.lists.iter().position(|l| l.id == list.id) else {
+                return Err(LockError::NotFound);
+            };
+            if list_in_use(state, &list.id, now, boot_id) {
+                let old = &state.lists[pos];
+                if old.kind != list.kind {
+                    return Err(LockError::Locked);
+                }
+                let strict_enough = match list.kind {
+                    // A smaller allowlist blocks more apps; a larger blocklist blocks more
+                    // (stricter only, R20). Name changes pass either way.
+                    ListKind::Allow => subset_of(&list.apps, &old.apps),
+                    ListKind::Block => subset_of(&old.apps, &list.apps),
+                };
+                if !strict_enough {
+                    return Err(LockError::Locked);
+                }
+            }
+            state.lists[pos] = list;
+        }
+        Change::DeleteList { id } => {
+            let Some(pos) = state.lists.iter().position(|l| l.id == id) else {
+                return Err(LockError::NotFound);
+            };
+            if list_in_use(state, &id, now, boot_id) {
+                return Err(LockError::Locked);
+            }
+            state.lists.remove(pos);
+        }
+        Change::AddSchedule { schedule: s } => {
+            let list_exists = state.lists.iter().any(|l| l.id == s.list_id);
+            schedule::validate(&s, list_exists).map_err(|e| LockError::Invalid(e.to_string()))?;
+            require_unused_schedule_id(state, &s.id)?;
+            if s.test_mode {
+                return Err(LockError::Invalid(
+                    "a test-mode block must use StartTest".to_string(),
+                ));
+            }
+            state.schedules.push(s);
+        }
+        Change::RemoveSchedule { id } => {
+            let Some(pos) = state.schedules.iter().position(|s| s.id == id) else {
+                return Err(LockError::NotFound);
+            };
+            if may_enforce(&state.schedules[pos], now, boot_id) {
+                return Err(LockError::ScheduleFixed);
+            }
+            state.schedules.remove(pos);
+        }
+        Change::StartNow {
+            list_id,
+            minutes,
+            id,
+        } => {
+            let t = trusted_time(now)?;
+            if minutes == 0 || minutes > START_NOW_MAX_MIN {
+                return Err(LockError::Invalid(
+                    "minutes must be 1 to 525600".to_string(),
+                ));
+            }
+            require_unused_schedule_id(state, &id)?;
+            if !state.lists.iter().any(|l| l.id == list_id) {
+                return Err(LockError::NotFound);
+            }
+            let Some(end) = end_after(t, minutes) else {
+                return Err(LockError::Invalid("minutes too large".to_string()));
+            };
+            state.schedules.push(Schedule {
+                id,
+                list_id,
+                start: t,
+                end: EndRule::At { end },
+                repeat: None,
+                breaks: None,
+                test_mode: false,
+                cancelled: false,
+            });
+        }
+        Change::StartTest {
+            list_id,
+            minutes,
+            id,
+        } => {
+            let t = trusted_time(now)?;
+            if !(TEST_MIN_MINUTES..=TEST_MAX_MINUTES).contains(&minutes) {
+                return Err(LockError::Invalid(
+                    "test mode lasts 5 to 10 minutes".to_string(),
+                ));
+            }
+            require_unused_schedule_id(state, &id)?;
+            if !state.lists.iter().any(|l| l.id == list_id) {
+                return Err(LockError::NotFound);
+            }
+            let Some(end) = end_after(t, minutes) else {
+                return Err(LockError::Invalid("minutes too large".to_string()));
+            };
+            state.schedules.push(Schedule {
+                id,
+                list_id,
+                start: t,
+                end: EndRule::At { end },
+                repeat: None,
+                breaks: None,
+                test_mode: true,
+                cancelled: false,
+            });
+        }
+        Change::CancelTest { id } => {
+            let Some(s) = state.schedules.iter_mut().find(|s| s.id == id) else {
+                return Err(LockError::NotFound);
+            };
+            if !s.test_mode {
+                return Err(LockError::NotTestMode);
+            }
+            s.cancelled = true;
+        }
+        Change::UpdateSettings { settings } => {
+            if is_locked(state, now, boot_id)
+                && (!settings_not_looser(&state.settings, &settings)
+                    || !chrome_removals_only(
+                        &state.settings.chrome_allowed,
+                        &settings.chrome_allowed,
+                    ))
+            {
+                return Err(LockError::Locked);
+            }
+            state.settings = settings;
+        }
+        Change::AllowChrome { entry } => {
+            // Chrome can be added only while no block is active and none is scheduled, test
+            // blocks included (R28, R31).
+            if is_locked(state, now, boot_id)
+                || state.schedules.iter().any(|s| may_enforce(s, now, boot_id))
+            {
+                return Err(LockError::Locked);
+            }
+            if state
+                .settings
+                .chrome_allowed
+                .iter()
+                .all(|e| e.path != entry.path)
+            {
+                state.settings.chrome_allowed.push(entry);
+            }
+        }
+        // Locked while locked; otherwise no state change and no generation bump (R22).
+        Change::Quit | Change::Uninstall => {
+            if is_locked(state, now, boot_id) {
+                return Err(LockError::Locked);
+            }
+            return Ok(());
+        }
+    }
+    state.generation += 1;
+    Ok(())
 }
 
-/// True when `new` is the same as or stricter than `old` (R20, R22).
+/// True when `new` is the same as or stricter than `old` (R20, R22). The notice switches and the
+/// clock format never loosen a block (R13, R14), so they may change freely.
 pub fn settings_not_looser(old: &Settings, new: &Settings) -> bool {
-    let _ = (old, new);
-    todo!("T09")
+    let keeps_on = |was: bool, is: bool| !was || is;
+    keeps_on(old.block_task_manager, new.block_task_manager)
+        && keeps_on(old.block_settings, new.block_settings)
+        && keeps_on(old.protection_on, new.protection_on)
+        && (old.action != BlockAction::Close || new.action != BlockAction::Minimize)
+        && new
+            .chrome_allowed
+            .iter()
+            .all(|e| old.chrome_allowed.contains(e))
 }

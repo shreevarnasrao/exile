@@ -1,6 +1,11 @@
 //! Schedule validation, occurrences, breaks (R7 to R9, R16, R21, R31, R46).
 
-use crate::model::{Millis, Schedule};
+use crate::model::{EndRule, Millis, Repeat, Schedule};
+
+const MIN_MS: Millis = 60_000;
+const DAY_MS: Millis = 86_400_000;
+const TEST_MIN_MS: Millis = 5 * MIN_MS;
+const TEST_MAX_MS: Millis = 10 * MIN_MS;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ScheduleError {
@@ -18,40 +23,291 @@ pub enum ScheduleError {
     NoWeekdays,
 }
 
+fn floordiv(a: Millis, b: Millis) -> Millis {
+    let q = a / b;
+    if (a % b != 0) && ((a < 0) != (b < 0)) {
+        q - 1
+    } else {
+        q
+    }
+}
+
+fn floormod(a: Millis, b: Millis) -> Millis {
+    a - floordiv(a, b) * b
+}
+
+/// IST day number (days since the epoch, in IST days) of an instant.
+fn ist_day(t: Millis) -> Millis {
+    floordiv(t + crate::IST_OFFSET_MS, DAY_MS)
+}
+
+/// Milliseconds since IST midnight of the IST day of `t`.
+fn ist_tod(t: Millis) -> Millis {
+    floormod(t + crate::IST_OFFSET_MS, DAY_MS)
+}
+
+/// Weekday (0 = Monday) of an IST day number.
+fn ist_weekday(day: Millis) -> u8 {
+    floormod(day + 3, 7) as u8
+}
+
+/// The instant of an IST day number at `tod` ms past IST midnight.
+fn day_instant(day: Millis, tod: Millis) -> Millis {
+    day * DAY_MS + tod - crate::IST_OFFSET_MS
+}
+
+fn repeat_until(rep: &Repeat) -> Millis {
+    match rep {
+        Repeat::Daily { until } => *until,
+        Repeat::Weekdays { until, .. } => *until,
+    }
+}
+
+/// Length of one occurrence, `None` for an open-ended UntilRestart rule.
+fn occurrence_len(s: &Schedule) -> Option<Millis> {
+    match &s.end {
+        EndRule::At { end } => Some(end.saturating_sub(s.start)),
+        EndRule::UntilRestart { .. } => None,
+    }
+}
+
+/// Occurrence starts of a repeating schedule that are strictly after `low`, strictly before
+/// `upper`, and start before the repeat's until. `low` may be `None` for no lower bound.
+/// Callers bound `upper` to a near instant, so this walks a bounded range of days.
+fn repeat_starts(s: &Schedule, rep: &Repeat, low: Option<Millis>, upper: Millis) -> Vec<Millis> {
+    let stop = upper.min(repeat_until(rep));
+    if s.start >= stop {
+        return Vec::new();
+    }
+    match rep {
+        Repeat::Daily { .. } => {
+            let first_k = match low {
+                Some(l) if l >= s.start => (l - s.start) / DAY_MS + 1,
+                _ => 0,
+            };
+            let last_k = (stop - 1 - s.start) / DAY_MS;
+            (first_k.max(0)..=last_k)
+                .filter_map(|k| s.start.checked_add(k.checked_mul(DAY_MS)?))
+                .collect()
+        }
+        Repeat::Weekdays { days, .. } => {
+            if days.is_empty() {
+                return Vec::new();
+            }
+            let start_day = ist_day(s.start);
+            let tod = ist_tod(s.start);
+            let first_day = start_day.max(match low {
+                Some(l) => floordiv(l + crate::IST_OFFSET_MS - tod, DAY_MS) + 1,
+                None => start_day,
+            });
+            let last_day = floordiv(stop - 1 + crate::IST_OFFSET_MS - tod, DAY_MS);
+            let mut out = Vec::new();
+            let mut d = first_day;
+            while d <= last_day {
+                if days.contains(&ist_weekday(d)) {
+                    out.push(day_instant(d, tod));
+                }
+                d += 1;
+            }
+            out
+        }
+    }
+}
+
+/// The last occurrence start of a repeat that is before its until, if any. O(1).
+fn last_repeat_start(s: &Schedule, rep: &Repeat) -> Option<Millis> {
+    let until = repeat_until(rep);
+    if s.start >= until {
+        return None;
+    }
+    match rep {
+        Repeat::Daily { .. } => {
+            let k = (until - 1 - s.start) / DAY_MS;
+            s.start.checked_add(k.checked_mul(DAY_MS)?)
+        }
+        Repeat::Weekdays { days, .. } => {
+            if days.is_empty() {
+                return None;
+            }
+            let start_day = ist_day(s.start);
+            let tod = ist_tod(s.start);
+            // The last candidate day whose occurrence can start before until.
+            let mut d = floordiv(until - 1 + crate::IST_OFFSET_MS - tod, DAY_MS);
+            let mut steps = 0;
+            while steps < 8 {
+                if d < start_day {
+                    return None;
+                }
+                if days.contains(&ist_weekday(d)) {
+                    let st = day_instant(d, tod);
+                    if st < until {
+                        return Some(st);
+                    }
+                }
+                d -= 1;
+                steps += 1;
+            }
+            None
+        }
+    }
+}
+
+/// The start of the At-rule occurrence that contains `now`, if any. Breaks and cancellation are
+/// not considered here.
+fn at_occurrence(s: &Schedule, now: Millis) -> Option<Millis> {
+    let EndRule::At { end } = &s.end else {
+        return None;
+    };
+    if now < s.start {
+        return None;
+    }
+    match &s.repeat {
+        None => (now < *end).then_some(s.start),
+        Some(rep) => {
+            let len = *end - s.start;
+            if len <= 0 {
+                return None;
+            }
+            repeat_starts(s, rep, Some(now - len), now.saturating_add(1))
+                .into_iter()
+                .last()
+        }
+    }
+}
+
+/// True when minute `m` since `occ_start` falls in a break cycle (R9).
+fn break_at(s: &Schedule, occ_start: Millis, now: Millis) -> bool {
+    let Some(b) = s.breaks else {
+        return false;
+    };
+    if b.work_min == 0 || b.break_min == 0 || now < occ_start {
+        return false;
+    }
+    let cycle_min = (b.work_min + b.break_min) as Millis;
+    let m = (now - occ_start) / MIN_MS;
+    m % cycle_min >= b.work_min as Millis
+}
+
 /// Check a new schedule before save.
 pub fn validate(s: &Schedule, list_exists: bool) -> Result<(), ScheduleError> {
-    let _ = (s, list_exists);
-    todo!("T07")
+    if !list_exists {
+        return Err(ScheduleError::NoSuchList);
+    }
+    let len = occurrence_len(s);
+    if len.is_some_and(|l| l <= 0) {
+        return Err(ScheduleError::EndBeforeStart);
+    }
+    if s.test_mode {
+        let fits =
+            len.is_some_and(|l| (TEST_MIN_MS..=TEST_MAX_MS).contains(&l)) && s.repeat.is_none();
+        if !fits {
+            return Err(ScheduleError::BadTestLength);
+        }
+    }
+    if let Some(rep) = &s.repeat {
+        if matches!(s.end, EndRule::UntilRestart { .. }) {
+            return Err(ScheduleError::RepeatNeedsEnd);
+        }
+        if repeat_until(rep) <= s.start {
+            return Err(ScheduleError::RepeatNeedsEnd);
+        }
+        if let Repeat::Weekdays { days, .. } = rep {
+            if days.is_empty() {
+                return Err(ScheduleError::NoWeekdays);
+            }
+        }
+        if len.is_some_and(|l| l > DAY_MS) {
+            return Err(ScheduleError::OccurrenceTooLong);
+        }
+    }
+    Ok(())
 }
 
 /// True when the schedule has an occurrence that contains `now` and that occurrence is not in a break.
 /// `boot_id` is the current boot. A cancelled schedule is never enforcing.
 pub fn is_enforcing(s: &Schedule, now: Millis, boot_id: &str) -> bool {
-    let _ = (s, now, boot_id);
-    todo!("T07")
+    if s.cancelled {
+        return false;
+    }
+    match &s.end {
+        EndRule::UntilRestart { boot_id: saved } => {
+            now >= s.start && boot_id == saved && !break_at(s, s.start, now)
+        }
+        EndRule::At { .. } => at_occurrence(s, now).is_some_and(|st| !break_at(s, st, now)),
+    }
 }
 
 /// True when the schedule is in an occurrence (break or not).
 pub fn is_in_occurrence(s: &Schedule, now: Millis, boot_id: &str) -> bool {
-    let _ = (s, now, boot_id);
-    todo!("T07")
+    match &s.end {
+        EndRule::UntilRestart { boot_id: saved } => now >= s.start && boot_id == saved,
+        EndRule::At { .. } => at_occurrence(s, now).is_some(),
+    }
 }
 
 /// True when the schedule can never enforce again after `now` (its last occurrence ended, it was
 /// cancelled, or its restart happened). Only an ended schedule may be removed (R18).
 pub fn has_ended(s: &Schedule, now: Millis, boot_id: &str) -> bool {
-    let _ = (s, now, boot_id);
-    todo!("T07")
+    if s.cancelled {
+        return true;
+    }
+    match &s.end {
+        EndRule::UntilRestart { boot_id: saved } => now >= s.start && boot_id != saved,
+        EndRule::At { end } => match &s.repeat {
+            None => now >= *end,
+            Some(rep) => match last_repeat_start(s, rep) {
+                None => true,
+                Some(st) => occurrence_len(s)
+                    .is_none_or(|len| st.checked_add(len).is_none_or(|last_end| now >= last_end)),
+            },
+        },
+    }
 }
 
 /// True when `now` is inside a break of the current occurrence (R9).
 pub fn in_break(s: &Schedule, now: Millis) -> bool {
-    let _ = (s, now);
-    todo!("T07")
+    let occ_start = match &s.end {
+        // The UntilRestart occurrence runs from its start while its boot id is current.
+        EndRule::UntilRestart { .. } => (now >= s.start).then_some(s.start),
+        EndRule::At { .. } => at_occurrence(s, now),
+    };
+    occ_start.is_some_and(|st| break_at(s, st, now))
 }
 
 /// Start and end of each occurrence that overlaps [from, to). For display and tests.
 pub fn occurrences(s: &Schedule, from: Millis, to: Millis) -> Vec<(Millis, Millis)> {
-    let _ = (s, from, to);
-    todo!("T07")
+    if to <= from {
+        return Vec::new();
+    }
+    match &s.end {
+        EndRule::UntilRestart { .. } => {
+            // One open occurrence from start; for display it is capped at `to`.
+            if s.start < to {
+                vec![(s.start, to.max(s.start))]
+            } else {
+                Vec::new()
+            }
+        }
+        EndRule::At { end } => {
+            let len = *end - s.start;
+            match &s.repeat {
+                None => {
+                    if s.start < to && *end > from {
+                        vec![(s.start, *end)]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                Some(rep) => {
+                    if len <= 0 {
+                        return Vec::new();
+                    }
+                    repeat_starts(s, rep, Some(from - len), to)
+                        .into_iter()
+                        .filter_map(|st| st.checked_add(len).map(|en| (st, en)))
+                        .collect()
+                }
+            }
+        }
+    }
 }

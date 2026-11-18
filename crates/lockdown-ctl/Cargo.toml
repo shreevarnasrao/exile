@@ -10,4 +10,5 @@ path = "src/main.rs"
 
 [dependencies]
 lockdown-core.workspace = true
+lockdown-client.workspace = true
 serde_json.workspace = true

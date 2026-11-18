@@ -1,0 +1,356 @@
+//! Tests for app matching (R30, R43).
+
+use lockdown_core::matching::{allow_entry_matches, block_entry_matches, is_shared_folder};
+use lockdown_core::model::{AppEntry, Os, ProcessInfo};
+
+const WIN: Os = Os::Windows;
+const LIN: Os = Os::Linux;
+
+fn entry(path: &str) -> AppEntry {
+    AppEntry {
+        path: path.to_string(),
+        name: path.rsplit(['/', '\\']).next().unwrap_or(path).to_string(),
+        original_filename: None,
+        product_name: None,
+        sha256: None,
+    }
+}
+
+fn pe(mut e: AppEntry, original_filename: &str, product_name: &str) -> AppEntry {
+    e.original_filename = Some(original_filename.to_string());
+    e.product_name = Some(product_name.to_string());
+    e
+}
+
+fn sha(mut e: AppEntry, digest: &str) -> AppEntry {
+    e.sha256 = Some(digest.to_string());
+    e
+}
+
+fn proc(path: &str) -> ProcessInfo {
+    ProcessInfo {
+        pid: 100,
+        ppid: 1,
+        path: path.to_string(),
+        name: path.rsplit(['/', '\\']).next().unwrap_or(path).to_string(),
+        original_filename: None,
+        product_name: None,
+        sha256: None,
+        session: 1,
+        has_window: true,
+        file_user_writable: false,
+        cmdline: Vec::new(),
+    }
+}
+
+fn with(
+    mut p: ProcessInfo,
+    original_filename: Option<&str>,
+    product_name: Option<&str>,
+) -> ProcessInfo {
+    p.original_filename = original_filename.map(str::to_string);
+    p.product_name = product_name.map(str::to_string);
+    p
+}
+
+fn with_sha(mut p: ProcessInfo, digest: &str) -> ProcessInfo {
+    p.sha256 = Some(digest.to_string());
+    p
+}
+
+fn writable(mut p: ProcessInfo) -> ProcessInfo {
+    p.file_user_writable = true;
+    p
+}
+
+#[test]
+fn r43_app_matching() {
+    // Allow rule (a), Windows: exact path (case- and slash-insensitive) plus PE names.
+    let e = pe(
+        entry("C:\\Users\\bob\\Tools\\Edit.app\\edit.exe"),
+        "EditPro.exe",
+        "EditPro",
+    );
+    let p = with(
+        proc("c:/users/BOB/tools/edit.app/EDIT.EXE"),
+        Some("editpro.exe"),
+        Some("EditPro"),
+    );
+    assert!(allow_entry_matches(&e, &p, WIN));
+    // Non-match: a stored PE name differs.
+    assert!(!allow_entry_matches(
+        &e,
+        &with(p.clone(), Some("editpro.exe"), Some("Other")),
+        WIN
+    ));
+    // Non-match: the process has no ProductName where the entry stores one.
+    assert!(!allow_entry_matches(
+        &e,
+        &with(p.clone(), Some("editpro.exe"), None),
+        WIN
+    ));
+    // Non-match: a different path never allows.
+    assert!(!allow_entry_matches(
+        &e,
+        &with(
+            proc("C:\\Users\\bob\\Tools\\Other\\edit.exe"),
+            Some("editpro.exe"),
+            Some("EditPro")
+        ),
+        WIN
+    ));
+
+    // Allow rule (a), Linux: exact path and the file is not user-writable, or the SHA-256 is equal.
+    let e = sha(entry("/opt/apps/edit"), "aa11");
+    assert!(allow_entry_matches(&e, &proc("/opt/apps/edit"), LIN));
+    assert!(allow_entry_matches(
+        &e,
+        &with_sha(writable(proc("/opt/apps/edit")), "AA11"),
+        LIN
+    ));
+    // Non-match: writable and no stored SHA.
+    assert!(!allow_entry_matches(
+        &e,
+        &writable(proc("/opt/apps/edit")),
+        LIN
+    ));
+    // Non-match: writable and a different SHA.
+    assert!(!allow_entry_matches(
+        &e,
+        &with_sha(writable(proc("/opt/apps/edit")), "bb22"),
+        LIN
+    ));
+    // Non-match: a different path (outside the entry's folder, so no helper match either).
+    assert!(!allow_entry_matches(&e, &proc("/opt/apps2/edit"), LIN));
+
+    // Allow rule (b) helper, Windows: inside the entry's folder, folder not shared.
+    let e = entry("C:\\Users\\bob\\Apps\\MyApp\\app.exe");
+    assert!(allow_entry_matches(
+        &e,
+        &proc("C:\\Users\\bob\\Apps\\MyApp\\lib\\helper.exe"),
+        WIN
+    ));
+    // Non-match: a helper under a shared folder (Downloads) does not group.
+    let e = entry("C:\\Users\\bob\\Downloads\\app.exe");
+    assert!(!allow_entry_matches(
+        &e,
+        &proc("C:\\Users\\bob\\Downloads\\x\\helper.exe"),
+        WIN
+    ));
+    // Allow rule (b) helper, Linux: /opt/foo is private, so its helper is grouped.
+    let e = entry("/opt/foo/foo");
+    assert!(allow_entry_matches(&e, &proc("/opt/foo/lib/helper"), LIN));
+    // Non-match: /usr/bin is shared, so helpers there do not group.
+    let e = entry("/usr/bin/vim");
+    assert!(!allow_entry_matches(&e, &proc("/usr/bin/bash"), LIN));
+
+    // Block rule: path equal (case- and slash-insensitive on Windows).
+    let e = entry("C:/Apps/MyApp/game.exe");
+    assert!(block_entry_matches(
+        &e,
+        &proc("c:\\apps\\MYAPP\\GAME.EXE"),
+        WIN
+    ));
+    // Non-match: a different path whose file name differs too (a same-named copy is still blocked).
+    assert!(!block_entry_matches(
+        &e,
+        &proc("C:\\Apps\\Other\\game2.exe"),
+        WIN
+    ));
+    // Block rule: path equal on Linux, exact bytes only.
+    let e = entry("/usr/bin/game");
+    assert!(block_entry_matches(&e, &proc("/usr/bin/game"), LIN));
+    assert!(!block_entry_matches(&e, &proc("/usr/bin/Game"), LIN));
+
+    // Block rule: SHA-256 equal (both Some).
+    let e = sha(entry("C:\\Apps\\a.exe"), "aa11");
+    assert!(block_entry_matches(
+        &e,
+        &with_sha(proc("C:\\Apps\\renamed.exe"), "AA11"),
+        WIN
+    ));
+    // Non-match: both hashes stored but different (path and name differ too, so no other rule fires).
+    assert!(!block_entry_matches(
+        &e,
+        &with_sha(proc("C:\\Apps\\copy.exe"), "bb22"),
+        WIN
+    ));
+    // Non-match: the process has no hash.
+    assert!(!block_entry_matches(
+        &e,
+        &proc("C:\\Apps\\renamed.exe"),
+        WIN
+    ));
+
+    // Block rule: OriginalFilename plus ProductName equal, non-empty on both.
+    let e = pe(entry("C:\\Apps\\a.exe"), "Game.exe", "Super Game");
+    let p = with(
+        proc("C:\\Apps\\moved.exe"),
+        Some("GAME.EXE"),
+        Some("super game"),
+    );
+    assert!(block_entry_matches(&e, &p, WIN));
+    let p_lin = with(
+        proc("/opt/apps/moved"),
+        Some("GAME.EXE"),
+        Some("super game"),
+    );
+    assert!(block_entry_matches(&e, &p_lin, LIN));
+    // Non-match: the pair is not complete (ProductName differs).
+    assert!(!block_entry_matches(
+        &e,
+        &with(proc("C:\\Apps\\moved.exe"), Some("GAME.EXE"), Some("Other")),
+        WIN
+    ));
+    // Non-match: an empty PE name never pairs.
+    assert!(!block_entry_matches(
+        &pe(entry("C:\\Apps\\a.exe"), "", "Super Game"),
+        &with(proc("C:\\Apps\\moved.exe"), Some("x"), Some("super game")),
+        WIN
+    ));
+
+    // Block rule: file name equal, case-insensitive on Windows, exact on Linux.
+    let e = entry("C:\\Apps\\MyApp\\game.exe");
+    assert!(block_entry_matches(
+        &e,
+        &proc("C:\\Windows\\Temp\\Game.exe"),
+        WIN
+    ));
+    let e = entry("/opt/apps/game");
+    assert!(block_entry_matches(&e, &proc("/tmp/game"), LIN));
+    // Non-match: on Linux the name compare is exact.
+    assert!(!block_entry_matches(&e, &proc("/tmp/Game"), LIN));
+
+    // is_shared_folder, Windows shares: drive root, C:\Windows and under it, the fixed roots,
+    // C:\Users\<u> and the named user folders; trailing separators do not matter.
+    for d in [
+        "C:\\",
+        "D:/",
+        "c:\\Windows",
+        "C:\\Windows\\",
+        "C:\\Windows\\System32\\spool",
+        "C:\\Program Files",
+        "C:\\Program Files (x86)/",
+        "C:\\ProgramData",
+        "C:\\Users\\bob",
+        "C:\\Users\\bob\\Downloads",
+        "C:\\Users\\bob/AppData\\Local",
+        "C:\\Users\\bob\\AppData\\Roaming",
+        "C:\\Users\\bob\\AppData\\Local\\Programs",
+        "C:\\Users\\bob\\AppData\\Local\\Temp\\",
+        "C:\\Users\\bob\\Documents",
+        "C:\\Users\\bob\\Desktop",
+    ] {
+        assert!(is_shared_folder(d, WIN), "windows should share {d}");
+    }
+    // Windows non-shares: C:\Users itself, subfolders of Program Files, private folders,
+    // unnamed user folders, and folders under the named user folders.
+    for d in [
+        "C:\\Users",
+        "C:\\UsersShared",
+        "C:\\Program Files\\MyApp",
+        "C:\\Dev",
+        "C:\\Users\\bob\\projects",
+        "C:\\Users\\bob\\AppData\\Local\\MyApp",
+        "C:\\Users\\bob\\Downloads\\tool",
+        "C:\\Users\\bob\\Documents\\work",
+        "C:\\windowsFoo",
+    ] {
+        assert!(!is_shared_folder(d, WIN), "windows should not share {d}");
+    }
+    // is_shared_folder, Linux shares and non-shares.
+    for d in [
+        "/",
+        "/tmp/",
+        "/bin",
+        "/sbin",
+        "/usr/bin",
+        "/usr/sbin",
+        "/usr/local/bin",
+        "/usr/lib",
+        "/usr/libexec",
+        "/usr/games",
+        "/opt",
+        "/snap/bin",
+        "/home/alice",
+        "/home/alice/Downloads",
+        "/home/alice/Desktop",
+        "/home/alice/.local/bin",
+    ] {
+        assert!(is_shared_folder(d, LIN), "linux should share {d}");
+    }
+    for d in [
+        "/etc",
+        "/usr",
+        "/usr/local",
+        "/home",
+        "/home/alice/Music",
+        "/home/alice/.cache",
+        "/home/alice/work",
+        "/optFoo",
+        "/opt/foo",
+        "/snap",
+    ] {
+        assert!(!is_shared_folder(d, LIN), "linux should not share {d}");
+    }
+}
+
+#[test]
+fn r30_multiprocess_and_no_window() {
+    // A helper of VS Code, deep in the install folder, is the same app (R30).
+    let e = pe(
+        entry("C:\\Users\\bob\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe"),
+        "Code.exe",
+        "Visual Studio Code",
+    );
+    let rg = proc("C:\\Users\\bob\\AppData\\Local\\Programs\\Microsoft VS Code\\resources\\app\\node_modules\\rg.exe");
+    assert!(allow_entry_matches(&e, &rg, WIN));
+    // An app with no window is still matched the same way.
+    let mut no_window = rg.clone();
+    no_window.has_window = false;
+    assert_eq!(
+        allow_entry_matches(&e, &rg, WIN),
+        allow_entry_matches(&e, &no_window, WIN)
+    );
+
+    // notepad.exe does not group to cmd.exe: System32 sits under shared C:\Windows.
+    let e = pe(
+        entry("C:\\Windows\\System32\\notepad.exe"),
+        "Notepad.exe",
+        "Notepad",
+    );
+    let cmd = with(
+        proc("C:\\Windows\\System32\\cmd.exe"),
+        Some("Cmd.Exe"),
+        Some("Windows Command Processor"),
+    );
+    assert!(!allow_entry_matches(&e, &cmd, WIN));
+    let mut cmd_no_window = cmd.clone();
+    cmd_no_window.has_window = false;
+    assert_eq!(
+        allow_entry_matches(&e, &cmd, WIN),
+        allow_entry_matches(&e, &cmd_no_window, WIN)
+    );
+
+    // On Linux, /opt/foo groups its own helper.
+    let e = entry("/opt/foo/foo");
+    let helper = proc("/opt/foo/lib/helper");
+    assert!(allow_entry_matches(&e, &helper, LIN));
+    let mut helper_no_window = helper.clone();
+    helper_no_window.has_window = false;
+    assert_eq!(
+        allow_entry_matches(&e, &helper, LIN),
+        allow_entry_matches(&e, &helper_no_window, LIN)
+    );
+
+    // /usr/bin is shared: vim does not allow bash.
+    let e = entry("/usr/bin/vim");
+    let bash = proc("/usr/bin/bash");
+    assert!(!allow_entry_matches(&e, &bash, LIN));
+    let mut bash_no_window = bash.clone();
+    bash_no_window.has_window = false;
+    assert_eq!(
+        allow_entry_matches(&e, &bash, LIN),
+        allow_entry_matches(&e, &bash_no_window, LIN)
+    );
+}
