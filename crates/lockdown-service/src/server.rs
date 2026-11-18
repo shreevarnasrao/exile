@@ -7,9 +7,9 @@
 
 use lockdown_core::ipc::{Request, Response, PROTOCOL};
 use lockdown_core::lock::{self, Change};
-use lockdown_core::model::{AppEntry, EndRule, ProcessInfo};
 #[cfg(feature = "dev-escape")]
 use lockdown_core::model::Millis;
+use lockdown_core::model::{AppEntry, EndRule, ProcessInfo};
 use lockdown_core::policy::{decide, Verdict};
 
 use crate::engine::Engine;
@@ -245,7 +245,8 @@ mod tests {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
-            st.lists.push(testutil::block_list("l1", &["/opt/games/game"]));
+            st.lists
+                .push(testutil::block_list("l1", &["/opt/games/game"]));
         });
         let mut e = engine_with(&dir, BOOT1, vec![proc(51, "/opt/games/game")]);
         anchor_now(&mut e, T0);
