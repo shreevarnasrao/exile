@@ -53,6 +53,7 @@ pub trait Backend: std::any::Any {
     fn call(&mut self, req: Request) -> BackendCall;
     /// The downcast for the tests: both backends hold themselves (Any).
     fn as_any(&self) -> &dyn std::any::Any;
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 }
 
 fn now_millis() -> Millis {
@@ -82,6 +83,10 @@ impl Backend for PipeBackend {
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
 }
@@ -201,6 +206,10 @@ impl Backend for FakeBackend {
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
 }
