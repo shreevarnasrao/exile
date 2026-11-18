@@ -327,7 +327,7 @@ fn pe_string(path: &str, field: &str) -> Option<String> {
         return None;
     }
     let query = wide_string("\\VarFileInfo\\Translation");
-    let buf: *mut u8 = std::ptr::null_mut();
+    let mut buf: *mut u8 = data.as_ptr().cast_mut().cast();
     let mut blen: u32 = 0;
     let ok = unsafe {
         VerQueryValueW(
@@ -345,7 +345,7 @@ fn pe_string(path: &str, field: &str) -> Option<String> {
         "\\StringFileInfo\\{:04x}{:04x}\\{}",
         lang_cp[0], lang_cp[1], field
     ));
-    let buf: *mut u8 = std::ptr::null_mut();
+    let mut buf: *mut u8 = data.as_ptr().cast_mut().cast();
     let mut blen: u32 = 0;
     let ok = unsafe {
         VerQueryValueW(
