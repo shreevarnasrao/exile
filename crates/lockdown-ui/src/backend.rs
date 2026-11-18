@@ -9,7 +9,7 @@ use lockdown_client::Client;
 use lockdown_core::{
     ipc::{Request, Response},
     lock::Change,
-    model::{AppList, EndRule, ListKind, Millis, Schedule, State},
+    model::{AppList, EndRule, ListKind, Millis, Repeat, Schedule, State},
 };
 // AppEntry and Settings live in the test helpers only.
 #[cfg(test)]
@@ -62,24 +62,42 @@ fn now_millis() -> Millis {
         .unwrap_or(0)
 }
 
-/// The backend for the pipe to the service (R34).
+/// The backend for the pipe to the service (R34). It connects on the first call and drops the
+/// client after any failure, so the next call reconnects: a window that opened before the
+/// service ran keeps working, one poll every 2 s (R37).
 pub struct PipeBackend {
-    client: Client,
+    client: Option<Client>,
+}
+
+impl Default for PipeBackend {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PipeBackend {
-    pub fn connect() -> Result<Self, BackendError> {
-        let client =
-            Client::connect(&read_token()?).map_err(|e| BackendError::Pipe(e.to_string()))?;
-        Ok(Self { client })
+    pub fn new() -> Self {
+        Self { client: None }
     }
 }
 
 impl Backend for PipeBackend {
     fn call(&mut self, req: Request) -> BackendCall {
-        self.client
-            .call(&req)
-            .map_err(|e| BackendError::Pipe(e.to_string()))
+        if self.client.is_none() {
+            self.client = Some(
+                Client::connect(&read_token()?).map_err(|e| BackendError::Pipe(e.to_string()))?,
+            );
+        }
+        let res = match self.client.as_mut() {
+            Some(client) => client
+                .call(&req)
+                .map_err(|e| BackendError::Pipe(e.to_string())),
+            None => Err(BackendError::Pipe("not connected".into())),
+        };
+        if res.is_err() {
+            self.client = None;
+        }
+        res
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
@@ -92,6 +110,13 @@ impl Backend for PipeBackend {
 pub struct FakeBackend {
     pub state: State,
     pub sent: Vec<Request>,
+    /// The forced flags of the answers (R31, R35): a fake keeps no lock rules, so the tests
+    /// set these by hand.
+    pub locked: bool,
+    pub tampered: bool,
+    pub time_ok: bool,
+    /// When set, a change is refused like a locked service does (R22), and nothing applies.
+    pub refuse_changes: bool,
 }
 
 impl FakeBackend {
@@ -174,6 +199,12 @@ impl FakeBackend {
 impl Backend for FakeBackend {
     fn call(&mut self, req: Request) -> BackendCall {
         if let Request::Change { change } = &req {
+            if self.refuse_changes {
+                self.sent.push(req.clone());
+                return Ok(Response::Error {
+                    message: "a block is active or scheduled, so this is locked".to_string(),
+                });
+            }
             self.apply(change.clone(), Some(now_millis()));
         }
         self.sent.push(req.clone());
@@ -182,11 +213,11 @@ impl Backend for FakeBackend {
                 status: lockdown_core::ipc::Status {
                     state: self.state.clone(),
                     trusted_now: self.state.last_trusted,
-                    locked: false,
+                    locked: self.locked,
                     enforcing_ids: self.state.schedules.iter().map(|s| s.id.clone()).collect(),
                     in_break_ids: Vec::new(),
-                    time_ok: false,
-                    tampered: false,
+                    time_ok: self.time_ok,
+                    tampered: self.tampered,
                 },
             },
             Request::Recent => Response::Recent {
@@ -211,7 +242,36 @@ pub fn list_row(list: &AppList) -> (String, String) {
     (list.name.clone(), kind.to_string())
 }
 
-/// One row of the schedules tab: the list, the span, and the repeat (R16, R18).
+/// A date in words for the saved lists (R46): `18 Dec 2026`, in IST.
+pub fn date_words(t: Millis) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let (y, m, d, _, _) = lockdown_core::ist::ist_parts(t);
+    format!("{d} {} {y}", MONTHS[(m - 1) as usize])
+}
+
+/// The day set of a weekday repeat in words (R46): "Every weekday" for Monday to Friday,
+/// "Every day" for all seven, else the picked days by name.
+fn weekday_words(days: &[u8]) -> String {
+    const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    if days.len() == 7 {
+        return "Every day".to_string();
+    }
+    if days.len() == 5 && days.iter().all(|d| (0..=4).contains(d)) {
+        return "Every weekday".to_string();
+    }
+    let names: Vec<&str> = days
+        .iter()
+        .filter_map(|d| DAYS.get(*d as usize).copied())
+        .collect();
+    if names.is_empty() {
+        return "Weekdays".to_string();
+    }
+    names.join(", ")
+}
+
+/// One row of the schedules tab: the list, the span, and the repeat in words (R16, R18, R46).
 pub fn sched_row(
     s: &Schedule,
     lists: &[AppList],
@@ -228,7 +288,10 @@ pub fn sched_row(
     };
     let repeat = match &s.repeat {
         None => "once".to_string(),
-        Some(_) => "repeats".to_string(),
+        Some(Repeat::Daily { until }) => format!("Daily until {}", date_words(*until)),
+        Some(Repeat::Weekdays { days, until }) => {
+            format!("{} until {}", weekday_words(days), date_words(*until))
+        }
     };
     (list, span, repeat)
 }

@@ -5,21 +5,37 @@
 //! R19: a save that cannot be undone does not go out before the confirm action. Cancel drops it
 //! and sends nothing. The dialog text is the exact task text.
 //!
-//! ist may still be todo before T10 merges, so this module calls format_ist and from_ist only
-//! from a user action, never inside a test, and always behind catch_unwind. The fallback shows
-//! the raw minutes and a note.
+//! The times go through the core's `ist` (R13, R46): `format_ist` shows an instant in IST and
+//! `from_ist` turns a wall time into an instant. Both are plain functions, called as they are;
+//! the result of an IST time lands in `EndRule::At`.
 
 use lockdown_core::{
     ipc::{Request, Response, Status},
     ist,
     lock::Change,
-    model::{AppEntry, AppList, Breaks, EndRule, ListKind, Millis, Schedule, Settings, State},
+    model::{
+        AppEntry, AppList, Breaks, EndRule, ListKind, Millis, Repeat, Schedule, Settings, State,
+    },
 };
 
 use crate::backend::{Backend, FakeBackend};
+use crate::notices::notices;
+
+/// One IST day in milliseconds.
+const DAY_MS: Millis = 86_400_000;
 
 /// The exact dialog text of every save that cannot be undone (R19).
 pub const CONFIRM_TEXT: &str = "This cannot be undone.";
+
+/// The standing text while the pipe is down (R37): the window shows it until a retry answers.
+pub const SERVICE_DOWN_TEXT: &str = "The Lockdown service is not running.";
+
+/// The tampered banner (R35): the stored state failed its checks.
+pub const TAMPERED_TEXT: &str = "The saved state was changed outside Lockdown. Only stricter changes are allowed until every block ends.";
+
+/// The locked banner (R22): what is locked now.
+pub const LOCKED_TEXT: &str =
+    "Locked now: quit, uninstall, turn protection off, and edits that loosen an active list.";
 
 /// The v1 list file format: `{"format":"lockdown-list/1","list":AppList}` (R5, R6).
 pub const LIST_FORMAT: &str = "lockdown-list/1";
@@ -113,10 +129,15 @@ fn parse_time(s: &str) -> Option<(u32, u32)> {
     (h < 24 && mi < 60).then_some((h, mi))
 }
 
-/// A display instant in IST, or a minute fallback while T10 holds `ist` (R13).
+/// The default last date of a repeat (R46): four weeks from today, as an IST date.
+fn default_repeat_until(now: Millis) -> String {
+    let (y, mo, d, _, _) = ist::ist_parts(now + 28 * DAY_MS);
+    format!("{y:04}-{mo:02}-{d:02}")
+}
+
+/// A display instant in IST (R13).
 pub fn show_time(t: Millis, use_24h: bool) -> String {
-    std::panic::catch_unwind(|| ist::format_ist(t, use_24h))
-        .unwrap_or_else(|_| format!("{t} (the IST view needs T10)"))
+    ist::format_ist(t, use_24h)
 }
 
 /// One row of the app list: the app and whether it is on the current list.
@@ -140,6 +161,18 @@ pub struct AppVM {
     pub work_min: String,
     pub break_min: String,
     pub minutes: String,
+    /// The repeat picker of the Schedules tab (R46): 0 no repeat, 1 daily, 2 weekdays.
+    pub repeat_kind: usize,
+    /// The seven weekdays of the repeat, Monday first (R46).
+    pub repeat_days: [bool; 7],
+    /// The last date of the repeat as YYYY-MM-DD (R46). The default is 4 weeks from today.
+    pub repeat_until: String,
+    /// The notice lines of this session (R14), oldest first; the Status tab shows them.
+    pub notice_lines: Vec<String>,
+    /// True when the last backend call failed (R37): the window keeps working and shows it.
+    pub service_down: bool,
+    /// The apps of the enforcing allow lists (R32): label and entry, in status order.
+    pub enforcing_apps: Vec<(String, AppEntry)>,
     pub message: Option<String>,
     pending: Option<Request>,
 }
@@ -176,6 +209,12 @@ impl AppVM {
             work_min,
             break_min,
             minutes: "60".to_string(),
+            repeat_kind: 0,
+            repeat_days: [true, true, true, true, true, false, false],
+            repeat_until: default_repeat_until(now_millis()),
+            notice_lines: Vec::new(),
+            service_down: false,
+            enforcing_apps: Vec::new(),
             message: None,
             pending: None,
         }
@@ -241,37 +280,36 @@ impl AppVM {
 
     // ---- backend calls ----
 
-    fn call(&mut self, req: Request) -> Option<Response> {
-        match self.backend.call(req) {
-            Ok(res) => Some(res),
-            Err(e) => {
-                self.message = Some(format!("{e}"));
-                None
-            }
+    /// Pull the live status (R34) and mirror it. Shared by the save flow and the 2 s poll.
+    fn fetch_status(&mut self) -> Option<Status> {
+        match self.call(Request::GetStatus) {
+            Some(Response::Status { status }) => Some(status),
+            _ => None,
         }
     }
 
-    fn send(&mut self, req: Request) {
-        if let Some(Response::Error { message }) = self.call(req) {
-            self.message = Some(message);
-        }
-        self.refresh();
-    }
-
-    /// Pull GetStatus (R34) and Recent (R3) and mirror them.
-    pub fn refresh(&mut self) {
-        self.status = None;
-        self.message = None;
-        if let Some(Response::Status { status }) = self.call(Request::GetStatus) {
-            self.status = Some(status);
-        }
+    fn sync_status(&mut self) {
         if let Some(status) = &self.status {
             self.state = status.state.clone();
         }
-        self.recent = match self.call(Request::Recent) {
-            Some(Response::Recent { apps }) => apps,
-            _ => Vec::new(),
-        };
+        // The restart rows (R32): the apps of the enforcing allow lists.
+        self.enforcing_apps.clear();
+        let Some(st) = &self.status else { return };
+        for id in &st.enforcing_ids {
+            let Some(sc) = st.state.schedules.iter().find(|s| s.id == *id) else {
+                continue;
+            };
+            let Some(list) = st.state.lists.iter().find(|l| l.id == sc.list_id) else {
+                continue;
+            };
+            if list.kind != ListKind::Allow {
+                continue;
+            }
+            for a in &list.apps {
+                self.enforcing_apps
+                    .push((format!("{} ({})", a.name, list.name), a.clone()));
+            }
+        }
         if self.list_index >= self.state.lists.len() {
             self.list_index = self.state.lists.len().saturating_sub(1);
         }
@@ -280,10 +318,164 @@ impl AppVM {
         }
     }
 
+    fn call(&mut self, req: Request) -> Option<Response> {
+        match self.backend.call(req) {
+            Ok(res) => {
+                self.service_down = false;
+                Some(res)
+            }
+            Err(e) => {
+                // R37: a down pipe is not a crash. The window keeps the last known state and
+                // retries with the 2 s poll; the text of the banner comes from service_message.
+                self.service_down = true;
+                self.message = Some(format!("{e}"));
+                None
+            }
+        }
+    }
+
+    /// The standing banner while the last call failed (R37), else nothing.
+    pub fn service_message(&self) -> Option<&'static str> {
+        self.service_down.then_some(SERVICE_DOWN_TEXT)
+    }
+
+    /// The tampered banner (R35) while the stored state failed its checks.
+    pub fn tampered_banner(&self) -> Option<&'static str> {
+        self.status
+            .as_ref()
+            .filter(|st| st.tampered)
+            .map(|_| TAMPERED_TEXT)
+    }
+
+    /// The locked banner (R22) while a block is locked.
+    pub fn locked_banner(&self) -> Option<&'static str> {
+        self.status
+            .as_ref()
+            .filter(|st| st.locked)
+            .map(|_| LOCKED_TEXT)
+    }
+
+    /// The time words (R35, R13): the trusted time is taken when its samples agree.
+    pub fn time_words(&self) -> &'static str {
+        match &self.status {
+            Some(st) if st.time_ok => "Time OK",
+            _ => "Waiting for trusted time",
+        }
+    }
+
+    /// R32: start a frozen allowed app again, from one Status tab row. The reply shows in
+    /// words: the refusal of the service stays plain text (R34, R32).
+    pub fn restart_app(&mut self, i: usize) {
+        let Some((_, entry)) = self.enforcing_apps.get(i).cloned() else {
+            return;
+        };
+        match self.call(Request::RestartApp {
+            entry: entry.clone(),
+        }) {
+            Some(Response::Ok) => self.message = Some(format!("Restarted {}", entry.name)),
+            Some(Response::Error { message }) => self.message = Some(message),
+            _ => {}
+        }
+    }
+
+    fn send(&mut self, req: Request) {
+        // R22, R28: a change the service refuses shows its error in words. The refresh under
+        // it clears the one-line message, so the refusal goes on after the refresh.
+        let refused = match self.call(req) {
+            Some(Response::Error { message }) => Some(message),
+            _ => None,
+        };
+        self.refresh();
+        if let Some(m) = refused {
+            self.message = Some(m);
+        }
+    }
+
+    /// Pull GetStatus (R34) and Recent (R3) and mirror them.
+    pub fn refresh(&mut self) {
+        self.status = None;
+        self.message = None;
+        self.status = self.fetch_status();
+        self.sync_status();
+        self.recent = match self.call(Request::Recent) {
+            Some(Response::Recent { apps }) => apps,
+            _ => Vec::new(),
+        };
+    }
+
+    /// The 2 s poll (R14, R37): one GetStatus, the notice diff, and no wipe of the one-line
+    /// message. A pipe error leaves the window alive; sync_status keeps the last known state.
+    pub fn poll(&mut self) {
+        let prev = self.status.clone();
+        self.status = self.fetch_status();
+        self.sync_status();
+        let Some(next) = &self.status else {
+            return;
+        };
+        let settings = next.state.settings.clone();
+        if let Some(prev) = &prev {
+            for line in notices(prev, next, &settings) {
+                self.push_notice(line);
+            }
+        }
+    }
+
+    /// One notice line (R14): an OS notification and a line in the Status tab. The tab keeps
+    /// the last lines, oldest first.
+    pub fn push_notice(&mut self, line: String) {
+        crate::notices::show_os_notice(&line);
+        self.notice_lines.push(line);
+        if self.notice_lines.len() > 8 {
+            self.notice_lines.remove(0);
+        }
+    }
+
     // ---- Settings (R10 to R14): the switches ride one UpdateSettings, sent from the window ----
 
     /// One UpdateSettings to the backend. The service judges the loosening (R22).
     pub fn save_settings(&mut self, settings: Settings) {
+        self.send(Request::Change {
+            change: Change::UpdateSettings { settings },
+        });
+    }
+
+    /// The locked flag of the live status (R22): the window disables the controls that would
+    /// loosen while it is on.
+    pub fn locked(&self) -> bool {
+        self.status.as_ref().is_some_and(|st| st.locked)
+    }
+
+    /// R28: allow one Chrome path. The service refuses it while a block is active or
+    /// scheduled; the refusal shows in words (R22, R34).
+    pub fn add_chrome(&mut self, path: &str) {
+        let p = path.trim();
+        if p.is_empty() {
+            self.message = Some("Give the Chrome exe file".to_string());
+            return;
+        }
+        let name = std::path::Path::new(p)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map_or_else(|| p.to_string(), ToString::to_string);
+        let entry = AppEntry {
+            path: p.to_string(),
+            name,
+            original_filename: None,
+            product_name: None,
+            sha256: None,
+        };
+        self.send(Request::Change {
+            change: Change::AllowChrome { entry },
+        });
+    }
+
+    /// R28: remove one Chrome path again. A removal is stricter, so it passes while locked.
+    pub fn remove_chrome(&mut self, i: usize) {
+        let mut settings = self.state.settings.clone();
+        if i >= settings.chrome_allowed.len() {
+            return;
+        }
+        settings.chrome_allowed.remove(i);
         self.send(Request::Change {
             change: Change::UpdateSettings { settings },
         });
@@ -468,18 +660,8 @@ impl AppVM {
                 boot_id: String::new(),
             };
         };
-        // ist::from_ist may still be todo; this runs on a user click only, never in a test.
-        match std::panic::catch_unwind(|| ist::from_ist(y, mo, d, h, mi)) {
-            Ok(end) => EndRule::At { end },
-            Err(_) => {
-                self.message = Some(
-                    "The IST calendar needs T10; the block ends at the next restart".to_string(),
-                );
-                EndRule::UntilRestart {
-                    boot_id: String::new(),
-                }
-            }
-        }
+        let end = ist::from_ist(y, mo, d, h, mi);
+        EndRule::At { end }
     }
 
     // ---- Breaks (R9) ----
@@ -564,9 +746,10 @@ impl AppVM {
         self.new_schedule(end);
     }
 
-    /// A new schedule from the picked list, with the end rule of the Duration tab and the breaks
-    /// of the Breaks tab. R18: once saved it is fixed, so it cannot be undone and it waits for
-    /// the confirm (R19). The repeat picker comes in v2 (R46 stays with the core).
+    /// A new schedule from the picked list, with the end rule of the Duration tab, the breaks
+    /// of the Breaks tab, and the repeat of the Schedules tab. R18: once saved it is fixed,
+    /// it cannot be undone, so it waits for the confirm (R19). A repeat without a last date,
+    /// or with an occurrence longer than 24 hours, is refused here and sends nothing (R46).
     pub fn new_schedule(&mut self, end: EndChoice) {
         let Some(list) = self.state.lists.get(self.list_index).cloned() else {
             return;
@@ -576,25 +759,99 @@ impl AppVM {
         };
         let start = now_millis();
         let end_rule = self.end_rule(end);
+        let Some(repeat) = self.build_repeat(start, &end_rule) else {
+            // The refusal set the message; nothing waits and nothing is sent (R46).
+            return;
+        };
         self.save(Change::AddSchedule {
             schedule: Schedule {
                 id: format!("sch-{start}"),
                 list_id: list.id,
                 start,
                 end: end_rule,
-                repeat: None,
+                repeat,
                 breaks: Some(breaks),
                 test_mode: false,
                 cancelled: false,
             },
         });
     }
+
+    /// The repeat for a new schedule, built exactly as model.rs defines it (R46). `None`
+    /// means refused: the message is set and the caller sends nothing.
+    fn build_repeat(&mut self, start: Millis, end_rule: &EndRule) -> Option<Option<Repeat>> {
+        if self.repeat_kind == 0 {
+            return Some(None);
+        }
+        let EndRule::At { end } = end_rule else {
+            self.message = Some(
+                "A repeating block needs an end date on the Duration tab; until restart never ends."
+                    .to_string(),
+            );
+            return None;
+        };
+        if end.saturating_sub(start) > DAY_MS {
+            self.message = Some(
+                "One occurrence of a repeat lasts at most 24 hours; make the block shorter."
+                    .to_string(),
+            );
+            return None;
+        }
+        let days_empty = self.repeat_kind == 2 && (0..7).all(|i| !self.repeat_days[i]);
+        if days_empty {
+            self.message = Some("Pick at least one day of the week.".to_string());
+            return None;
+        }
+        let Some((y, mo, d)) = parse_date(&self.repeat_until) else {
+            self.message = Some("A repeat needs a last date, as YYYY-MM-DD.".to_string());
+            return None;
+        };
+        let until = ist::from_ist(y, mo, d, 23, 59);
+        if until <= start {
+            self.message =
+                Some("The last date of the repeat is past; pick a later day.".to_string());
+            return None;
+        }
+        if self.repeat_kind == 2 {
+            let days: Vec<u8> = (0..7)
+                .filter(|i| self.repeat_days[*i as usize])
+                .map(|i| i as u8)
+                .collect();
+            return Some(Some(Repeat::Weekdays { days, until }));
+        }
+        Some(Some(Repeat::Daily { until }))
+    }
+
+    // ---- the repeat picker of the Schedules tab (R46) ----
+
+    pub fn set_repeat_kind(&mut self, i: i32) {
+        self.repeat_kind = i.clamp(0, 2) as usize;
+    }
+
+    pub fn set_repeat_day(&mut self, i: usize, on: bool) {
+        if i < 7 {
+            self.repeat_days[i] = on;
+        }
+    }
+
+    pub fn set_repeat_until(&mut self, s: String) {
+        self.repeat_until = s;
+    }
+
+    /// The seven day checkboxes, Monday first (R46).
+    pub fn day_rows(&self) -> Vec<(String, bool)> {
+        const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+        DAYS.iter()
+            .enumerate()
+            .map(|(i, d)| (d.to_string(), self.repeat_days[i]))
+            .collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::FakeBackend;
+    use crate::backend::{BackendCall, FakeBackend};
     use lockdown_core::model::State;
 
     fn state_one_list() -> State {
@@ -674,5 +931,321 @@ mod tests {
         vm.set_breaks("25".to_string(), "5".to_string());
         vm.add_schedule(EndChoice::Restart);
         assert_eq!(vm.confirm_text(), Some(CONFIRM_TEXT));
+    }
+
+    /// Point the Duration tab's timer at `hours` from now, as IST date and time text.
+    fn set_timer_in(vm: &mut AppVM, hours: i64) {
+        let (y, mo, d, _, tod) = ist::ist_parts(now_millis() + hours * 3_600_000);
+        vm.set_timer_date(format!("{y:04}-{mo:02}-{d:02}"));
+        vm.set_timer_time(format!(
+            "{:02}:{:02}",
+            tod / 3_600_000,
+            (tod % 3_600_000) / 60_000
+        ));
+    }
+
+    #[test]
+    fn r46_repeat_needs_last_date() {
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        vm.set_breaks("25".to_string(), "5".to_string());
+        // A daily repeat with no last date is refused before anything is sent (R46).
+        vm.set_repeat_kind(1);
+        vm.set_repeat_until(String::new());
+        set_timer_in(&mut vm, 2);
+        vm.add_schedule(EndChoice::Timer);
+        assert!(
+            matches!(vm.message.as_deref(), Some(m) if m.contains("last date")),
+            "the refusal names the last date, got {:?}",
+            vm.message
+        );
+        assert!(!vm.confirm_needed(), "nothing waits to be sent");
+        // An empty weekday set is refused too (R46).
+        vm.set_repeat_kind(2);
+        for d in 0..7 {
+            vm.set_repeat_day(d, false);
+        }
+        vm.add_schedule(EndChoice::Timer);
+        assert!(
+            matches!(vm.message.as_deref(), Some(m) if m.contains("day of the week")),
+            "got {:?}",
+            vm.message
+        );
+        // An occurrence longer than 24 hours is refused (R46).
+        vm.set_repeat_day(0, true);
+        set_timer_in(&mut vm, 25);
+        vm.add_schedule(EndChoice::Timer);
+        assert!(
+            matches!(vm.message.as_deref(), Some(m) if m.contains("24 hours")),
+            "got {:?}",
+            vm.message
+        );
+        assert!(!vm.confirm_needed(), "nothing waits to be sent");
+        // A weekday repeat with a last date waits for the confirm (R19) and then goes out,
+        // built exactly as model.rs defines Repeat (R46).
+        set_timer_in(&mut vm, 2);
+        vm.set_repeat_until("2030-06-15".to_string());
+        for d in 0..5 {
+            vm.set_repeat_day(d, true);
+        }
+        vm.add_schedule(EndChoice::Timer);
+        assert_eq!(vm.confirm_text(), Some(CONFIRM_TEXT));
+        vm.confirm();
+        vm.refresh();
+        assert_eq!(vm.state.schedules.len(), 1);
+        let saved = &vm.state.schedules[0];
+        match &saved.repeat {
+            Some(Repeat::Weekdays { days, until }) => {
+                assert_eq!(days, &[0, 1, 2, 3, 4]);
+                assert!(*until > saved.start, "the last date is after the first day");
+            }
+            other => panic!("expected Repeat::Weekdays, got {other:?}"),
+        }
+        lockdown_core::schedule::validate(saved, true).expect("the core takes the same schedule");
+        // The saved list says it in words; Monday to Friday reads as "Every weekday" (R46).
+        let row = crate::backend::sched_row(saved, &vm.state.lists, &show_time, false);
+        assert!(
+            row.2.starts_with("Every weekday until "),
+            "the weekday repeat reads in words, got {}",
+            row.2
+        );
+        // A daily repeat names its last date too (R46).
+        vm.set_repeat_kind(1);
+        vm.add_schedule(EndChoice::Timer);
+        vm.confirm();
+        vm.refresh();
+        let saved = &vm.state.schedules[1];
+        assert!(matches!(&saved.repeat, Some(Repeat::Daily { .. })));
+        let row = crate::backend::sched_row(saved, &vm.state.lists, &show_time, false);
+        assert!(
+            row.2.starts_with("Daily until "),
+            "the daily repeat reads in words, got {}",
+            row.2
+        );
+    }
+
+    /// A backend whose pipe is down until the test turns it on: the R37 case.
+    struct FailingBackend {
+        pub alive: bool,
+    }
+
+    impl Backend for FailingBackend {
+        fn call(&mut self, req: Request) -> BackendCall {
+            if !self.alive {
+                return Err(crate::backend::BackendError::Pipe(
+                    "connection refused".into(),
+                ));
+            }
+            match req {
+                Request::GetStatus => Ok(Response::Status {
+                    status: Status {
+                        state: State::default(),
+                        trusted_now: None,
+                        locked: false,
+                        enforcing_ids: Vec::new(),
+                        in_break_ids: Vec::new(),
+                        time_ok: false,
+                        tampered: false,
+                    },
+                }),
+                _ => Ok(Response::Ok),
+            }
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn r37_ui_survives_service_down() {
+        let mut vm = AppVM::new(Box::new(FailingBackend { alive: false }), state_one_list());
+        // The first poll fails: no crash, no panic, and the window shows the standing text (R37).
+        vm.poll();
+        assert_eq!(vm.service_message(), Some(SERVICE_DOWN_TEXT));
+        assert!(vm.status.is_none(), "no status came back");
+        // Two more 2 s polls fail the same way: the retry keeps the same single line.
+        vm.poll();
+        vm.poll();
+        assert_eq!(vm.service_message(), Some(SERVICE_DOWN_TEXT));
+        // The service comes back: the next poll reconnects and the text goes away (R37).
+        vm.backend
+            .as_any_mut()
+            .downcast_mut::<FailingBackend>()
+            .expect("the test backend")
+            .alive = true;
+        vm.poll();
+        assert_eq!(vm.service_message(), None);
+        assert!(vm.status.is_some(), "the status answered again");
+        // A failing refresh after that (the pipe bends) goes back to the banner, not a crash.
+        vm.backend
+            .as_any_mut()
+            .downcast_mut::<FailingBackend>()
+            .expect("the test backend")
+            .alive = false;
+        vm.refresh();
+        assert_eq!(vm.service_message(), Some(SERVICE_DOWN_TEXT));
+    }
+
+    #[test]
+    fn r32_restart_sends_entry() {
+        // The allow list enforces; its apps freeze (the other apps cannot run, R32).
+        let state = State {
+            lists: vec![AppList {
+                id: "l1".into(),
+                name: "Coding".into(),
+                kind: ListKind::Allow,
+                apps: vec![AppEntry {
+                    path: "C:\\apps\\code.exe".into(),
+                    name: "code.exe".into(),
+                    original_filename: None,
+                    product_name: None,
+                    sha256: None,
+                }],
+            }],
+            ..State::default()
+        };
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state);
+        vm.refresh();
+        assert!(
+            vm.enforcing_apps.is_empty(),
+            "no allow list enforces before a block"
+        );
+        vm.start_now();
+        vm.confirm();
+        vm.refresh();
+        assert_eq!(
+            vm.enforcing_apps.len(),
+            1,
+            "the enforcing allow list lists its apps"
+        );
+        assert_eq!(vm.enforcing_apps[0].0, "code.exe (Coding)");
+        // The Restart button sends the exact entry (R32) and shows the reply in words.
+        vm.restart_app(0);
+        let fake = vm
+            .backend
+            .as_any_mut()
+            .downcast_ref::<FakeBackend>()
+            .expect("the fake backend");
+        let sent = fake
+            .sent
+            .iter()
+            .any(|req| matches!(req, Request::RestartApp { entry } if entry.path == "C:\\apps\\code.exe"));
+        assert!(sent, "the request carried the app entry");
+        assert_eq!(vm.message.as_deref(), Some("Restarted code.exe"));
+        // An unknown row does nothing.
+        vm.restart_app(9);
+        assert_eq!(vm.message.as_deref(), Some("Restarted code.exe"));
+    }
+
+    #[test]
+    fn r28_chrome_paths_add_remove_and_refusal() {
+        // A path joins and leaves the allowed Chrome installs (R28): the fake keeps no rules.
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        vm.refresh();
+        vm.add_chrome(" /usr/bin/chrome ");
+        vm.refresh();
+        assert!(
+            vm.state
+                .settings
+                .chrome_allowed
+                .iter()
+                .all(|c| c.path == "/usr/bin/chrome"),
+            "the trimmed path joined, got {:?}",
+            vm.state.settings.chrome_allowed
+        );
+        // The name of the entry is the file name, like an app entry (R43, R28).
+        assert_eq!(vm.state.settings.chrome_allowed[0].name, "chrome");
+        vm.remove_chrome(0);
+        vm.refresh();
+        assert!(
+            vm.state.settings.chrome_allowed.is_empty(),
+            "the removal went out and came back empty"
+        );
+        // A change the service refuses shows its error in words and changes nothing (R22,
+        // R28): the fake refuses like a locked service.
+        let mut locked_vm = AppVM::new(
+            Box::new(FakeBackend {
+                locked: true,
+                refuse_changes: true,
+                ..FakeBackend::default()
+            }),
+            State::default(),
+        );
+        locked_vm.refresh();
+        assert!(locked_vm.locked(), "the status carries the locked flag");
+        locked_vm.add_chrome("/usr/bin/chrome");
+        assert_eq!(
+            locked_vm.message.as_deref(),
+            Some("a block is active or scheduled, so this is locked")
+        );
+        assert!(
+            locked_vm.state.settings.chrome_allowed.is_empty(),
+            "the refusal applied nothing"
+        );
+    }
+
+    #[test]
+    fn r35_tampered_banner_text() {
+        // The tamper flag turns the banner on with its exact words (R35).
+        let mut vm = AppVM::new(
+            Box::new(FakeBackend {
+                tampered: true,
+                ..FakeBackend::default()
+            }),
+            State::default(),
+        );
+        vm.refresh();
+        assert_eq!(vm.tampered_banner(), Some(TAMPERED_TEXT));
+        assert!(TAMPERED_TEXT.contains("changed outside Lockdown"));
+        assert!(TAMPERED_TEXT.contains("Only stricter changes are allowed"));
+        assert!(TAMPERED_TEXT.ends_with("until every block ends."));
+        // A checked state shows no banner.
+        let mut plain = AppVM::new(Box::new(FakeBackend::default()), State::default());
+        plain.refresh();
+        assert_eq!(plain.tampered_banner(), None);
+        // The locked banner lists what is locked now (R22), and no banner without the flag.
+        let mut locked_vm = AppVM::new(
+            Box::new(FakeBackend {
+                locked: true,
+                time_ok: true,
+                ..FakeBackend::default()
+            }),
+            State::default(),
+        );
+        locked_vm.refresh();
+        assert_eq!(locked_vm.locked_banner(), Some(LOCKED_TEXT));
+        for word in ["quit", "uninstall", "protection off", "loosen"] {
+            assert!(
+                LOCKED_TEXT.contains(word),
+                "the locked banner names {word}, got {LOCKED_TEXT}"
+            );
+        }
+        assert_eq!(locked_vm.time_words(), "Time OK");
+        assert_eq!(plain.locked_banner(), None);
+        assert_eq!(plain.time_words(), "Waiting for trusted time");
+        // The trusted time shows in IST (R13) once the service has one.
+        let (y, mo, d, _, _) = ist::ist_parts(1_770_000_000_000);
+        let st = State {
+            last_trusted: Some(1_770_000_000_000),
+            ..State::default()
+        };
+        let mut shown = AppVM::new(
+            Box::new(FakeBackend {
+                time_ok: true,
+                ..FakeBackend::default()
+            }),
+            st,
+        );
+        shown.refresh();
+        let want = format!("{y:04}-{mo:02}-{d:02}");
+        assert!(
+            show_time(1_770_000_000_000, false).contains(&want),
+            "the trusted time shows its IST date {want}, got {}",
+            show_time(1_770_000_000_000, false)
+        );
+        assert_eq!(
+            shown.status.as_ref().and_then(|s| s.trusted_now),
+            Some(1_770_000_000_000)
+        );
     }
 }

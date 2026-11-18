@@ -1,18 +1,20 @@
 //! lockdown: the Slint window of T16 (R34, R42, R50). It decides nothing: the view-model keeps the
 //! state, and the backend sends the `ipc::Request` values on the pipe. `--fake` picks the
-//! in-memory backend, for tests and screenshots. Every save that cannot be undone waits for the
+//! in-memory backend, for tests and screenshots; `--screenshot <dir>` saves one picture of each
+//! tab and stops (T16B 8). Every save that cannot be undone waits for the
 //! confirm dialog (R19). The tabs sit in the R42 order; Start now stays reachable in 3 clicks,
 //! and every control is reachable with Tab (R50).
 
 mod backend;
+mod notices;
 mod vm;
 
 slint::include_modules!();
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use lockdown_core::model::{
-    AppEntry, AppList, BlockAction, EndRule, ListKind, Schedule, Settings, State,
+    AppEntry, AppList, BlockAction, Breaks, EndRule, ListKind, Repeat, Schedule, Settings, State,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -20,22 +22,161 @@ use crate::backend::{list_row, sched_row, Backend, FakeBackend, PipeBackend};
 use crate::vm::{end_choice_from, show_time, tab_titles, AppVM, CONFIRM_TEXT};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let fake = std::env::args().nth(1).as_deref() == Some("--fake");
+    let mut fake = false;
+    let mut background = false;
+    let mut screenshot: Option<PathBuf> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--fake" => fake = true,
+            "--background" => background = true,
+            "--screenshot" => {
+                let Some(dir) = args.next() else {
+                    return Err("--screenshot needs a directory".into());
+                };
+                screenshot = Some(PathBuf::from(dir));
+            }
+            _ => {}
+        }
+    }
+    if let Some(dir) = screenshot {
+        return run_screenshots(&dir);
+    }
+    if background {
+        return run_background(fake);
+    }
     let backend: Box<dyn Backend> = if fake {
         Box::new(FakeBackend::default())
     } else {
-        Box::new(PipeBackend::connect()?)
+        // The window opens even when the service is down (R37): the lazy pipe retries with
+        // every 2 s poll and the banner says so.
+        Box::new(PipeBackend::new())
     };
     let state = if fake { demo_state() } else { State::default() };
     let app = Rc::new(RefCell::new(AppVM::new(backend, state)));
     let ui = LockdownUI::new()?;
     store(&app, &ui);
     wire(&app, &ui);
+    // The 2 s poll (R14, R37): a new status becomes notices and a fresh Status tab. The map is
+    // the only place that sends GetStatus by itself (R34, R42).
+    let timer = slint::Timer::default();
+    {
+        let app = app.clone();
+        let ui_weak = ui.as_weak();
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(2),
+            move || {
+                let Some(ui) = ui_weak.upgrade() else { return };
+                let Ok(mut vm) = app.try_borrow_mut() else {
+                    return;
+                };
+                vm.poll();
+                drop(vm);
+                store(&app, &ui);
+            },
+        );
+    }
     ui.run()?;
     Ok(())
 }
 
 type App = Rc<RefCell<AppVM>>;
+
+/// `--background` (R14, R37): no window; the poll and its notices run until the process is
+/// stopped. A pipe that stays down retries with the same 2 s cadence and never busy loops.
+fn run_background(fake: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let backend: Box<dyn Backend> = if fake {
+        Box::new(FakeBackend::default())
+    } else {
+        Box::new(PipeBackend::new())
+    };
+    let mut vm = AppVM::new(backend, State::default());
+    loop {
+        vm.poll();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+}
+
+/// `--fake --screenshot <dir>` (T16B 8): the demo data goes into the FakeBackend, then the run
+/// opens each of the seven tabs and saves `<dir>/<nn>-<tab>.png` from Slint's
+/// `Window::take_snapshot`, and the process ends at 0. The shots run as a one-shot timer inside
+/// the event loop, so the window of the test VM (xvfb-run) sits open by then; `take_snapshot`
+/// renders offscreen, so no paint event is waited for. Any failure ends the run with an error,
+/// never with a half-circle of "it worked".
+fn run_screenshots(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(dir)?;
+    let backend: Box<dyn Backend> = Box::new(FakeBackend {
+        time_ok: true,
+        ..Default::default()
+    });
+    // AppVM::new copies the demo state into the fake, so the poll answers with the demo data
+    // and the Status tab shows the running block, the schedule, and the frozen app.
+    let app: App = Rc::new(RefCell::new(AppVM::new(backend, demo_state())));
+    // The weekday checkboxes of the repeat picker sit open in the Schedules shot (R46).
+    app.borrow_mut().set_repeat_kind(2);
+    let ui = LockdownUI::new()?;
+    store(&app, &ui);
+    wire(&app, &ui);
+    app.borrow_mut().poll();
+    store(&app, &ui);
+    ui.show()?;
+    let timer = slint::Timer::default();
+    let failure: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    {
+        let app = app.clone();
+        let weak = ui.as_weak();
+        let failure = failure.clone();
+        let dir = dir.to_path_buf();
+        timer.start(
+            slint::TimerMode::SingleShot,
+            std::time::Duration::from_millis(120),
+            move || {
+                let Some(ui) = weak.upgrade() else { return };
+                for (i, (_, title)) in crate::vm::TABS.iter().enumerate() {
+                    {
+                        let mut vm = app.borrow_mut();
+                        vm.open_tab(i as i32);
+                    }
+                    store(&app, &ui);
+                    let shot = match ui.window().take_snapshot() {
+                        Ok(shot) => shot,
+                        Err(e) => {
+                            *failure.borrow_mut() = Some(format!("tab {title}: {e}"));
+                            break;
+                        }
+                    };
+                    let mut file = dir.clone();
+                    file.push(format!("{i:02}-{}.png", title.to_lowercase()));
+                    if let Err(e) = write_png(&file, &shot) {
+                        *failure.borrow_mut() = Some(format!("{}: {e}", file.display()));
+                        break;
+                    }
+                }
+                let _ = ui.hide();
+            },
+        );
+    }
+    ui.run()?;
+    if let Some(e) = failure.borrow_mut().take() {
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+/// One PNG out of a snapshot buffer: 8-bit RGBA, with the `png` crate (T16B 8).
+fn write_png(
+    path: &std::path::Path,
+    shot: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut out = png::Encoder::new(file, shot.width(), shot.height());
+    out.set_color(png::ColorType::Rgba);
+    out.set_depth(png::BitDepth::Eight);
+    let mut writer = out.write_header()?;
+    writer.write_image_data(shot.as_bytes())?;
+    Ok(())
+}
 
 fn now_millis() -> i64 {
     std::time::SystemTime::now()
@@ -44,45 +185,90 @@ fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
-/// The demo state of `--fake`: one list, one schedule, and one recent app. The schedule ends at
-/// the next restart, so nothing calls `ist` here.
+/// The demo data of `--fake`, and of the screenshots (T16B 8): two lists, a running block, a
+/// repeating schedule, and a schedule with one break. The times sit around now, so every tab
+/// shows live rows; the tips of the trusted time come from `last_trusted`.
 fn demo_state() -> State {
     let now = now_millis();
+    const MIN: i64 = 60_000;
+    const DAY: i64 = 86_400_000;
+    let app = |name: &str| AppEntry {
+        path: format!("C:\\apps\\{name}"),
+        name: name.into(),
+        original_filename: None,
+        product_name: None,
+        sha256: None,
+    };
     State {
-        generation: 1,
-        settings: Settings::default(),
-        lists: vec![AppList {
-            id: "l1".into(),
-            name: "Focus".into(),
-            kind: ListKind::Block,
-            apps: vec![AppEntry {
-                path: "C:\\apps\\chrome.exe".into(),
-                name: "chrome.exe".into(),
-                original_filename: None,
-                product_name: None,
-                sha256: None,
-            }],
-        }],
-        schedules: vec![Schedule {
-            id: "demo".into(),
-            list_id: "l1".into(),
-            start: now,
-            end: EndRule::UntilRestart {
-                boot_id: String::new(),
+        generation: 3,
+        settings: Settings {
+            chrome_allowed: vec![app("chrome.exe")],
+            ..Settings::default()
+        },
+        lists: vec![
+            AppList {
+                id: "l-focus".into(),
+                name: "Focus".into(),
+                kind: ListKind::Block,
+                apps: vec![app("game.exe"), app("chrome.exe")],
             },
-            repeat: None,
-            breaks: None,
-            test_mode: false,
-            cancelled: false,
-        }],
-        recent: vec![AppEntry {
-            path: "C:\\apps\\code.exe".into(),
-            name: "code.exe".into(),
-            original_filename: None,
-            product_name: None,
-            sha256: None,
-        }],
-        ..State::default()
+            AppList {
+                id: "l-only".into(),
+                name: "Only these".into(),
+                kind: ListKind::Allow,
+                apps: vec![app("code.exe")],
+            },
+        ],
+        schedules: vec![
+            // The running block (R16): it started 15 minutes ago and ends 45 minutes from now.
+            Schedule {
+                id: "s-run".into(),
+                list_id: "l-focus".into(),
+                start: now - 15 * MIN,
+                end: EndRule::At {
+                    end: now + 45 * MIN,
+                },
+                repeat: None,
+                breaks: None,
+                test_mode: false,
+                cancelled: false,
+            },
+            // The repeating schedule (R46): every weekday until four weeks from today.
+            Schedule {
+                id: "s-week".into(),
+                list_id: "l-focus".into(),
+                start: now + 2 * 60 * MIN,
+                end: EndRule::At {
+                    end: now + 2 * 60 * MIN + 90 * MIN,
+                },
+                repeat: Some(Repeat::Weekdays {
+                    days: vec![0, 1, 2, 3, 4],
+                    until: now + 28 * DAY,
+                }),
+                breaks: None,
+                test_mode: false,
+                cancelled: false,
+            },
+            // One break (R9): the allow list runs with 25 minutes of work and 5 of break, so the
+            // Status tab shows the frozen app with its Restart button (R32).
+            Schedule {
+                id: "s-brk".into(),
+                list_id: "l-only".into(),
+                start: now - 5 * MIN,
+                end: EndRule::At {
+                    end: now + 3 * 60 * MIN,
+                },
+                repeat: None,
+                breaks: Some(Breaks {
+                    work_min: 25,
+                    break_min: 5,
+                }),
+                test_mode: false,
+                cancelled: false,
+            },
+        ],
+        recent: vec![app("code.exe"), app("game.exe")],
+        last_trusted: Some(now),
     }
 }
 
@@ -117,6 +303,8 @@ fn store(app: &App, ui: &LockdownUI) {
     ui.set_confirm_shown(vm.confirm_needed());
     ui.set_confirm_text(vm.confirm_text().unwrap_or(CONFIRM_TEXT).into());
     ui.set_message(vm.message.clone().unwrap_or_default().into());
+    // The pipe banner (R37): the standing text while the last call failed.
+    ui.set_service_text(vm.service_message().unwrap_or_default().into());
 
     // Settings tab: the switches of model::Settings, and the action box (R10 to R14).
     ui.set_use_24h(s.settings.use_24h);
@@ -135,6 +323,16 @@ fn store(app: &App, ui: &LockdownUI) {
     ui.set_notify_break_start(s.settings.notify_break_start);
     ui.set_notify_break_end(s.settings.notify_break_end);
     ui.set_notify_block_end(s.settings.notify_block_end);
+    // Chrome (R28): the allowed paths, with one Remove button each; the add waits for the
+    // service while locked.
+    ui.set_service_locked(vm.locked());
+    ui.set_chrome_paths(ModelRc::from(Rc::new(VecModel::from(
+        s.settings
+            .chrome_allowed
+            .iter()
+            .map(|c| SharedString::from(c.path.clone()))
+            .collect::<Vec<SharedString>>(),
+    ))));
 
     // Lists tab: the lists, the apps as checkbox rows, and the recent apps (R15, R3).
     ui.set_lists(ModelRc::from(Rc::new(VecModel::from(
@@ -217,22 +415,53 @@ fn store(app: &App, ui: &LockdownUI) {
             })
             .collect::<Vec<SchedRow>>(),
     ))));
+    // The repeat picker of the next schedule (R46): kind, last date, weekday checkboxes.
+    ui.set_repeat_kind(vm.repeat_kind as i32);
+    ui.set_repeat_until(vm.repeat_until.clone().into());
+    ui.set_day_model(ModelRc::from(Rc::new(VecModel::from(
+        vm.day_rows()
+            .into_iter()
+            .map(|(label, checked)| DayRow {
+                label: label.into(),
+                checked,
+            })
+            .collect::<Vec<DayRow>>(),
+    ))));
 
-    // Status tab: the active and scheduled blocks, the trusted time, and the flag (R42).
-    let (locked, time_ok, in_break, trusted) = match &vm.status {
+    // Status tab: the banners (R35, R22), the active and scheduled blocks, the trusted time.
+    ui.set_notice_text(vm.notice_lines.join("\n").into());
+    // The apps the enforcing allow lists froze, each with a Restart button (R32).
+    ui.set_enforcing_apps(ModelRc::from(Rc::new(VecModel::from(
+        vm.enforcing_apps
+            .iter()
+            .map(|(label, _)| SharedString::from(label.clone()))
+            .collect::<Vec<SharedString>>(),
+    ))));
+    let (locked, time_ok, in_break, trusted, tampered) = match &vm.status {
         Some(st) => (
             st.locked,
             st.time_ok,
             st.in_break_ids.len().to_string(),
             st.trusted_now
                 .map_or_else(|| "unknown yet".to_string(), |t| show_time(t, use_24h)),
+            st.tampered,
         ),
-        None => (false, false, "none".to_string(), "unknown yet".to_string()),
+        None => (
+            false,
+            false,
+            "none".to_string(),
+            "unknown yet".to_string(),
+            false,
+        ),
     };
     ui.set_status_row(StatusRow {
         locked,
         trusted: trusted.into(),
         time_ok,
+        time_label: vm.time_words().into(),
+        tampered,
+        tampered_text: vm.tampered_banner().unwrap_or_default().into(),
+        locked_text: vm.locked_banner().unwrap_or_default().into(),
         active: vm
             .status
             .as_ref()
@@ -241,7 +470,7 @@ fn store(app: &App, ui: &LockdownUI) {
                 |st| {
                     st.enforcing_ids
                         .iter()
-                        .map(|id| list_name(s, id))
+                        .map(|id| crate::notices::label(s, id))
                         .collect::<Vec<_>>()
                         .join(", ")
                 },
@@ -360,6 +589,11 @@ fn wire(app: &App, ui: &LockdownUI) {
     // Tabs (R42, R50): the bar picks a pane; the window opened on Start when a list existed.
     ui.on_tab_picked(on1_i32(app, ui, |vm, _ui, i| vm.open_tab(i)));
 
+    // Status: one Restart row of the enforcing allow lists (R32).
+    ui.on_restart_app(on1_i32(app, ui, |vm, _ui, i| {
+        vm.restart_app(i.clamp(0, 1000) as usize)
+    }));
+
     // Settings: the switches ride one UpdateSettings at the Save settings click (R10 to R14);
     // the service judges the loosening (R22).
     ui.on_save_settings(on0(app, ui, |vm, ui| {
@@ -374,6 +608,15 @@ fn wire(app: &App, ui: &LockdownUI) {
         s.notify_break_end = ui.get_notify_break_end();
         s.notify_block_end = ui.get_notify_block_end();
         vm.save_settings(s);
+    }));
+
+    // The Chrome paths of the Settings tab (R28): one AllowChrome add, one removal per click.
+    ui.on_add_chrome(on1_str(app, ui, |vm, ui, p| {
+        ui.set_chrome_path("".into());
+        vm.add_chrome(p.as_str());
+    }));
+    ui.on_remove_chrome(on1_i32(app, ui, |vm, _ui, i| {
+        vm.remove_chrome(i.clamp(0, 1000) as usize)
     }));
 
     // The text fields of Duration, Breaks, and Start; and the picks (R7 to R9, R21).
@@ -413,6 +656,15 @@ fn wire(app: &App, ui: &LockdownUI) {
     }));
     ui.on_do_new_schedule(on1_i32(app, ui, |vm, _ui, e| {
         vm.add_schedule(end_choice_from(e));
+    }));
+
+    // The repeat picker of the Schedules tab (R46).
+    ui.on_repeat_kind_changed(on1_i32(app, ui, |vm, _ui, i| vm.set_repeat_kind(i)));
+    ui.on_repeat_until_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_repeat_until(s.to_string())
+    }));
+    ui.on_day_toggled(on2(app, ui, |vm, _ui, i, on| {
+        vm.set_repeat_day(i as usize, on)
     }));
 
     // The confirm dialog (R19): Yes sends the waiting save, Cancel none.

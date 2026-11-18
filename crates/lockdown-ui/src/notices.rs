@@ -1,0 +1,175 @@
+//! R14: the notices. The service runs with no desktop window, so it only answers `Status`;
+//! the UI diffs each new status against the last one and shows the notice. A notice goes out as
+//! an OS notification and as a line in the Status tab. A switch off means no line of that kind;
+//! enforcement never changes (R14).
+
+use lockdown_core::ipc::Status;
+use lockdown_core::model::{Settings, State};
+
+/// The name a block shows as: the list of the schedule behind the id, the list of the id
+/// itself, or the raw id when nothing matches. The Status tab uses it for the active row too.
+pub fn label(state: &State, id: &str) -> String {
+    let from_schedule = state
+        .schedules
+        .iter()
+        .find(|s| s.id == id)
+        .map(|s| s.list_id.as_str());
+    for w in [from_schedule, Some(id)].into_iter().flatten() {
+        if let Some(list) = state.lists.iter().find(|l| l.id == w) {
+            return list.name.clone();
+        }
+    }
+    id.to_string()
+}
+
+/// The notice lines of one poll (R14), in the order block start, block end, break start,
+/// break end. Pure: no window, no OS call, so a test can name every line.
+pub fn notices(prev: &Status, next: &Status, settings: &Settings) -> Vec<String> {
+    let mut out = Vec::new();
+    if settings.notify_block_start {
+        for id in next
+            .enforcing_ids
+            .iter()
+            .filter(|id| !prev.enforcing_ids.contains(id))
+        {
+            out.push(format!("Block started: {}", label(&next.state, id)));
+        }
+    }
+    if settings.notify_block_end {
+        for id in prev
+            .enforcing_ids
+            .iter()
+            .filter(|id| !next.enforcing_ids.contains(id))
+        {
+            out.push(format!("Block ended: {}", label(&next.state, id)));
+        }
+    }
+    if settings.notify_break_start {
+        for id in next
+            .in_break_ids
+            .iter()
+            .filter(|id| !prev.in_break_ids.contains(id))
+        {
+            out.push(format!("Break started: {}", label(&next.state, id)));
+        }
+    }
+    if settings.notify_break_end {
+        for id in prev
+            .in_break_ids
+            .iter()
+            .filter(|id| !next.in_break_ids.contains(id))
+        {
+            out.push(format!("Break ended: {}", label(&next.state, id)));
+        }
+    }
+    out
+}
+
+/// One OS notification, fire and forget on its own thread: `show` can block on the desktop
+/// daemon and the poll must not. A headless system answers an error that is dropped on
+/// purpose; the Status tab always shows the line (R14).
+pub fn show_os_notice(body: &str) {
+    let body = body.to_string();
+    std::thread::spawn(move || {
+        let _ = notify_rust::Notification::new()
+            .summary("Lockdown")
+            .body(&body)
+            .show();
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lockdown_core::model::{AppList, EndRule, ListKind, Schedule};
+
+    /// A status with one list `Coding` and one schedule `s1` on it, and the given sets.
+    fn status(enforcing: &[&str], in_break: &[&str]) -> Status {
+        Status {
+            state: State {
+                lists: vec![AppList {
+                    id: "l1".into(),
+                    name: "Coding".into(),
+                    kind: ListKind::Allow,
+                    apps: Vec::new(),
+                }],
+                schedules: vec![Schedule {
+                    id: "s1".into(),
+                    list_id: "l1".into(),
+                    start: 1_000,
+                    end: EndRule::At { end: 61_000 },
+                    repeat: None,
+                    breaks: None,
+                    test_mode: false,
+                    cancelled: false,
+                }],
+                ..State::default()
+            },
+            trusted_now: Some(1_000),
+            locked: false,
+            enforcing_ids: enforcing.iter().map(|s| s.to_string()).collect(),
+            in_break_ids: in_break.iter().map(|s| s.to_string()).collect(),
+            time_ok: true,
+            tampered: false,
+        }
+    }
+
+    fn switches(
+        block_start: bool,
+        break_start: bool,
+        break_end: bool,
+        block_end: bool,
+    ) -> Settings {
+        Settings {
+            notify_block_start: block_start,
+            notify_break_start: break_start,
+            notify_break_end: break_end,
+            notify_block_end: block_end,
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn r14_notices_from_status_diff() {
+        let idle = status(&[], &[]);
+        let on = switches(true, true, true, true);
+        // An unchanged status gives no line.
+        assert!(notices(&idle, &idle, &on).is_empty());
+        // A block that starts names its list.
+        let running = status(&["s1"], &[]);
+        assert_eq!(
+            notices(&idle, &running, &on),
+            vec!["Block started: Coding".to_string()]
+        );
+        // The switch off: no line, enforcement goes on (R14).
+        assert!(notices(&idle, &running, &switches(false, true, true, true)).is_empty());
+        // A break that starts inside the block shows its own line, and its own switch (R14).
+        let paused = status(&["s1"], &["s1"]);
+        assert_eq!(
+            notices(&running, &paused, &on),
+            vec!["Break started: Coding".to_string()]
+        );
+        assert!(notices(&running, &paused, &switches(true, false, true, true)).is_empty());
+        // The break ends: the block enforces again (R14).
+        assert_eq!(
+            notices(&paused, &running, &on),
+            vec!["Break ended: Coding".to_string()]
+        );
+        assert!(notices(&paused, &running, &switches(true, true, false, true)).is_empty());
+        // The block ends (R14).
+        assert_eq!(
+            notices(&running, &idle, &on),
+            vec!["Block ended: Coding".to_string()]
+        );
+        assert!(notices(&running, &idle, &switches(true, true, true, false)).is_empty());
+        // A block with no list behind it names the raw id, in the order of the status.
+        let two = status(&["zz", "s1"], &[]);
+        assert_eq!(
+            notices(&idle, &two, &on),
+            vec![
+                "Block started: zz".to_string(),
+                "Block started: Coding".to_string()
+            ]
+        );
+    }
+}
