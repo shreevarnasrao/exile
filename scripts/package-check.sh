@@ -55,7 +55,18 @@ sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall "./$deb" 
   fail_step "apt-get install $deb"
 systemctl is-active lockdownd >/dev/null || fail_step "lockdownd is not active after the install"
 
-# 4. the ctl talks to the running service.
+# 4. the ctl talks to the running service. Give the service's first trusted-time
+# refresh room first (its NTP and HTTPS gathers take seconds on a fresh VM).
+echo "[check] step: waiting for the trusted time (up to 60 s)"
+timed_ok=0
+for i in $(seq 1 20); do
+  if lockdownctl status 2>/dev/null | grep -q '"time_ok":true'; then
+    timed_ok=1
+    break
+  fi
+  sleep 3
+done
+[ "$timed_ok" = 1 ] || fail_step "the trusted time never landed (time_ok stayed false)"
 echo "[check] step: lockdownctl status"
 lockdownctl status >/dev/null 2>&1 || fail_step "lockdownctl status"
 
