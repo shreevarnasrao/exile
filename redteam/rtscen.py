@@ -206,6 +206,9 @@ def scenario_cache(cli):
     time.sleep(1)
     p = subprocess.Popen([main_app, "30"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(3)  # several ticks saw the original bytes
+    p.kill()
+    p.wait()
+    time.sleep(0.5)
     # 2. Patch one byte in place, same size, restore mtime to the nanosecond.
     st = os.stat(main_app)
     orig = {k: getattr(st, k) for k in ("st_size", "st_atime_ns", "st_mtime_ns", "st_ctime_ns", "st_mode")}
