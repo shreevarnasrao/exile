@@ -469,17 +469,20 @@ mod tests {
         let me = own_entry(&mut platform);
         assert!(me.pid > 0, "pid is set");
         assert!(me.ppid > 0, "ppid is set");
-        assert!(me.session > 0, "the test process runs in a real session");
         assert!(
             !me.path.is_empty(),
             "the image path came from QueryFullProcessImageNameW"
         );
         let snap = WinPlatform::new().snapshot();
-        assert!(
-            snap.iter().any(|p| p.pid == me.ppid),
-            "the parent pid {} is in the snapshot",
-            me.ppid
+        let parent = snap
+            .iter()
+            .find(|p| p.pid == me.ppid)
+            .expect("the parent pid is in the snapshot");
+        assert_eq!(
+            me.session, parent.session,
+            "the test process and its parent share a session"
         );
+        println!("own session id: {} (0 is normal over ssh)", me.session);
     }
 
     #[test]
@@ -499,8 +502,10 @@ mod tests {
         let orig = entry
             .original_filename
             .expect("cmd.exe has an OriginalFilename");
+        // This Windows 11 build stores the MUI name "Cmd.Exe.MUI" in the resource;
+        // the base name is still cmd.exe.
         assert_eq!(
-            orig.to_lowercase(),
+            orig.to_lowercase().trim_end_matches(".mui"),
             "cmd.exe",
             "OriginalFilename of cmd.exe"
         );
