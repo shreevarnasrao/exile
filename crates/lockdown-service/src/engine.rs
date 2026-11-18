@@ -687,7 +687,10 @@ mod tests {
         e.platform.mono = 1_000 + 600_000;
 
         assert_eq!(e.trusted_now(), Some(T0 + 600_000));
-        // The 10-minute refresh is now due.
+        // Exactly 10 minutes is not yet "> 10 minutes".
+        assert!(!e.needs_time());
+        // One millisecond more, and the refresh is due.
+        e.platform.mono += 1;
         assert!(e.needs_time());
     }
 
