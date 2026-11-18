@@ -52,3 +52,12 @@ What works: REA `inspect_managed_artifact`, `inspect_managed_members`, and `insp
 Not done: live timer, sleep, and reboot checks. Those wait until a debug build exists.
 
 No product code yet. Workers have not started.
+
+## 19 Nov 2026, after T19
+
+- T19 merged with two lead fixes (resume resync, client fixture). `dev` passes on the VM: 95 tests, 0 failed, clippy clean.
+- T20B (Windows service) and T21B (Linux service) started on GLM-5.3 Flash.
+- T16 (UI) and T17 (fixture) are still running.
+- Decisions added: the UI shows notices; the Windows installer is built with NSIS on a VM.
+- T24 (packages) is written and starts after T20B and T21B are merged.
+- 18 merged worktrees removed.
