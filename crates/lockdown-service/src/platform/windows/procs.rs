@@ -22,8 +22,8 @@ use sha2::{Digest, Sha256};
 use super::super::api::Platform;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FALSE, TRUE,
-    INVALID_HANDLE_VALUE, HWND, LPARAM,
+    CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FALSE, HWND,
+    INVALID_HANDLE_VALUE, LPARAM, TRUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
@@ -581,4 +581,3 @@ mod tests {
         );
     }
 }
-
