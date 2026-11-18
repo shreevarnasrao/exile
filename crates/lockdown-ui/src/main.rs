@@ -143,6 +143,10 @@ fn store(app: &App, ui: &LockdownUI) {
             .collect::<Vec<ListRow>>(),
     ))));
     ui.set_list_index(vm.list_index as i32);
+    // The names of the lists, for the pickers ([string] models stay in step with the rows).
+    ui.set_list_names(ModelRc::from(Rc::new(VecModel::from(
+        s.lists.iter().map(|l| SharedString::from(l.name.clone())).collect::<Vec<SharedString>>(),
+    ))));
     // The kind of the next New list (R15): an allow list, or a block list.
     ui.set_list_kinds(ModelRc::from(Rc::new(VecModel::from(vec![
         SharedString::from("Allow list"),
@@ -181,6 +185,9 @@ fn store(app: &App, ui: &LockdownUI) {
             .collect::<Vec<ListRow>>(),
     ))));
     ui.set_start_index(vm.start_index as i32);
+    ui.set_start_names(ModelRc::from(Rc::new(VecModel::from(
+        s.lists.iter().map(|l| SharedString::from(l.name.clone())).collect::<Vec<SharedString>>(),
+    ))));
     ui.set_start_minutes(vm.minutes.clone().into());
 
     // Schedules tab: start, end, repeat (R16, R18). A time goes through `ist` (R13).

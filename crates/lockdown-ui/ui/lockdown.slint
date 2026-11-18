@@ -2,7 +2,7 @@
 // the R42 order; every control sits in the tab order and activates on Enter (R50). The panes only
 // show state: every save goes out as an ipc::Request through a callback, and the core judges.
 
-import { Button, CheckBox, ComboBox, LineEdit, ScrollView, VerticalLayout, HorizontalLayout } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
 
 export struct AppRow {
     name: string,
@@ -36,7 +36,7 @@ export component MainWindow inherits Window {
     min-width: 640px;
     min-height: 480px;
     background: #14181d;
-    color: #e6e6e6;
+
 
     // R42: the tab titles in order, for the view-model test.
     property <[string]> tab-titles;
@@ -61,6 +61,7 @@ export component MainWindow inherits Window {
 
     // Lists (R15, R3 to R6): the saved lists, and their apps as checkbox rows.
     property <[ListRow]> lists;
+    property <[string]> list-names;
     property <int> list-index;
     property <[AppRow]> app-model;
     property <string> exe-path;
@@ -81,6 +82,7 @@ export component MainWindow inherits Window {
 
     // Start (R21, R31): the list picker, the minutes, and the two buttons.
     property <[ListRow]> start-lists;
+    property <[string]> start-names;
     property <int> start-index;
     property <string> start-minutes;
 
@@ -302,7 +304,7 @@ export component MainWindow inherits Window {
             spacing: 12px;
             Text { text: "Start (R21)"; font-size: 18px; }
             ComboBox {
-                model: root.start-lists;
+                model: root.start-names;
                 current-index <=> root.start-index;
                 selected => { root.start-picked(self.current-index); }
             }
