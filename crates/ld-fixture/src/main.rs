@@ -18,7 +18,10 @@ const EXIT_AFTER: Duration = Duration::from_secs(10 * 60);
 fn main() {
     print_pid();
     let args: Vec<String> = std::env::args().collect();
-    let mode = args.get(1).map(std::string::String::as_str).unwrap_or("nowindow");
+    let mode = args
+        .get(1)
+        .map(std::string::String::as_str)
+        .unwrap_or("nowindow");
     let title = args.get(2).map(|t| t.as_str()).unwrap_or("ld-fixture");
     match mode {
         "window" => window(title),
@@ -78,18 +81,27 @@ fn window(title: &str) {
 mod win {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
-        BeginPaint, EndPaint, PAINTSTRUCT, WHITE_BRUSH, GetStockObject,
+        BeginPaint, EndPaint, GetStockObject, PAINTSTRUCT, WHITE_BRUSH,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostQuitMessage,
-        RegisterClassW, SetTimer, ShowWindow, TranslateMessage, UpdateWindow, CW_USEDEFAULT,
-        MSG, SW_SHOW, WM_DESTROY, WM_PAINT, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+        RegisterClassW, SetTimer, ShowWindow, TranslateMessage, UpdateWindow, CW_USEDEFAULT, MSG,
+        SW_SHOW, WM_DESTROY, WM_PAINT, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
     };
 
     const CLASS_NAME: &[u16] = &[
-        b'l' as u16, b'd' as u16, b'_' as u16, b'f' as u16, b'i' as u16, b'x' as u16,
-        b't' as u16, b'u' as u16, b'r' as u16, b'e' as u16, 0,
+        b'l' as u16,
+        b'd' as u16,
+        b'_' as u16,
+        b'f' as u16,
+        b'i' as u16,
+        b'x' as u16,
+        b't' as u16,
+        b'u' as u16,
+        b'r' as u16,
+        b'e' as u16,
+        0,
     ];
     const EXIT_TIMER_ID: usize = 1;
 
