@@ -5,6 +5,7 @@
 
 mod engine;
 mod platform;
+mod server;
 mod store;
 mod timesrc;
 
