@@ -34,7 +34,8 @@ pub const SERVICE_DOWN_TEXT: &str = "The Lockdown service is not running.";
 pub const TAMPERED_TEXT: &str = "The saved state was changed outside Lockdown. Only stricter changes are allowed until every block ends.";
 
 /// The locked banner (R22): what is locked now.
-pub const LOCKED_TEXT: &str = "Locked now: quit, uninstall, turn protection off, and edits that loosen an active list.";
+pub const LOCKED_TEXT: &str =
+    "Locked now: quit, uninstall, turn protection off, and edits that loosen an active list.";
 
 /// The v1 list file format: `{"format":"lockdown-list/1","list":AppList}` (R5, R6).
 pub const LIST_FORMAT: &str = "lockdown-list/1";
@@ -340,12 +341,18 @@ impl AppVM {
 
     /// The tampered banner (R35) while the stored state failed its checks.
     pub fn tampered_banner(&self) -> Option<&'static str> {
-        self.status.as_ref().filter(|st| st.tampered).map(|_| TAMPERED_TEXT)
+        self.status
+            .as_ref()
+            .filter(|st| st.tampered)
+            .map(|_| TAMPERED_TEXT)
     }
 
     /// The locked banner (R22) while a block is locked.
     pub fn locked_banner(&self) -> Option<&'static str> {
-        self.status.as_ref().filter(|st| st.locked).map(|_| LOCKED_TEXT)
+        self.status
+            .as_ref()
+            .filter(|st| st.locked)
+            .map(|_| LOCKED_TEXT)
     }
 
     /// The time words (R35, R13): the trusted time is taken when its samples agree.
@@ -362,7 +369,9 @@ impl AppVM {
         let Some((_, entry)) = self.enforcing_apps.get(i).cloned() else {
             return;
         };
-        match self.call(Request::RestartApp { entry: entry.clone() }) {
+        match self.call(Request::RestartApp {
+            entry: entry.clone(),
+        }) {
             Some(Response::Ok) => self.message = Some(format!("Restarted {}", entry.name)),
             Some(Response::Error { message }) => self.message = Some(message),
             _ => {}
@@ -991,8 +1000,7 @@ mod tests {
             }
             other => panic!("expected Repeat::Weekdays, got {other:?}"),
         }
-        lockdown_core::schedule::validate(saved, true)
-            .expect("the core takes the same schedule");
+        lockdown_core::schedule::validate(saved, true).expect("the core takes the same schedule");
         // The saved list says it in words; Monday to Friday reads as "Every weekday" (R46).
         let row = crate::backend::sched_row(saved, &vm.state.lists, &show_time, false);
         assert!(
@@ -1023,7 +1031,9 @@ mod tests {
     impl Backend for FailingBackend {
         fn call(&mut self, req: Request) -> BackendCall {
             if !self.alive {
-                return Err(crate::backend::BackendError::Pipe("connection refused".into()));
+                return Err(crate::backend::BackendError::Pipe(
+                    "connection refused".into(),
+                ));
             }
             match req {
                 Request::GetStatus => Ok(Response::Status {
@@ -1103,7 +1113,11 @@ mod tests {
         vm.start_now();
         vm.confirm();
         vm.refresh();
-        assert_eq!(vm.enforcing_apps.len(), 1, "the enforcing allow list lists its apps");
+        assert_eq!(
+            vm.enforcing_apps.len(),
+            1,
+            "the enforcing allow list lists its apps"
+        );
         assert_eq!(vm.enforcing_apps[0].0, "code.exe (Coding)");
         // The Restart button sends the exact entry (R32) and shows the reply in words.
         vm.restart_app(0);
@@ -1174,7 +1188,10 @@ mod tests {
     fn r35_tampered_banner_text() {
         // The tamper flag turns the banner on with its exact words (R35).
         let mut vm = AppVM::new(
-            Box::new(FakeBackend { tampered: true, ..FakeBackend::default() }),
+            Box::new(FakeBackend {
+                tampered: true,
+                ..FakeBackend::default()
+            }),
             State::default(),
         );
         vm.refresh();
@@ -1188,7 +1205,11 @@ mod tests {
         assert_eq!(plain.tampered_banner(), None);
         // The locked banner lists what is locked now (R22), and no banner without the flag.
         let mut locked_vm = AppVM::new(
-            Box::new(FakeBackend { locked: true, time_ok: true, ..FakeBackend::default() }),
+            Box::new(FakeBackend {
+                locked: true,
+                time_ok: true,
+                ..FakeBackend::default()
+            }),
             State::default(),
         );
         locked_vm.refresh();
@@ -1204,9 +1225,15 @@ mod tests {
         assert_eq!(plain.time_words(), "Waiting for trusted time");
         // The trusted time shows in IST (R13) once the service has one.
         let (y, mo, d, _, _) = ist::ist_parts(1_770_000_000_000);
-        let st = State { last_trusted: Some(1_770_000_000_000), ..State::default() };
+        let st = State {
+            last_trusted: Some(1_770_000_000_000),
+            ..State::default()
+        };
         let mut shown = AppVM::new(
-            Box::new(FakeBackend { time_ok: true, ..FakeBackend::default() }),
+            Box::new(FakeBackend {
+                time_ok: true,
+                ..FakeBackend::default()
+            }),
             st,
         );
         shown.refresh();

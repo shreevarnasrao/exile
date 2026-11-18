@@ -14,7 +14,7 @@ slint::include_modules!();
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use lockdown_core::model::{
-    AppEntry, AppList, Breaks, BlockAction, EndRule, ListKind, Repeat, Schedule, Settings, State,
+    AppEntry, AppList, BlockAction, Breaks, EndRule, ListKind, Repeat, Schedule, Settings, State,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -225,7 +225,9 @@ fn demo_state() -> State {
                 id: "s-run".into(),
                 list_id: "l-focus".into(),
                 start: now - 15 * MIN,
-                end: EndRule::At { end: now + 45 * MIN },
+                end: EndRule::At {
+                    end: now + 45 * MIN,
+                },
                 repeat: None,
                 breaks: None,
                 test_mode: false,
@@ -236,7 +238,9 @@ fn demo_state() -> State {
                 id: "s-week".into(),
                 list_id: "l-focus".into(),
                 start: now + 2 * 60 * MIN,
-                end: EndRule::At { end: now + 2 * 60 * MIN + 90 * MIN },
+                end: EndRule::At {
+                    end: now + 2 * 60 * MIN + 90 * MIN,
+                },
                 repeat: Some(Repeat::Weekdays {
                     days: vec![0, 1, 2, 3, 4],
                     until: now + 28 * DAY,
@@ -255,7 +259,10 @@ fn demo_state() -> State {
                     end: now + 3 * 60 * MIN,
                 },
                 repeat: None,
-                breaks: Some(Breaks { work_min: 25, break_min: 5 }),
+                breaks: Some(Breaks {
+                    work_min: 25,
+                    break_min: 5,
+                }),
                 test_mode: false,
                 cancelled: false,
             },
@@ -439,7 +446,13 @@ fn store(app: &App, ui: &LockdownUI) {
                 .map_or_else(|| "unknown yet".to_string(), |t| show_time(t, use_24h)),
             st.tampered,
         ),
-        None => (false, false, "none".to_string(), "unknown yet".to_string(), false),
+        None => (
+            false,
+            false,
+            "none".to_string(),
+            "unknown yet".to_string(),
+            false,
+        ),
     };
     ui.set_status_row(StatusRow {
         locked,
@@ -577,7 +590,9 @@ fn wire(app: &App, ui: &LockdownUI) {
     ui.on_tab_picked(on1_i32(app, ui, |vm, _ui, i| vm.open_tab(i)));
 
     // Status: one Restart row of the enforcing allow lists (R32).
-    ui.on_restart_app(on1_i32(app, ui, |vm, _ui, i| vm.restart_app(i.clamp(0, 1000) as usize)));
+    ui.on_restart_app(on1_i32(app, ui, |vm, _ui, i| {
+        vm.restart_app(i.clamp(0, 1000) as usize)
+    }));
 
     // Settings: the switches ride one UpdateSettings at the Save settings click (R10 to R14);
     // the service judges the loosening (R22).
@@ -648,7 +663,9 @@ fn wire(app: &App, ui: &LockdownUI) {
     ui.on_repeat_until_changed(on1_str(app, ui, |vm, _ui, s| {
         vm.set_repeat_until(s.to_string())
     }));
-    ui.on_day_toggled(on2(app, ui, |vm, _ui, i, on| vm.set_repeat_day(i as usize, on)));
+    ui.on_day_toggled(on2(app, ui, |vm, _ui, i, on| {
+        vm.set_repeat_day(i as usize, on)
+    }));
 
     // The confirm dialog (R19): Yes sends the waiting save, Cancel none.
     ui.on_confirm(on0(app, ui, |vm, _ui| vm.confirm()));

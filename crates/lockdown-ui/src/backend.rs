@@ -89,7 +89,9 @@ impl Backend for PipeBackend {
             );
         }
         let res = match self.client.as_mut() {
-            Some(client) => client.call(&req).map_err(|e| BackendError::Pipe(e.to_string())),
+            Some(client) => client
+                .call(&req)
+                .map_err(|e| BackendError::Pipe(e.to_string())),
             None => Err(BackendError::Pipe("not connected".into())),
         };
         if res.is_err() {
@@ -259,7 +261,10 @@ fn weekday_words(days: &[u8]) -> String {
     if days.len() == 5 && days.iter().all(|d| (0..=4).contains(d)) {
         return "Every weekday".to_string();
     }
-    let names: Vec<&str> = days.iter().filter_map(|d| DAYS.get(*d as usize).copied()).collect();
+    let names: Vec<&str> = days
+        .iter()
+        .filter_map(|d| DAYS.get(*d as usize).copied())
+        .collect();
     if names.is_empty() {
         return "Weekdays".to_string();
     }

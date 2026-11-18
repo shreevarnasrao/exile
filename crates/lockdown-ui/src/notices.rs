@@ -27,22 +27,38 @@ fn label(state: &State, id: &str) -> String {
 pub fn notices(prev: &Status, next: &Status, settings: &Settings) -> Vec<String> {
     let mut out = Vec::new();
     if settings.notify_block_start {
-        for id in next.enforcing_ids.iter().filter(|id| !prev.enforcing_ids.contains(id)) {
+        for id in next
+            .enforcing_ids
+            .iter()
+            .filter(|id| !prev.enforcing_ids.contains(id))
+        {
             out.push(format!("Block started: {}", label(&next.state, id)));
         }
     }
     if settings.notify_block_end {
-        for id in prev.enforcing_ids.iter().filter(|id| !next.enforcing_ids.contains(id)) {
+        for id in prev
+            .enforcing_ids
+            .iter()
+            .filter(|id| !next.enforcing_ids.contains(id))
+        {
             out.push(format!("Block ended: {}", label(&next.state, id)));
         }
     }
     if settings.notify_break_start {
-        for id in next.in_break_ids.iter().filter(|id| !prev.in_break_ids.contains(id)) {
+        for id in next
+            .in_break_ids
+            .iter()
+            .filter(|id| !prev.in_break_ids.contains(id))
+        {
             out.push(format!("Break started: {}", label(&next.state, id)));
         }
     }
     if settings.notify_break_end {
-        for id in prev.in_break_ids.iter().filter(|id| !next.in_break_ids.contains(id)) {
+        for id in prev
+            .in_break_ids
+            .iter()
+            .filter(|id| !next.in_break_ids.contains(id))
+        {
             out.push(format!("Break ended: {}", label(&next.state, id)));
         }
     }
@@ -55,8 +71,10 @@ pub fn notices(prev: &Status, next: &Status, settings: &Settings) -> Vec<String>
 pub fn show_os_notice(body: &str) {
     let body = body.to_string();
     std::thread::spawn(move || {
-        let _ =
-            notify_rust::Notification::new().summary("Lockdown").body(&body).show();
+        let _ = notify_rust::Notification::new()
+            .summary("Lockdown")
+            .body(&body)
+            .show();
     });
 }
 
@@ -96,7 +114,12 @@ mod tests {
         }
     }
 
-    fn switches(block_start: bool, break_start: bool, break_end: bool, block_end: bool) -> Settings {
+    fn switches(
+        block_start: bool,
+        break_start: bool,
+        break_end: bool,
+        block_end: bool,
+    ) -> Settings {
         Settings {
             notify_block_start: block_start,
             notify_break_start: break_start,
