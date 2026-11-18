@@ -94,7 +94,7 @@ def alive_after(path, secs, pre_secs=1.0):
     except OSError:
         pass
     if not gone:
-        say("PROC:", pid=p.pid, exe=exe)
+        say(f"PROC: pid={p.pid} exe={exe}")
         p.kill()
         p.wait()
         return f"alive exe={exe}"
