@@ -1,0 +1,14 @@
+#!/bin/sh
+# postinst for the lockdown .deb (R49, R36). Steps: (1) register the unit,
+# (2) enable --now lockdownd. Undo: see prerm.
+set -e
+
+# Get the systemd unit in place.
+systemctl daemon-reload
+
+# Enable and start the enforcer (R36: if the service or the UI stops during a
+# block, the watchdog starts it again).
+systemctl enable --now lockdownd
+
+echo "Lockdown service installed and started."
+exit 0
