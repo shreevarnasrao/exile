@@ -526,3 +526,43 @@ fn r12_minimize_or_close() {
         vec![Action::Kill(11), Action::Kill(22)],
     );
 }
+
+// ---------------------------------------------------------------- r26
+
+/// R26, R27: with trusted time unknown a timer block still enforces even if its end is long past
+/// by any clock; a test-mode block does not fail closed; an until-restart block from another boot
+/// has provably ended.
+#[test]
+fn r26_offline_does_not_end_early() {
+    let mut st = state();
+    st.lists.push(block_list("g", &[r"C:\Games\game.exe"]));
+    st.schedules
+        .push(sched("old", "g", at(1, 0), at(2, 0)));
+    let game = proc(r"C:\Games\game.exe");
+    assert_eq!(decide(&input(&st), &game), Verdict::Block);
+    // With time known and past the end, the same block is over.
+    let mut known = input(&st);
+    known.now = Some(at(23, 0));
+    assert_eq!(decide(&known, &game), Verdict::Allow);
+
+    let mut test_only = state();
+    test_only.lists.push(block_list("g", &[r"C:\Games\game.exe"]));
+    let mut t = sched("t", "g", at(1, 0), at(1, 5));
+    t.test_mode = true;
+    test_only.schedules.push(t);
+    assert_eq!(decide(&input(&test_only), &game), Verdict::Allow);
+
+    let mut restart = state();
+    restart.lists.push(block_list("g", &[r"C:\Games\game.exe"]));
+    let mut r = sched("r", "g", at(1, 0), at(2, 0));
+    r.end = EndRule::UntilRestart {
+        boot_id: "another-boot".to_string(),
+    };
+    restart.schedules.push(r);
+    assert_eq!(decide(&input(&restart), &game), Verdict::Allow);
+    let mut same = restart.clone();
+    same.schedules[0].end = EndRule::UntilRestart {
+        boot_id: BOOT.to_string(),
+    };
+    assert_eq!(decide(&input(&same), &game), Verdict::Block);
+}
