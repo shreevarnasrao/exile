@@ -97,7 +97,7 @@ export component LockdownUI inherits Window {
     callback add-exe(string);
     callback do-import(string);
     callback do-export(string);
-    callback do-new-list(string);
+    callback do-new-list(string, int);
     callback end-picked(int);
     callback start-picked(int);
     callback start-now();
@@ -238,7 +238,7 @@ export component LockdownUI inherits Window {
                 }
                 Button {
                     text: "New list";
-                    clicked => { root.do-new-list(root.new-list-name); }
+                    clicked => { root.do-new-list(root.new-list-name, root.new-list-kind); }
                 }
             }
         }

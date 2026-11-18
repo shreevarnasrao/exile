@@ -304,6 +304,23 @@ fn on1_str<F: Fn(&mut AppVM, &LockdownUI, SharedString) + 'static>(
     })
 }
 
+/// One callback with a text and an index: the name and the kind of the new list.
+fn on2_str<F: Fn(&mut AppVM, &LockdownUI, SharedString, i32) + 'static>(
+    app: &App,
+    ui: &LockdownUI,
+    act: F,
+) -> Box<dyn Fn(SharedString, i32) + 'static> {
+    let app = app.clone();
+    let weak = ui.as_weak();
+    Box::new(move |n, k| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Ok(mut vm) = app.try_borrow_mut() else { return };
+        act(&mut vm, &ui, n, k);
+        drop(vm);
+        store(&app, &ui);
+    })
+}
+
 /// One callback with an index and a bool: one checkbox row changed (R3).
 fn on2<F: Fn(&mut AppVM, &LockdownUI, i32, bool) + 'static>(
     app: &App,
@@ -358,8 +375,8 @@ fn wire(app: &App, ui: &LockdownUI) {
     ui.on_add_exe(on1_str(app, ui, |vm, _ui, p| vm.add_exe_path(&p)));
     ui.on_do_import(on1_str(app, ui, |vm, _ui, p| vm.import_from(&p)));
     ui.on_do_export(on1_str(app, ui, |vm, _ui, p| vm.export_to(&p)));
-    ui.on_do_new_list(on1_str(app, ui, |vm, _ui, n| {
-        vm.set_new_list_kind(ui.get_new_list_kind());
+    ui.on_do_new_list(on2_str(app, ui, |vm, _ui, n, k| {
+        vm.set_new_list_kind(k);
         vm.new_list(&n);
     }));
 
