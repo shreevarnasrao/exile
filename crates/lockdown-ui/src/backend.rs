@@ -10,6 +10,7 @@ use lockdown_core::{
     ipc::{Request, Response},
     lock::Change,
     model::{AppList, EndRule, ListKind, Millis, Repeat, Schedule, State},
+    schedule,
 };
 // AppEntry and Settings live in the test helpers only.
 #[cfg(test)]
@@ -117,9 +118,17 @@ pub struct FakeBackend {
     pub time_ok: bool,
     /// When set, a change is refused like a locked service does (R22), and nothing applies.
     pub refuse_changes: bool,
+    /// The fake's clock: the instant every answer holds now at. `None` reads the wall clock.
+    /// The tests freeze it, so the enforcing window is exact (issue 8 of UX round 1).
+    pub now: Option<Millis>,
 }
 
 impl FakeBackend {
+    /// The instant the fake answers GetStatus at: the frozen clock, else the wall clock.
+    fn clock(&self) -> Millis {
+        self.now.unwrap_or_else(now_millis)
+    }
+
     /// The changes the fake applied, with no lock rule and no `lock` call.
     fn apply(&mut self, change: Change, now: Option<Millis>) {
         self.state.generation += 1;
@@ -205,21 +214,40 @@ impl Backend for FakeBackend {
                     message: "a block is active or scheduled, so this is locked".to_string(),
                 });
             }
-            self.apply(change.clone(), Some(now_millis()));
+            let clock = self.clock();
+            self.apply(change.clone(), Some(clock));
         }
         self.sent.push(req.clone());
         let res = match req {
-            Request::GetStatus => Response::Status {
-                status: lockdown_core::ipc::Status {
-                    state: self.state.clone(),
-                    trusted_now: self.state.last_trusted,
-                    locked: self.locked,
-                    enforcing_ids: self.state.schedules.iter().map(|s| s.id.clone()).collect(),
-                    in_break_ids: Vec::new(),
-                    time_ok: self.time_ok,
-                    tampered: self.tampered,
-                },
-            },
+            Request::GetStatus => {
+                // The fake reports as enforcing only the schedules whose time window holds
+                // now (issue 8 of UX round 1), like the service does. A schedule in a break
+                // is not enforcing while the break lasts, and the break ids carry it.
+                let now = self.clock();
+                Response::Status {
+                    status: lockdown_core::ipc::Status {
+                        state: self.state.clone(),
+                        trusted_now: self.state.last_trusted,
+                        locked: self.locked,
+                        enforcing_ids: self
+                            .state
+                            .schedules
+                            .iter()
+                            .filter(|s| schedule::is_enforcing(s, now, ""))
+                            .map(|s| s.id.clone())
+                            .collect(),
+                        in_break_ids: self
+                            .state
+                            .schedules
+                            .iter()
+                            .filter(|s| !s.cancelled && schedule::in_break(s, now))
+                            .map(|s| s.id.clone())
+                            .collect(),
+                        time_ok: self.time_ok,
+                        tampered: self.tampered,
+                    },
+                }
+            }
             Request::Recent => Response::Recent {
                 apps: self.state.recent.clone(),
             },
@@ -271,19 +299,58 @@ fn weekday_words(days: &[u8]) -> String {
     names.join(", ")
 }
 
-/// One row of the schedules tab: the list, the span, and the repeat in words (R16, R18, R46).
+/// The clock of an instant without the date, in IST (R13): `16:13` or `4:13 PM`. The summary
+/// lines use it, so they read like the window's times.
+pub fn ist_clock_words(t: Millis, use_24h: bool) -> String {
+    // The core formats the date and the clock together; the clock is what follows the date.
+    lockdown_core::ist::format_ist(t, use_24h)
+        .split_once(' ')
+        .map(|(_, clock)| clock.to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// The time left of a running block in words: `42 min left`, `2 h 5 min left`, or
+/// `under a minute left`.
+pub fn time_left(end: Millis, now: Millis) -> String {
+    let mins = end.saturating_sub(now) / 60_000;
+    if mins < 1 {
+        "under a minute left".to_string()
+    } else if mins >= 60 {
+        format!("{} h {} min left", mins / 60, mins % 60)
+    } else {
+        format!("{mins} min left")
+    }
+}
+
+/// The next instant a schedule starts at or after `now`: its own start, or the first future
+/// occurrence of its repeat inside the next 7 days. `None` when none is coming.
+pub fn next_start(s: &Schedule, now: Millis) -> Option<Millis> {
+    if s.start >= now {
+        return Some(s.start);
+    }
+    let week = 7 * 86_400_000;
+    schedule::occurrences(s, now, now + week)
+        .into_iter()
+        .map(|(start, _end)| start)
+        .find(|start| *start >= now)
+}
+
+/// One row of the schedules table: the list, the start, the end, the repeat, and the state
+/// (Waiting, Running, Ended) in words (R16, R18, R46, issue 5 of UX round 1).
 pub fn sched_row(
     s: &Schedule,
     lists: &[AppList],
     show: &dyn Fn(Millis, bool) -> String,
     use_24h: bool,
-) -> (String, String, String) {
+    now: Millis,
+) -> (String, String, String, String, String) {
     let list = lists
         .iter()
         .find(|l| l.id == s.list_id)
         .map_or_else(|| "unknown list".to_string(), |l| l.name.clone());
-    let span = match s.end {
-        EndRule::At { end } => show(end, use_24h),
+    let starts = show(s.start, use_24h);
+    let ends = match &s.end {
+        EndRule::At { end } => show(*end, use_24h),
         EndRule::UntilRestart { .. } => "until restart".to_string(),
     };
     let repeat = match &s.repeat {
@@ -293,7 +360,14 @@ pub fn sched_row(
             format!("{} until {}", weekday_words(days), date_words(*until))
         }
     };
-    (list, span, repeat)
+    let state = if schedule::has_ended(s, now, "") {
+        "Ended"
+    } else if schedule::is_in_occurrence(s, now, "") {
+        "Running"
+    } else {
+        "Waiting"
+    };
+    (list, starts, ends, repeat, state.to_string())
 }
 
 #[cfg(test)]
