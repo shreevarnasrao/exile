@@ -20,7 +20,10 @@ ssh "${opts[@]}" "$host" 'powershell -NoProfile -Command "New-Item -ItemType Dir
   scp -q "${opts[@]}" "$tmp/b.bundle" "$host:C:/lockdown-ci/bundles/$safe.bundle" || { echo "copy to the laptop failed" >&2; exit 70; }
 ps="\$ErrorActionPreference='Continue'; \$ProgressPreference='SilentlyContinue'
 \$d='C:\\lockdown-ci\\$safe'
-New-Item -ItemType Directory -Force \$d | Out-Null; Set-Location \$d
+New-Item -ItemType Directory -Force \$d | Out-Null; (Get-Item \$d).LastWriteTime = Get-Date
+# Keep the laptop clean by itself: drop branch checkouts unused for 2 days.
+Get-ChildItem C:\\lockdown-ci -Directory | Where-Object { \$_.Name -ne 'bundles' -and \$_.Name -ne '$safe' -and \$_.LastWriteTime -lt (Get-Date).AddDays(-2) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+Set-Location \$d
 if (-not (Test-Path .git)) { git init -q . }
 git fetch -q -f 'C:\\lockdown-ci\\bundles\\$safe.bundle' '+refs/heads/*:refs/remotes/b/*'; if (\$LASTEXITCODE) { exit 70 }
 \$ref = (git for-each-ref --format='%(refname)' refs/remotes/b | Select-Object -First 1)
