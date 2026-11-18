@@ -101,12 +101,50 @@ pub fn install_dir() -> Result<PathBuf, String> {
 
 /// `lockdownd service`: hand over to the SCM; returns when the service has stopped (R33).
 pub fn run_service() -> i32 {
+    log_to_file();
     match service_dispatcher::start(SERVICE_NAME, ffi_service_main) {
         Ok(()) => 0,
         Err(err) => {
             eprintln!("lockdownd: cannot start the service dispatcher: {err}");
             1
         }
+    }
+}
+
+/// Largest service log before it starts over (keeps the data dir small).
+const LOG_MAX: u64 = 1 << 20;
+
+/// A service has no console: send stderr (every `eprintln!` of the service, events included)
+/// to `DATA_DIR\service.log`, so a failure can be read afterwards. The file starts over when
+/// it passes [`LOG_MAX`]. Any failure here leaves stderr as it is: logging never stops the
+/// service.
+fn log_to_file() {
+    use std::os::windows::io::AsRawHandle;
+    let dir = data_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = dir.join("service.log");
+    let too_big = std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(!too_big)
+        .write(true)
+        .truncate(too_big)
+        .open(&path);
+    let Ok(file) = file else { return };
+    let handle = file.as_raw_handle();
+    // SAFETY: the handle is a valid file handle; the file is leaked below so the handle
+    // stays open for the life of the process.
+    let ok = unsafe {
+        windows_sys::Win32::System::Console::SetStdHandle(
+            windows_sys::Win32::System::Console::STD_ERROR_HANDLE,
+            handle as _,
+        )
+    };
+    if ok != 0 {
+        std::mem::forget(file);
+        eprintln!("[lockdownd] service start, pid {}", std::process::id());
     }
 }
 
@@ -159,6 +197,7 @@ fn run_as_service() -> Result<(), Box<dyn Error>> {
                     // Refuse while locked (R22): the service keeps running.
                     ServiceControlHandlerResult::Other(ERROR_SERVICE_CANNOT_ACCEPT_CTRL)
                 } else {
+                    eprintln!("[lockdownd] SCM stop accepted (not locked)");
                     stop.store(true, Ordering::SeqCst);
                     let _ = stop_tx.send(());
                     ServiceControlHandlerResult::NoError
@@ -221,6 +260,7 @@ fn run_as_service() -> Result<(), Box<dyn Error>> {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
+    eprintln!("[lockdownd] stopping");
     report(
         &status_handle,
         ServiceState::StopPending,
@@ -370,6 +410,7 @@ fn pipe_loop(engine: EngineRef, stop: Arc<AtomicBool>, token: String) {
             }
         );
         if lets_go && response == Response::Ok {
+            eprintln!("[lockdownd] quit or uninstall allowed through the pipe; stopping");
             handler_stop.store(true, Ordering::SeqCst);
         }
         response
