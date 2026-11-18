@@ -112,14 +112,8 @@ fn open_path(path: &str) -> std::io::Result<Conn> {
             return Err(std::io::Error::last_os_error());
         }
         // Byte mode: the client reads one JSON object per line, never a message-mode block.
-        let mut mode = PIPE_READMODE_BYTE;
-        if SetNamedPipeHandleState(
-            handle,
-            &mut mode,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        ) == 0
-        {
+        let mode = PIPE_READMODE_BYTE;
+        if SetNamedPipeHandleState(handle, &mode, std::ptr::null(), std::ptr::null()) == 0 {
             let err = std::io::Error::last_os_error();
             CloseHandle(handle);
             return Err(err);
