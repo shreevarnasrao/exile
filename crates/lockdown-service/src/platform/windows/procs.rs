@@ -587,6 +587,10 @@ mod zz_diag {
         let mut data = vec![0u16; (size as usize + 1) / 2];
         let ok = unsafe { GetFileVersionInfoW(wpath.as_ptr(), 0, size, data.as_mut_ptr().cast()) };
         println!("getinfo ok={ok}");
+        {
+            let bytes = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), 64) };
+            println!("head={:02x?}", bytes);
+        }
         let q = wide_string("\\VarFileInfo\\Translation");
         let mut buf: *mut u8 = data.as_ptr().cast_mut().cast();
         let mut blen: u32 = 0;
