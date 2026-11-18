@@ -572,3 +572,47 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod zz_diag {
+    use super::*;
+
+    #[test]
+    fn diag_pe_steps() {
+        let path = "C:\\Windows\\System32\\cmd.exe";
+        let wpath = wide_string(path);
+        let mut handle: u32 = 0;
+        let size = unsafe { GetFileVersionInfoSizeW(wpath.as_ptr(), &mut handle) };
+        println!("size={size} gle={}", unsafe { GetLastError() });
+        let mut data = vec![0u16; (size as usize + 1) / 2];
+        let ok = unsafe { GetFileVersionInfoW(wpath.as_ptr(), 0, size, data.as_mut_ptr().cast()) };
+        println!("getinfo ok={ok}");
+        let q = wide_string("\\VarFileInfo\\Translation");
+        let mut buf: *mut u8 = data.as_ptr().cast_mut();
+        let mut blen: u32 = 0;
+        let ok2 = unsafe {
+            VerQueryValueW(data.as_ptr().cast(), q.as_ptr(), &mut buf.cast(), &mut blen)
+        };
+        println!("trans ok={ok2} blen={blen}");
+        if ok2 != 0 {
+            let t = unsafe { std::slice::from_raw_parts(buf.cast::<u16>(), 2) };
+            println!("lang={:04x} cp={:04x}", t[0], t[1]);
+            let sub = wide_string(&format!("\\StringFileInfo\\{:04x}{:04x}\\OriginalFilename", t[0], t[1]));
+            let mut buf2: *mut u8 = data.as_ptr().cast_mut();
+            let mut blen2: u32 = 0;
+            let ok3 = unsafe {
+                VerQueryValueW(data.as_ptr().cast(), sub.as_ptr(), &mut buf2.cast(), &mut blen2)
+            };
+            println!("str ok={ok3} blen={blen2}");
+            if ok3 != 0 {
+                let mut len = 0usize;
+                unsafe { while *(buf2.cast::<u16>().add(len)) != 0 { len += 1; } }
+                let s = unsafe { std::slice::from_raw_parts(buf2.cast::<u16>(), len) };
+                println!("value={:?}", OsString::from_wide(s));
+            }
+        }
+        println!("path_of_self={:?}", process_path(std::process::id()));
+        println!("session_of_self={}", process_session(std::process::id()));
+        println!("pe_for_cmd_path={:?}", pe_string(path, "OriginalFilename"));
+    }
+}
