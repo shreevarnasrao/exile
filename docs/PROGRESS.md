@@ -107,3 +107,11 @@ Issues for round 2, most important first:
 - Full CI on `dev`: Windows 156 tests and Linux 108 tests pass; release build and the r40 string check pass. Sizes: lockdownd.exe 1644 KB, lockdown.exe 8830 KB, lockdownctl.exe 282 KB.
 - `vm-run.sh` and `win-run.sh` now drop branch checkouts unused for 2 days (a full VM disk stopped a run).
 - Running: T24 packages, UX round 2, T23 end-to-end tests.
+
+## 19 Nov 2026, packages and first performance numbers
+
+- T23 (end-to-end) merged: Linux 8 and Windows 7 tests pass against the real service. Not proven: Minimize of a windowed app (SSH has no desktop), and a renamed real Chrome (needs a real Chrome binary).
+- T24 (packages) merged. Built: Lockdown-Setup-0.1.0-unsigned.exe (4.8 MB), Lockdown-0.1.0-portable-unsigned.zip (6.0 MB), lockdown_0.1.0_amd64.deb (6.0 MB), Lockdown-0.1.0-x86_64.AppImage (8.5 MB). package-check passes on a VM: removal is refused while a block runs.
+- Windows installer on the laptop: silent install, service running, CLI status works, watchdog task and UI autostart set; silent uninstall removes the service, files, data, Run value and tasks. No block was started.
+- R38 on Windows (release, no block): service 11.3 MB working set; background UI 9.5 MB; together 21 MB (target under 80 MB). The open window uses 133 MB in session 0 (over the target; to measure again on a real desktop and reduce). Service idle CPU: 3.8 % of one core, 0.3 % of the machine (12 cores); task P1 reduces idle snapshots.
+- CI on `dev` after T23: Windows 158 and Linux 110 tests pass.
