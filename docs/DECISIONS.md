@@ -65,3 +65,7 @@ Reason: an allowed chat app that opens a link would otherwise start a browser th
 ## 19 Nov 2026: a short list of system processes is never blocked
 
 Allowlist mode blocks every other app, but it must not close the Windows shell or the Linux desktop. The exempt set is a fixed list of exact paths (for example `C:\Windows\explorer.exe`, `dwm.exe`, `csrss.exe`, `sihost.exe`, `ctfmon.exe`, and Lockdown's own files). Processes in session 0 are not enforced on Windows, because they cannot show a window to the user. Admin tools (`cmd`, `powershell`, `regedit`, `mmc`, `taskkill`, `sc`, `wmic`, `control`) are not exempt. The list is in `crates/lockdown-core/src/exempt.rs` and in `docs/linux-port.md`.
+
+## 19 Nov 2026: block and break notices are shown by the UI
+
+The service runs in session 0 on Windows and as root on Linux, so it cannot show a window on the user's desktop. The service only logs events and puts them in `Status`. The UI compares each new status with the last one and shows the notice (block started, break started, break ended, app closed). When the UI is not running, no notice is shown, but enforcement does not change.
