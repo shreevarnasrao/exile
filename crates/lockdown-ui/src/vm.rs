@@ -924,7 +924,9 @@ impl AppVM {
                     &self.work_min,
                     &self.break_min,
                 ),
-                None => "The end needs hours and minutes as numbers, at least one minute.".to_string(),
+                None => {
+                    "The end needs hours and minutes as numbers, at least one minute.".to_string()
+                }
             },
         }
     }
