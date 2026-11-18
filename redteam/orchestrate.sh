@@ -146,8 +146,6 @@ if [ "$SCEN" = links ]; then
   exit 0
 fi
 
-die "unknown scenario $SCEN"
-
 if [ "$SCEN" = aux ]; then
   start_child_daemon
   say "D9 R45 look-alike: a normal user cannot plant an exe in the exempt dirs:"
@@ -180,3 +178,5 @@ except OSError as e:
 PY
   exit 0
 fi
+
+die "unknown scenario $SCEN"
