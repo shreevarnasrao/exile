@@ -216,7 +216,7 @@ impl Platform for WinPlatform {
     }
 
     fn mono_ms(&self) -> i64 {
-        unsafe { GetTickCount64() } as i64
+        (unsafe { GetTickCount64() }) as i64
     }
 
     fn boot_id(&self) -> String {
