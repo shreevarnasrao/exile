@@ -498,10 +498,11 @@ impl AppVM {
             .map(|_| LOCKED_TEXT)
     }
 
-    /// The time words (R35, R13): the trusted time is taken when its samples agree.
+    /// The time words (R35, R13, issue 2 of UX round 3): the trusted time is OK when its
+    /// samples agree; the waiting text stays while it is not.
     pub fn time_words(&self) -> &'static str {
         match &self.status {
-            Some(st) if st.time_ok => "Time OK",
+            Some(st) if st.time_ok => "Trusted time is OK",
             _ => "Waiting for trusted time",
         }
     }
@@ -1801,7 +1802,7 @@ mod tests {
                 "the locked banner names {word}, got {LOCKED_TEXT}"
             );
         }
-        assert_eq!(locked_vm.time_words(), "Time OK");
+        assert_eq!(locked_vm.time_words(), "Trusted time is OK");
         assert_eq!(plain.locked_banner(), None);
         assert_eq!(plain.time_words(), "Waiting for trusted time");
         // The trusted time shows in IST (R13) once the service has one, in the friendly
