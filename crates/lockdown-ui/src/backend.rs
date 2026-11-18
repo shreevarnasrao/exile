@@ -9,6 +9,9 @@ use lockdown_client::Client;
 use lockdown_core::{
     ipc::{Request, Response},
     lock::Change,
+    // AppEntry and Settings live in the test helpers only.
+    #[cfg(test)]
+    model::{AppEntry, Settings},
     model::{AppList, EndRule, ListKind, Millis, Schedule, State},
 };
 

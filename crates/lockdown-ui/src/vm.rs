@@ -14,7 +14,7 @@ use lockdown_core::{
     ipc::{Request, Response, Status},
     ist,
     lock::Change,
-    model::{AppEntry, AppList, Breaks, EndRule, ListKind, Millis, Schedule, State},
+    model::{AppEntry, AppList, Breaks, EndRule, ListKind, Millis, Schedule, Settings, State},
 };
 
 use crate::backend::{Backend, FakeBackend};
