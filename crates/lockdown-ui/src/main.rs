@@ -154,7 +154,7 @@ fn store(app: &App, ui: &LockdownUI) {
         SharedString::from("Block list"),
     ]))));
     ui.set_new_list_kind(vm.new_list_kind as i32);
-    ui.set_apps(ModelRc::from(Rc::new(VecModel::from(
+    ui.set_app_model(ModelRc::from(Rc::new(VecModel::from(
         vm.app_rows()
             .into_iter()
             .map(|(e, on)| AppRow {
@@ -255,10 +255,11 @@ fn store(app: &App, ui: &LockdownUI) {
 
 /// One callback: one borrow of the view-model runs the action, then the store runs again.
 fn on0<F: Fn(&mut AppVM, &LockdownUI) + 'static>(
-    app: App,
+    app: &App,
     ui: &LockdownUI,
     act: F,
 ) -> Box<dyn Fn() + 'static> {
+    let app = app.clone();
     let weak = ui.as_weak();
     Box::new(move || {
         let Some(ui) = weak.upgrade() else { return };
@@ -271,10 +272,11 @@ fn on0<F: Fn(&mut AppVM, &LockdownUI) + 'static>(
 
 /// One callback with one int argument. The usize conversions run inside the actions.
 fn on1_i32<F: Fn(&mut AppVM, &LockdownUI, i32) + 'static>(
-    app: App,
+    app: &App,
     ui: &LockdownUI,
     act: F,
 ) -> Box<dyn Fn(i32) + 'static> {
+    let app = app.clone();
     let weak = ui.as_weak();
     Box::new(move |i| {
         let Some(ui) = weak.upgrade() else { return };
@@ -287,10 +289,11 @@ fn on1_i32<F: Fn(&mut AppVM, &LockdownUI, i32) + 'static>(
 
 /// One callback with one text argument: the paths, the names, and the minutes.
 fn on1_str<F: Fn(&mut AppVM, &LockdownUI, SharedString) + 'static>(
-    app: App,
+    app: &App,
     ui: &LockdownUI,
     act: F,
 ) -> Box<dyn Fn(SharedString) + 'static> {
+    let app = app.clone();
     let weak = ui.as_weak();
     Box::new(move |p| {
         let Some(ui) = weak.upgrade() else { return };
@@ -303,10 +306,11 @@ fn on1_str<F: Fn(&mut AppVM, &LockdownUI, SharedString) + 'static>(
 
 /// One callback with an index and a bool: one checkbox row changed (R3).
 fn on2<F: Fn(&mut AppVM, &LockdownUI, i32, bool) + 'static>(
-    app: App,
+    app: &App,
     ui: &LockdownUI,
     act: F,
 ) -> Box<dyn Fn(i32, bool) + 'static> {
+    let app = app.clone();
     let weak = ui.as_weak();
     Box::new(move |i, on| {
         let Some(ui) = weak.upgrade() else { return };

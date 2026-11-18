@@ -11,7 +11,7 @@
 //! the raw minutes and a note.
 
 use lockdown_core::{
-    ipc::{Request, Response},
+    ipc::{Request, Response, Status},
     ist,
     lock::Change,
     model::{
@@ -58,10 +58,6 @@ impl Tab {
         TABS[i.clamp(0, 6) as usize]
     }
 
-    /// The bar picks a pane from the index (R42).
-    pub fn open_tab(&mut self, i: i32) {
-        self.tab = self.from_index(i);
-    }
 }
 
 /// The tab titles in order (R42), read from the view-model.
@@ -72,6 +68,11 @@ pub fn tab_titles() -> [&'static str; 7] {
 /// The tab the window opens on (R50): Start when a list exists, else Lists.
 pub fn initial_tab(state: &State) -> Tab {
     if state.lists.is_empty() { Tab::Lists } else { Tab::Start }
+}
+
+/// The bar picks a pane from the index (R42).
+pub fn open_tab(&mut self, i: i32) {
+    self.tab = Tab::from_index(i);
 }
 
 /// The end rule of the next block (R7, R8): Timer at a date and time, or Until restart.
