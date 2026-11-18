@@ -15,6 +15,10 @@ Wave 1 tasks (one branch and worktree each): T03 lists, T04 matching, T05 chrome
 
 `docs/PLAN.md` and `docs/linux-port.md` are written. The full task text lives in each worktree's `TASK.txt`.
 
+Merged into `dev`: T03 lists, T11 state, T18 ci-linux. The lead formatted the skeleton and allowed the unused `Platform` trait until T19.
+
+`scripts/ci-linux.sh dev` at `74609db` on an InstaBox VM: fmt ok, clippy ok, test ok, release build ok, r40 ok. Last line: `PASS 4 tests`.
+
 Restarts: T05, T06, and T14 ended after about 20 seconds with no work (a Vibe provider stop, not a test failure). They were restarted; this does not count as an attempt.
 
 ## Step 2 of 6 done: the spec is frozen
