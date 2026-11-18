@@ -5,9 +5,9 @@
 //! R19: a save that cannot be undone does not go out before the confirm action. Cancel drops it
 //! and sends nothing. The dialog text is the exact task text.
 //!
-//! ist may still be todo before T10 merges, so this module calls format_ist and from_ist only
-//! from a user action, never inside a test, and always behind catch_unwind. The fallback shows
-//! the raw minutes and a note.
+//! The times go through the core's `ist` (R13, R46): `format_ist` shows an instant in IST and
+//! `from_ist` turns a wall time into an instant. Both are plain functions, called as they are;
+//! the result of an IST time lands in `EndRule::At`.
 
 use lockdown_core::{
     ipc::{Request, Response, Status},
@@ -134,10 +134,9 @@ fn default_repeat_until(now: Millis) -> String {
     format!("{y:04}-{mo:02}-{d:02}")
 }
 
-/// A display instant in IST, or a minute fallback while T10 holds `ist` (R13).
+/// A display instant in IST (R13).
 pub fn show_time(t: Millis, use_24h: bool) -> String {
-    std::panic::catch_unwind(|| ist::format_ist(t, use_24h))
-        .unwrap_or_else(|_| format!("{t} (the IST view needs T10)"))
+    ist::format_ist(t, use_24h)
 }
 
 /// One row of the app list: the app and whether it is on the current list.
@@ -652,18 +651,8 @@ impl AppVM {
                 boot_id: String::new(),
             };
         };
-        // ist::from_ist may still be todo; this runs on a user click only, never in a test.
-        match std::panic::catch_unwind(|| ist::from_ist(y, mo, d, h, mi)) {
-            Ok(end) => EndRule::At { end },
-            Err(_) => {
-                self.message = Some(
-                    "The IST calendar needs T10; the block ends at the next restart".to_string(),
-                );
-                EndRule::UntilRestart {
-                    boot_id: String::new(),
-                }
-            }
-        }
+        let end = ist::from_ist(y, mo, d, h, mi);
+        EndRule::At { end }
     }
 
     // ---- Breaks (R9) ----
