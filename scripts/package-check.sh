@@ -147,9 +147,15 @@ done
 [ "$ended" = 1 ] || fail_step "some block kept enforcing for over 120 s (n_enf=$n_enf, uninstall-check=$uc)"
 sudo env DEBIAN_FRONTEND=noninteractive apt-get remove -y lockdown ||
   fail_step "apt-get remove after the block ended"
-if dpkg-query -W lockdown >/dev/null 2>&1; then
-  fail_step "the package is still installed after the removal"
-fi
+# A plain `remove` keeps the package's dpkg entry as "deinstall ok config-files"
+# (dpkg-query still lists it), so "gone" is checked by the files on disk.
+for gone_file in /usr/lib/lockdown/lockdownd /usr/bin/lockdown /usr/bin/lockdownctl \
+  /lib/systemd/system/lockdownd.service /usr/share/applications/lockdown.desktop \
+  /etc/xdg/autostart/lockdown-autostart.desktop; do
+  [ ! -e "$gone_file" ] || fail_step "$gone_file survived the removal"
+done
+dstat=$(dpkg-query -W -f='${db:Status-Abbrev}' lockdown 2>/dev/null)
+[ "${dstat%% *}" = "ii" ] || echo "[check] dpkg entry after the removal: '$dstat' (deinstalled: ok)"
 if systemctl is-active lockdownd >/dev/null 2>&1; then
   fail_step "lockdownd is still active after the removal"
 fi
