@@ -69,3 +69,7 @@ Allowlist mode blocks every other app, but it must not close the Windows shell o
 ## 19 Nov 2026: block and break notices are shown by the UI
 
 The service runs in session 0 on Windows and as root on Linux, so it cannot show a window on the user's desktop. The service only logs events and puts them in `Status`. The UI compares each new status with the last one and shows the notice (block started, break started, break ended, app closed). When the UI is not running, no notice is shown, but enforcement does not change.
+
+## 19 Nov 2026: the Windows installer is built with NSIS on a Linux VM
+
+The laptop has no installer tool, and nothing may be installed on it. NSIS (`makensis`) runs on Linux and makes a normal Windows installer. So the release exes are built on the laptop, copied back, and packed into `Lockdown-Setup-<version>-unsigned.exe` on a test VM. There is no code-signing certificate, so the name and the first page say "unsigned" (R49).
