@@ -33,9 +33,9 @@ case "$rc" in
     ;;
   4)
     # The service does not answer. This opens the door only when nothing is
-    # saved: with a signed state file the removal stays refused.
-    if [ -d "$STATE_DIR" ] && ! ls "$STATE_DIR"/state.lds >/dev/null 2>&1 \
-       && ! ls "$STATE_DIR"/state.bak.lds >/dev/null 2>&1; then
+    # saved: the state dir is gone, or it holds no state copy. When a signed
+    # state file exists, the removal stays refused (R22).
+    if [ ! -e "$STATE_DIR"/state.lds ] && [ ! -e "$STATE_DIR"/state.bak.lds ]; then
       :
     else
       echo "The Lockdown service does not answer and a saved state file exists in $STATE_DIR." >&2
