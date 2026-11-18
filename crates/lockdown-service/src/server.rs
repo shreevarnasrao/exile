@@ -241,6 +241,7 @@ mod tests {
     /// gets the service's boot id, so it enforces until this boot ends. Before the fix the
     /// Windows UI sent "" and the block counted as already ended.
     #[test]
+    #[cfg(not(feature = "dev-escape"))] // a debug build refuses blocks over 5 minutes (R40)
     fn r08_until_restart_gets_service_boot_id() {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
