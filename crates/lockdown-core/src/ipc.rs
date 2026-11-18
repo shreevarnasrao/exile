@@ -25,6 +25,9 @@ pub enum Request {
     },
     /// R3: apps seen in this session.
     Recent,
+    /// R40, R47: cancel every block that started less than 5 minutes ago (dev builds only).
+    #[cfg(feature = "dev-escape")]
+    DevEscape,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +38,9 @@ pub struct Status {
     pub enforcing_ids: Vec<String>,
     pub in_break_ids: Vec<String>,
     pub time_ok: bool,
+    /// True when the stored state failed its checks and the engine started from defaults (R35).
+    #[serde(default)]
+    pub tampered: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,0 +1,465 @@
+//! The pipe protocol handlers (R34, R32): the hello gate and one request -> one response.
+//!
+//! The transport (T20, T21) checks the caller's user and calls `check_hello` before `handle`;
+//! `handle` itself is OS-neutral so its tests run anywhere.
+
+#![allow(dead_code)] // used by the transport and the runner loop (T20, T23)
+
+use lockdown_core::ipc::{Request, Response, PROTOCOL};
+use lockdown_core::lock::{self, Change};
+use lockdown_core::model::{AppEntry, ProcessInfo};
+#[cfg(feature = "dev-escape")]
+use lockdown_core::model::{EndRule, Millis};
+use lockdown_core::policy::{decide, Verdict};
+
+use crate::engine::Engine;
+use crate::platform::api::Platform;
+
+#[cfg(feature = "dev-escape")]
+/// R40: no new block in a dev build may outlast 5 minutes.
+const DEV_MAX_BLOCK_MS: Millis = 5 * 60_000;
+
+/// True only for a `Hello` with the current protocol and the expected per-boot token (R34). The
+/// compare is constant time, so a wrong token cannot be probed byte by byte.
+pub fn check_hello(req: &Request, token: &str) -> bool {
+    match req {
+        Request::Hello {
+            protocol,
+            token: hello_token,
+        } => *protocol == PROTOCOL && tokens_equal(hello_token, token),
+        _ => false,
+    }
+}
+
+/// Answer one request against the engine.
+pub fn handle<P: Platform>(e: &mut Engine<P>, req: Request) -> Response {
+    match req {
+        // The transport checked the token before calling handle (R34).
+        Request::Hello { .. } => Response::Ok,
+        Request::GetStatus => Response::Status { status: e.status() },
+        Request::Recent => Response::Recent {
+            apps: e.state.recent.clone(),
+        },
+        Request::Change { change } => apply_change(e, change),
+        Request::RestartApp { entry } => restart_app(e, entry),
+        #[cfg(feature = "dev-escape")]
+        Request::DevEscape => dev_escape(e),
+    }
+}
+
+/// Apply one change (R18 to R22, R31): through the core lock, then persisted. A failed save rolls
+/// the in-memory state back, so memory and disk never disagree.
+fn apply_change<P: Platform>(e: &mut Engine<P>, change: Change) -> Response {
+    if e.tampered && !allowed_while_tampered(&change) {
+        return tampered_error();
+    }
+    #[cfg(feature = "dev-escape")]
+    if dev_block_too_long(&change) {
+        return Response::Error {
+            message: "debug builds block at most 5 minutes".to_string(),
+        };
+    }
+    let before = e.state.clone();
+    let boot_id = e.platform.boot_id();
+    let now = e.trusted_now();
+    match lock::apply(&mut e.state, change, now, &boot_id) {
+        Ok(()) => {
+            if e.store.save(&e.state).is_err() {
+                e.state = before;
+                return Response::Error {
+                    message: "could not save the state".to_string(),
+                };
+            }
+            Response::Ok
+        }
+        Err(err) => Response::Error {
+            message: err.to_string(),
+        },
+    }
+}
+
+/// R32: the UI asks to start an allowed app again. The engine only decides; the state is not
+/// touched, and the UI then starts the app itself as the user.
+fn restart_app<P: Platform>(e: &Engine<P>, entry: AppEntry) -> Response {
+    let boot_id = e.platform.boot_id();
+    let input = e.policy_input(e.trusted_now(), &boot_id);
+    let p = ProcessInfo {
+        pid: 0,
+        ppid: 0,
+        path: entry.path.clone(),
+        name: entry.name.clone(),
+        original_filename: entry.original_filename.clone(),
+        product_name: entry.product_name.clone(),
+        sha256: entry.sha256.clone(),
+        session: 1,
+        has_window: true,
+        file_user_writable: false,
+        cmdline: Vec::new(),
+    };
+    match decide(&input, &p) {
+        Verdict::Allow => Response::Ok,
+        Verdict::Block => Response::Error {
+            message: "that app is blocked now".to_string(),
+        },
+    }
+}
+
+/// R35: on a tampered state only changes that add blocking pass.
+fn allowed_while_tampered(change: &Change) -> bool {
+    matches!(
+        change,
+        Change::CreateList { .. }
+            | Change::AddSchedule { .. }
+            | Change::StartNow { .. }
+            | Change::StartTest { .. }
+    )
+}
+
+fn tampered_error() -> Response {
+    Response::Error {
+        message: "state was tampered with; only stricter changes are allowed".to_string(),
+    }
+}
+
+/// R40: in a dev build a new StartNow, StartTest or AddSchedule longer than 5 minutes is refused.
+#[cfg(feature = "dev-escape")]
+fn dev_block_too_long(change: &Change) -> bool {
+    match change {
+        Change::StartNow { minutes, .. } | Change::StartTest { minutes, .. } => *minutes > 5,
+        Change::AddSchedule { schedule } => match &schedule.end {
+            EndRule::At { end } => end - schedule.start > DEV_MAX_BLOCK_MS,
+            EndRule::UntilRestart { .. } => true,
+        },
+        _ => false,
+    }
+}
+
+/// R40, R47: the developer escape. Cancels every schedule that started less than 5 minutes ago;
+/// a block started longer ago keeps running, so the escape can never reach past 5 minutes.
+#[cfg(feature = "dev-escape")]
+fn dev_escape<P: Platform>(e: &mut Engine<P>) -> Response {
+    let Some(now) = e.trusted_now() else {
+        return Response::Error {
+            message: "trusted time unknown".to_string(),
+        };
+    };
+    let before = e.state.clone();
+    let mut any_cancelled = false;
+    for s in e.state.schedules.iter_mut() {
+        if !s.cancelled && now >= s.start && now - s.start < DEV_MAX_BLOCK_MS {
+            s.cancelled = true;
+            any_cancelled = true;
+        }
+    }
+    if !any_cancelled {
+        return Response::Ok;
+    }
+    e.state.generation += 1;
+    if e.store.save(&e.state).is_err() {
+        e.state = before;
+        return Response::Error {
+            message: "could not save the state".to_string(),
+        };
+    }
+    Response::Ok
+}
+
+/// Constant-time byte equality: the loops always run over the longer input, and the answer comes
+/// from accumulated differences only.
+fn tokens_equal(provided: &str, expected: &str) -> bool {
+    let (a, b) = (provided.as_bytes(), expected.as_bytes());
+    let mut diff = a.len() ^ b.len();
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(x ^ y);
+    }
+    diff == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::testutil::*;
+    use crate::engine::{testutil, Event};
+    use crate::store::LoadResult;
+
+    fn corrupted(path: &std::path::Path) {
+        let mut bytes = std::fs::read(path).expect("read the state file");
+        let pos = bytes
+            .iter()
+            .position(|&b| b == b'\n')
+            .expect("the state file has a header line")
+            + 1;
+        bytes[pos] ^= 0x01;
+        std::fs::write(path, &bytes).expect("write the corrupted file");
+    }
+
+    /// R34 (server part): the hello gate accepts the right protocol and token, and refuses a
+    /// wrong token, a wrong protocol, and a non-Hello request.
+    #[test]
+    fn r34_ui_pipe() {
+        let hello = |protocol: u32, token: &str| Request::Hello {
+            protocol,
+            token: token.to_string(),
+        };
+        assert!(check_hello(&hello(PROTOCOL, "tok-1"), "tok-1"));
+        assert!(!check_hello(&hello(PROTOCOL, "tok-2"), "tok-1"));
+        assert!(!check_hello(&hello(PROTOCOL + 1, "tok-1"), "tok-1"));
+        assert!(!check_hello(&Request::GetStatus, "tok-1"));
+        assert!(!check_hello(
+            &Request::Change {
+                change: Change::Quit
+            },
+            "tok-1"
+        ));
+        // handle answers a Hello with Ok (the transport gates the token).
+        let tmp = tempfile::tempdir().expect("temp dir");
+        save_seed(tmp.path(), |_| {});
+        let (store, load) = open_store(tmp.path());
+        let mut e = Engine::new(linux_platform(BOOT1, Vec::new()), store, load, INSTALL);
+        assert_eq!(handle(&mut e, hello(PROTOCOL, "wrong")), Response::Ok);
+    }
+
+    /// R31: a test-mode block starts via handle, enforces, and a CancelTest stops it.
+    #[test]
+    fn r31_test_mode_cancel() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(41, "/opt/games/game")]);
+        anchor_now(&mut e, T0);
+
+        let started = handle(
+            &mut e,
+            Request::Change {
+                change: Change::StartTest {
+                    list_id: "l1".to_string(),
+                    minutes: 5,
+                    id: "tst".to_string(),
+                },
+            },
+        );
+        assert_eq!(started, Response::Ok);
+        e.tick();
+        assert_eq!(e.platform.killed, vec![41]);
+
+        let cancelled = handle(
+            &mut e,
+            Request::Change {
+                change: Change::CancelTest {
+                    id: "tst".to_string(),
+                },
+            },
+        );
+        assert_eq!(cancelled, Response::Ok);
+        e.tick();
+        assert_eq!(e.platform.killed.len(), 1);
+    }
+
+    /// R32: restart is allowed for an allowed app, refused for a blocked one, and never changes
+    /// the state.
+    #[test]
+    fn r32_restart_allowed_app() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
+            st.schedules
+                .push(at_schedule("s1", "l1", T0, T0 + 20 * MIN));
+            st.last_trusted = Some(T0);
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![]);
+        anchor_now(&mut e, T0);
+        let before = e.state.clone();
+
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::RestartApp {
+                    entry: app("/home/u/ide"),
+                },
+            ),
+            Response::Ok
+        );
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::RestartApp {
+                    entry: app("/opt/games/game"),
+                },
+            ),
+            Response::Error {
+                message: "that app is blocked now".to_string()
+            }
+        );
+        assert_eq!(e.state, before);
+    }
+
+    /// R35 (through the engine and handle): a one-byte edit of a state file makes the store fall
+    /// back to the backup; two bad copies are tampered: the tampered flag shows, a loosening
+    /// change is refused, and StartNow still passes.
+    #[test]
+    fn r35_tamper_evident_state() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
+        });
+        // One bad byte in the primary: the engine loads the backup, not a tampered state.
+        corrupted(&dir.join("state.lds"));
+        let (_, load) = open_store(&dir);
+        assert!(matches!(load, LoadResult::Loaded(_)));
+
+        // Both copies bad: tampered.
+        corrupted(&dir.join("state.bak.lds"));
+        let (store, load) = open_store(&dir);
+        assert!(matches!(load, LoadResult::Tampered));
+        let mut e = Engine::new(linux_platform(BOOT1, Vec::new()), store, load, INSTALL);
+        assert!(e.status().tampered);
+
+        // A loosening change is refused with the tamper message.
+        let mut weaker = e.state.settings.clone();
+        weaker.protection_on = false;
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::UpdateSettings { settings: weaker },
+                },
+            ),
+            Response::Error {
+                message: "state was tampered with; only stricter changes are allowed".to_string()
+            }
+        );
+        // Stricter changes still pass once trusted time is known.
+        anchor_now(&mut e, T0);
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::CreateList {
+                        list: allow_list("l2", &["/home/u/ide"]),
+                    },
+                },
+            ),
+            Response::Ok
+        );
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::StartNow {
+                        list_id: "l2".to_string(),
+                        minutes: 5,
+                        id: "s-new".to_string(),
+                    },
+                },
+            ),
+            Response::Ok
+        );
+    }
+
+    /// R14: BlockStarted and BlockEnded fire on the transitions; the notify switches can be
+    /// turned off while locked and the block still enforces.
+    #[test]
+    fn r14_notifications() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
+            st.schedules
+                .push(at_schedule("s1", "l1", T0, T0 + 10 * MIN));
+            st.last_trusted = Some(T0);
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(55, "/opt/games/game")]);
+        anchor_now(&mut e, T0);
+
+        let events = e.tick();
+        assert!(events.contains(&Event::BlockStarted {
+            id: "s1".to_string()
+        }));
+
+        // Turning every notice off while locked is accepted (R14).
+        let mut quieter = e.state.settings.clone();
+        quieter.notify_block_start = false;
+        quieter.notify_block_end = false;
+        quieter.notify_break_start = false;
+        quieter.notify_break_end = false;
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::UpdateSettings { settings: quieter },
+                },
+            ),
+            Response::Ok
+        );
+
+        // The block still enforces with the notices off.
+        e.platform.mono += MIN;
+        e.tick();
+        assert_eq!(e.platform.killed, vec![55, 55]);
+
+        // Past the end: BlockEnded, and nothing is killed any more.
+        e.platform.mono += 10 * MIN;
+        let events = e.tick();
+        assert!(events.contains(&Event::BlockEnded {
+            id: "s1".to_string()
+        }));
+        assert_eq!(e.platform.killed.len(), 2);
+    }
+
+    /// R40 (part): with --features dev-escape, DevEscape cancels a block younger than 5 minutes
+    /// and leaves an older one running.
+    #[cfg(feature = "dev-escape")]
+    #[test]
+    fn r40_no_escape_past_5_minutes() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
+            st.lists.push(block_list("lb", &["/opt/games/game"]));
+            // Two long blocks: one started 4 minutes ago, one 6 minutes ago.
+            st.schedules
+                .push(at_schedule("young", "l1", T0 - 4 * MIN, T0 + 26 * MIN));
+            st.schedules
+                .push(at_schedule("old", "lb", T0 - 6 * MIN, T0 + 24 * MIN));
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(31, "/opt/games/game")]);
+        anchor_now(&mut e, T0);
+
+        assert_eq!(handle(&mut e, Request::DevEscape), Response::Ok);
+        let young = e
+            .state
+            .schedules
+            .iter()
+            .find(|s| s.id == "young")
+            .expect("the young block");
+        let old = e
+            .state
+            .schedules
+            .iter()
+            .find(|s| s.id == "old")
+            .expect("the old block");
+        assert!(young.cancelled);
+        assert!(!old.cancelled);
+
+        // The old block still enforces.
+        e.tick();
+        assert_eq!(e.platform.killed, vec![31]);
+    }
+
+    /// The engine on a seeded store, Linux platform, ready for an anchor.
+    fn engine_with(
+        dir: &std::path::Path,
+        boot: &str,
+        procs: Vec<ProcessInfo>,
+    ) -> Engine<FakePlatform> {
+        let (store, load) = testutil::open_store(dir);
+        assert!(matches!(load, LoadResult::Loaded(_)));
+        Engine::new(linux_platform(boot, procs), store, load, testutil::INSTALL)
+    }
+}

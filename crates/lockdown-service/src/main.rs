@@ -3,7 +3,10 @@
 //! Loop, every 500 ms: snapshot processes -> core::enforce::plan -> act. Every 10 min (and at start,
 //! after resume, and after a network change): refresh trusted time. Serve the pipe on its own thread.
 
+mod engine;
 mod platform;
+mod server;
+mod store;
 mod timesrc;
 
 fn main() {
