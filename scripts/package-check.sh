@@ -117,20 +117,26 @@ for s in d["status"]["state"]["schedules"]:
 [ -n "$test_id" ] || fail_step "no open test-mode schedule after start-test"
 lockdownctl cancel-test "$test_id" >/dev/null 2>&1 || fail_step "lockdownctl cancel-test $test_id"
 
-# 7. once the real block's minute has run out, the removal succeeds and the
-# service goes with the package.
-echo "[check] step: waiting for the one-minute block to end (up to 100 s)"
+# 7. once the real block's minute has run out and the cancelled test block is
+# no longer enforcing either, the removal succeeds and the service goes with
+# the package. The wait stops when the engine itself enforces nothing at all
+# (enforcing_ids empty) AND the uninstall-check answers 0.
+echo "[check] step: waiting for every block to end (up to 120 s)"
 ended=0
-for i in $(seq 1 20); do
+for i in $(seq 1 30); do
+  n_enf=$(lockdownctl status 2>/dev/null | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print(len(d["status"]["enforcing_ids"]))' 2>/dev/null)
   uc=0
   lockdownctl uninstall-check >/dev/null 2>&1 || uc=$?
-  if [ "$uc" = 0 ]; then
+  if [ "$n_enf" = 0 ] && [ "$uc" = 0 ]; then
     ended=1
     break
   fi
-  sleep 5
+  sleep 4
 done
-[ "$ended" = 1 ] || fail_step "the real block never ended (uninstall-check stayed non-zero)"
+[ "$ended" = 1 ] || fail_step "some block kept enforcing for over 120 s (n_enf=$n_enf, uninstall-check=$uc)"
 sudo env DEBIAN_FRONTEND=noninteractive apt-get remove -y lockdown ||
   fail_step "apt-get remove after the block ended"
 if dpkg-query -W lockdown >/dev/null 2>&1; then
