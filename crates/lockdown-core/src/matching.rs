@@ -1,4 +1,6 @@
-//! App matching (R30, R43).
+//! App matching (R30, R43). Allow rules fail closed on a user-writable file (RT1-11),
+//! helpers carry the R30 grouping (RT1-01), and script hosts are blocked by the script
+//! they run from their command line (RT1-02).
 
 use crate::model::{AppEntry, Os, ProcessInfo};
 
@@ -123,6 +125,14 @@ pub fn allow_entry_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
     helper_matches(entry, p, os)
 }
 
+/// A file name compare: case-insensitive on Windows, exact on Linux.
+fn name_eq(a: &str, b: &str, os: Os) -> bool {
+    match os {
+        Os::Windows => ci_eq(a, b),
+        Os::Linux => a == b,
+    }
+}
+
 /// True when a blocklist entry blocks this process (R43).
 pub fn block_entry_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
     if path_eq(&entry.path, &p.path, os) {
@@ -136,10 +146,139 @@ pub fn block_entry_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
     {
         return true;
     }
-    match os {
-        Os::Windows => ci_eq(&entry.name, &p.name),
-        Os::Linux => entry.name == p.name,
+    if name_eq(&entry.name, &p.name, os) {
+        return true;
     }
+    // RT1-02: the process is a script host running a listed script from its command line.
+    script_entry_matches(entry, p, os)
+}
+
+/// The file name part of a path, `None` when empty. Both separators count on Windows.
+fn file_name_of(path: &str, os: Os) -> Option<&str> {
+    let idx = match os {
+        Os::Windows => path.rfind(['\\', '/']),
+        Os::Linux => path.rfind('/'),
+    };
+    let name = match idx {
+        Some(i) => &path[i + 1..],
+        None => path, // a bare name
+    };
+    if name.is_empty() { None } else { Some(name) }
+}
+
+/// Known script hosts whose command line names the script they run (RT1-02).
+const SCRIPT_HOSTS_LINUX: [&str; 11] = [
+    "bash",
+    "dash",
+    "fish",
+    "node",
+    "perl",
+    "python",
+    "python3",
+    "pwsh",
+    "ruby",
+    "sh",
+    "zsh",
+];
+
+const SCRIPT_HOSTS_WINDOWS: [&str; 8] = [
+    "cmd.exe",
+    "cscript.exe",
+    "node.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "python.exe",
+    "pythonw.exe",
+    "wscript.exe",
+];
+
+/// True when the process is a script host. The file name is exact on Linux and
+/// case-insensitive on Windows; `python3.N` is the versioned Python 3 name.
+fn is_script_host(name: &str, os: Os) -> bool {
+    match os {
+        Os::Linux => {
+            SCRIPT_HOSTS_LINUX.contains(&name)
+                || name
+                    .strip_prefix("python3.")
+                    .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+        }
+        Os::Windows => SCRIPT_HOSTS_WINDOWS.iter().any(|h| ci_eq(h, name)),
+    }
+}
+
+/// True when the blocklist entry names the script this script-host process would run,
+/// by path (same `path_eq` rules) or by file name (RT1-02). The command line is
+/// user input: it can only ever add blocking, it never allows anything (R1).
+fn script_entry_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
+    let Some(target) = script_target(p, os) else {
+        return false;
+    };
+    if path_eq(&entry.path, &target, os) {
+        return true;
+    }
+    file_name_of(&target, os).is_some_and(|t| name_eq(&entry.name, t, os))
+}
+
+/// The script file a script-host process would run, from its command line (RT1-02):
+/// the first argument after the host that is not an option. `cmd.exe` reads the
+/// argument after `/c` or `/k`; PowerShell reads the argument after `-File` when
+/// present, else its first non-option argument. `None` when there is no script.
+pub fn script_target(p: &ProcessInfo, os: Os) -> Option<String> {
+    if p.cmdline.len() < 2 || !is_script_host(&p.name, os) {
+        return None;
+    }
+    let args = &p.cmdline[1..];
+    let target = match os {
+        Os::Windows => {
+            let host = p.name.to_lowercase();
+            if host == "cmd.exe" {
+                cmd_target(args)
+            } else if host == "powershell.exe" || host == "pwsh.exe" {
+                powershell_target(args)
+            } else {
+                option_free_target(args, &['-', '/'])
+            }
+        }
+        Os::Linux => option_free_target(args, &['-']),
+    };
+    // Paths reach the command line quoted and spaced; take the bare path.
+    target.map(|t| t.trim().trim_matches('"').to_string())
+}
+
+/// `cmd.exe`: the argument after `/c` or `/k`, also in the attached form `/c<x>`.
+/// With neither, the first non-option argument.
+fn cmd_target(args: &[String]) -> Option<String> {
+    for (i, a) in args.iter().enumerate() {
+        let la = a.to_lowercase();
+        for key in ["/c", "/k"] {
+            if la == key {
+                return args.get(i + 1).cloned();
+            }
+            if la.starts_with(key) && la.len() > 2 {
+                return Some(a[2..].to_string());
+            }
+        }
+    }
+    option_free_target(args, &['-', '/'])
+}
+
+/// PowerShell: the argument after `-File` when present, else the first non-option one.
+fn powershell_target(args: &[String]) -> Option<String> {
+    for (i, a) in args.iter().enumerate() {
+        if a.eq_ignore_ascii_case("-file") {
+            return args.get(i + 1).cloned();
+        }
+    }
+    option_free_target(args, &['-'])
+}
+
+/// The first argument that does not start with one of the option prefixes, when
+/// non-empty. On Linux an option starts with `-`; a `/` argument is a script path.
+/// On Windows the hosts this reads also write `/`-style options (`/c`, `//nologo`).
+fn option_free_target(args: &[String], prefixes: &[char]) -> Option<String> {
+    args.iter()
+        .find(|a| !a.is_empty() && !a.starts_with(prefixes))
+        .cloned()
 }
 
 /// True when `dir` is a shared folder where only exact paths match (see DECISIONS.md).
