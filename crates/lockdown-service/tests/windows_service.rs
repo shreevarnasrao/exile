@@ -352,6 +352,22 @@ fn service_pid() -> Option<u32> {
     pid.trim().parse().ok()
 }
 
+/// Before any block: the fixture copy runs and stays alive, so a later exit is the service's
+/// doing. (The old check ran after the block started and raced the 500 ms tick: R52.)
+fn assert_fixture_stays_alive() {
+    let mut child = Command::new(BLOCKED_EXE)
+        .arg("nowindow")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the fixture app starts");
+    std::thread::sleep(Duration::from_millis(1500));
+    let alive = child.try_wait().expect("try_wait works").is_none();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(alive, "the fixture app exited by itself with no block running");
+}
+
 /// Start the blocked app without a window and watch the service kill it (R33, R47).
 fn assert_service_kills_it() {
     let mut child = Command::new(BLOCKED_EXE)
@@ -360,13 +376,6 @@ fn assert_service_kills_it() {
         .stderr(Stdio::null())
         .spawn()
         .expect("the blocked app starts");
-    // The app must be alive first: a crashing fixture would fake a pass otherwise.
-    std::thread::sleep(Duration::from_millis(400));
-    assert!(
-        child.try_wait().expect("try_wait works").is_none(),
-        "the fixture app exited by itself before the service could act; \
-         is ld-fixture implemented on this branch?"
-    );
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         if child.try_wait().expect("try_wait works").is_some() {
@@ -452,6 +461,7 @@ fn r33_service_enforces() {
     let _cleanup = Cleanup;
     let token = install_service();
     make_fixture();
+    assert_fixture_stays_alive();
     let mut client = PipeClient::connect(&token);
     wait_time_ready(&mut client);
 
