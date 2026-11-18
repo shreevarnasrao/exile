@@ -9,11 +9,11 @@ use lockdown_client::Client;
 use lockdown_core::{
     ipc::{Request, Response},
     lock::Change,
-    // AppEntry and Settings live in the test helpers only.
-    #[cfg(test)]
-    model::{AppEntry, Settings},
     model::{AppList, EndRule, ListKind, Millis, Schedule, State},
 };
+// AppEntry and Settings live in the test helpers only.
+#[cfg(test)]
+use lockdown_core::model::{AppEntry, Settings};
 
 /// The per-boot token the service wrote for this user (R34). Linux: `/run/lockdown/token`.
 /// Windows: `%PROGRAMDATA%\lockdown\token`.
