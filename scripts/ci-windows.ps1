@@ -18,7 +18,7 @@ function Invoke-Cargo {
   # add the "test result:" passed/failed counts like scripts/ci-linux-inner.sh does.
   $step_name = $args[0]
   $rest = @() + @($args | Select-Object -Skip 1)
-  Write-Output "[ci] $step_name: running"
+  Write-Output "[ci] ${step_name}: running"
   $out = & cargo @rest 2>&1 | Out-String
   $rc = $LASTEXITCODE
   if ($null -eq $out) { $out = '' }
@@ -33,9 +33,9 @@ function Invoke-Cargo {
   $script:tests_failed += $f
   if ($rc -ne 0) {
     $script:fail_reasons.Add("$step_name exit $rc")
-    Write-Output "[ci] $step_name: FAILED (exit $rc)"
+    Write-Output "[ci] ${step_name}: FAILED (exit $rc)"
   } else {
-    Write-Output "[ci] $step_name: ok"
+    Write-Output "[ci] ${step_name}: ok"
   }
 }
 
