@@ -5,6 +5,10 @@
 //! resource; SHA-256 of the file. PE names and SHA-256 are cached by
 //! (path, size, last write time) so a warm snapshot stays cheap (R38).
 
+// Nothing builds on WinPlatform yet (run() is still a todo, T13's last step);
+// drop this once the engine calls the platform.
+#![allow(dead_code)]
+
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
