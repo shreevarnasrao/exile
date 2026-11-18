@@ -2,7 +2,7 @@
 // the R42 order; every control sits in the tab order and activates on Enter (R50). The panes only
 // show state: every save goes out as an ipc::Request through a callback, and the core judges.
 
-import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, TabWidget } from "std-widgets.slint";
 
 export struct AppRow {
     name: string,
@@ -49,8 +49,7 @@ export component LockdownUI inherits Window {
     background: Palette.background;
 
 
-    // R42: the tab titles in order, for the view-model test.
-    in-out property <[string]> tab-titles;
+    // The R42 tab titles live in the fixed TabWidget tabs below, in the same order.
     in-out property <int> tab-index;
     // R19: the confirm dialog with the exact text and the two buttons.
     in-out property <bool> confirm-shown;
@@ -146,29 +145,38 @@ export component LockdownUI inherits Window {
     callback cancel();
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 12px;
+        padding: 16px;
+        spacing: 8px;
 
-        HorizontalLayout {
-            spacing: 6px;
-            for t[i] in root.tab-titles: Button {
-                text: t;
-                clicked => { root.tab-picked(i); }
+        // The pipe banner (R37): the window keeps working while the service is down.
+        if root.service-text != "": Rectangle {
+            background: Palette.alternate-background;
+            border-radius: 4px;
+            min-height: 32px;
+            Text {
+                text: root.service-text;
+                color: Palette.foreground;
+                font-size: 14px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
             }
         }
 
-        // The pipe banner (R37): the window keeps working while the service is down.
-        if root.service-text != "": Text {
-            text: root.service-text;
-            color: Palette.foreground;
-            font-size: 14px;
-            horizontal-alignment: center;
-        }
+        // One row of fixed-height tabs at the top (R42, R50): the TabWidget keeps its native
+        // bar unstretched, marks the selected tab, and walks with the arrow keys. Each pane
+        // scrolls when it is taller than the window (R50).
+        TabWidget {
+            vertical-stretch: 1;
+            current-index <=> root.tab-index;
+            changed current-index => { root.tab-picked(self.current-index); }
 
-        if root.tab-index == 0: VerticalLayout {
-            spacing: 12px;
-            Text { text: "Settings"; font-size: 18px;
-            font-weight: 600; }
+            Tab {
+                title: "Settings";
+                ScrollView {
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text { text: "Settings"; font-size: 18px;
+                        font-weight: 600; }
             CheckBox {
                 text: "Use the 24-hour clock";
                 checked <=> root.use-24h;
@@ -263,28 +271,30 @@ export component LockdownUI inherits Window {
                 checked <=> root.notify-block-end;
                 toggled => { root.save-settings(); }
             }
-        }
-
-        if root.tab-index == 1: VerticalLayout {
-            spacing: 12px;
-            Text { text: "Lists (one list is a named set of apps)"; font-size: 18px;
-            font-weight: 600; }
-            ComboBox {
-                model: root.list-names;
-                current-index <=> root.list-index;
-                selected => { root.list-picked(self.current-index); }
-            }
-            ScrollView {
-                vertical-stretch: 1;
-                VerticalLayout {
-                    spacing: 8px;
-                    for app[i] in root.app-model: CheckBox {
-                        text: app.name;
-                        checked: app.checked;
-                        toggled => { root.app-toggled(i, self.checked); }
                     }
                 }
             }
+
+            Tab {
+                title: "Lists";
+                ScrollView {
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text { text: "Lists (one list is a named set of apps)"; font-size: 18px;
+                        font-weight: 600; }
+                        ComboBox {
+                            model: root.list-names;
+                            current-index <=> root.list-index;
+                            selected => { root.list-picked(self.current-index); }
+                        }
+                        VerticalLayout {
+                            spacing: 8px;
+                            for app[i] in root.app-model: CheckBox {
+                                text: app.name;
+                                checked: app.checked;
+                                toggled => { root.app-toggled(i, self.checked); }
+                            }
+                        }
             Text { text: "Add an app from a file, or from the last session"; font-size: 14px; }
             LineEdit {
                 text <=> root.exe-path;
@@ -334,12 +344,18 @@ export component LockdownUI inherits Window {
                     clicked => { root.do-new-list(root.new-list-name, root.new-list-kind); }
                 }
             }
+                    }
+                }
+            }
         }
 
-        if root.tab-index == 2: VerticalLayout {
-            spacing: 12px;
-            Text { text: "Duration"; font-size: 18px;
-            font-weight: 600; }
+            Tab {
+                title: "Duration";
+                ScrollView {
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text { text: "Duration"; font-size: 18px;
+                        font-weight: 600; }
             Text { text: "The end of the next block, in IST"; }
             ComboBox {
                 model: [ "Timer — at a date and time (IST)", "Until restart" ];
@@ -369,12 +385,17 @@ export component LockdownUI inherits Window {
                 color: Palette.alternate-foreground;
                 wrap: word-wrap;
             }
-        }
+                    }
+                }
+            }
 
-        if root.tab-index == 3: VerticalLayout {
-            spacing: 12px;
-            Text { text: "Breaks"; font-size: 18px;
-            font-weight: 600; }
+            Tab {
+                title: "Breaks";
+                ScrollView {
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text { text: "Breaks"; font-size: 18px;
+                        font-weight: 600; }
             Text {
                 text: "The block does not enforce for the break minutes; it enforces again after. The break never moves a block end later.";
                 wrap: word-wrap;
@@ -391,12 +412,17 @@ export component LockdownUI inherits Window {
                 accepted => { root.break-min-changed(self.text); }
                 edited => { root.break-min-changed(self.text); }
             }
-        }
+                    }
+                }
+            }
 
-        if root.tab-index == 4: VerticalLayout {
-            spacing: 12px;
-            Text { text: "Start"; font-size: 18px;
-            font-weight: 600; }
+            Tab {
+                title: "Start";
+                ScrollView {
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text { text: "Start"; font-size: 18px;
+                        font-weight: 600; }
             ComboBox {
                 model: root.start-names;
                 current-index <=> root.start-index;
@@ -428,12 +454,17 @@ export component LockdownUI inherits Window {
                 font-size: 14px;
                 wrap: word-wrap;
             }
-        }
+                    }
+                }
+            }
 
-        if root.tab-index == 5: VerticalLayout {
-            spacing: 12px;
-            Text { text: "Schedules"; font-size: 18px;
-            font-weight: 600; }
+            Tab {
+                title: "Schedules";
+                ScrollView {
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text { text: "Schedules"; font-size: 18px;
+                        font-weight: 600; }
             ScrollView {
                 vertical-stretch: 1;
                 VerticalLayout {
@@ -484,12 +515,17 @@ export component LockdownUI inherits Window {
                     clicked => { root.do-new-schedule(root.end-mode); }
                 }
             }
-        }
+                    }
+                }
+            }
 
-        if root.tab-index == 6: VerticalLayout {
-            spacing: 12px;
-            Text { text: "Status"; font-size: 18px;
-            font-weight: 600; }
+            Tab {
+                title: "Status";
+                ScrollView {
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text { text: "Status"; font-size: 18px;
+                        font-weight: 600; }
             // The tampered banner (R35): the exact vm words.
             if root.status-row.tampered: Rectangle {
                 background: Palette.accent-background;
@@ -550,15 +586,16 @@ export component LockdownUI inherits Window {
                 font-size: 14px;
                 color: Palette.alternate-foreground;
             }
-        }
-    }
+                    }
+                }
+            }
 
-    Text {
-        y: parent.height - 36px;
-        x: 16px;
-        text: root.message;
-        color: Palette.foreground;
-        font-size: 14px;
+        if root.message != "": Text {
+            text: root.message;
+            color: Palette.foreground;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
     }
 
     if root.confirm-shown: Rectangle {

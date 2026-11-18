@@ -68,7 +68,9 @@ impl Tab {
     }
 }
 
-/// The tab titles in order (R42), read from the view-model.
+/// The tab titles in order (R42). The window holds them in its TabWidget; the test reads
+/// them here.
+#[cfg(test)]
 pub fn tab_titles() -> [&'static str; 7] {
     TABS.map(|t| t.1)
 }

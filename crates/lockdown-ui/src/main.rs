@@ -19,7 +19,7 @@ use lockdown_core::model::{
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::backend::{list_row, sched_row, Backend, FakeBackend, PipeBackend};
-use crate::vm::{end_choice_from, show_time, tab_titles, AppVM, CONFIRM_TEXT};
+use crate::vm::{end_choice_from, show_time, AppVM, CONFIRM_TEXT};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut fake = false;
@@ -296,9 +296,7 @@ fn store(app: &App, ui: &LockdownUI) {
     let s = &vm.state;
     let use_24h = s.settings.use_24h;
 
-    ui.set_tab_titles(ModelRc::from(Rc::new(VecModel::from(
-        tab_titles().map(SharedString::from).to_vec(),
-    ))));
+    // The R42 tab titles are fixed in the window's TabWidget; only the picked index rides here.
     ui.set_tab_index(vm.tab as i32);
     ui.set_confirm_shown(vm.confirm_needed());
     ui.set_confirm_text(vm.confirm_text().unwrap_or(CONFIRM_TEXT).into());
