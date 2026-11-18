@@ -1,5 +1,20 @@
 # Progress
 
+## Step 3 of 6 in progress: wave 1 build (19 Nov 2026)
+
+Lead from 19 Nov 2026: Claude Opus 5.5 (the thread moved from Grok 4.7). Workers: GLM-5.3 Flash through Mistral Vibe, 13 running, limit 15.
+
+Done by the lead:
+
+- Spec R42 to R52 added (five tabs, app matching, Chrome detection, system exemption, repeat end, test scope, CI, packages, UX targets, documents, regression tests). No requirement was removed.
+- Decisions added to `docs/DECISIONS.md`: laptop is the Windows test machine; lock tests scoped to fixture folders; stricter edits allowed; repeats need a last date; helper grouping only in private folders; children are not allowed by parent; fixed system exemption list.
+- Cargo workspace skeleton: `lockdown-core`, `lockdown-service` (`lockdownd`), `lockdown-client`, `lockdown-ctl` (`lockdownctl`), `lockdown-ui` (`lockdown`), `ld-fixture`. Core types and every module signature are the contract for the workers. The skeleton builds on `instabox5` and on `shreevarna`.
+- Runners: `scripts/vm-run.sh` (Linux VMs `instabox2` to `instabox7`) and `scripts/win-run.sh` (laptop, key `win_build`). Omen builds nothing.
+
+Wave 1 tasks (one branch and worktree each): T03 lists, T04 matching, T05 chrome, T06 exempt, T07 schedule and IST, T10 time, T11 state, T13 Windows processes, T14 Linux processes, T15 client and lockdownctl, T16 UI shell, T17 fixture, T18 ci-linux.
+
+Blocked: `docs/PLAN.md` and the other new documents wait for the owner's "markdown" (Brain md-guard). The task text lives in each worktree's `TASK.txt` until then.
+
 ## Step 2 of 6 done: the spec is frozen
 
 The spec is `docs/SPEC.md`. The shape is `docs/ARCHITECTURE.md`. Both are on `dev`.
