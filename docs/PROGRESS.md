@@ -25,6 +25,12 @@ Merged next: T14 Linux processes (lead fix: never signal pid 0, 1, or a negative
 
 Wave 3 started: T19 engine, T20A Windows pipe, T21A Linux socket, T22 ci-windows.
 
+Merged next: T15 client and lockdownctl, T21A Linux socket, T20A Windows pipe, T22 Windows CI. Lead fixes: NTP on Windows failed because the first DNS answer was IPv6 (now IPv4 first, and replies only from the server asked); Windows CI dropped a bare `--`, never counted tests, and its escape check needed both encodings to fail.
+
+`scripts/ci-windows.sh dev` on `shreevarna`: fmt ok, clippy ok, dev-escape tests ok, release build ok, r40 ok; workspace tests 87 passed, 1 failed once (flaky; 3 reruns with 0 failures; suspect the live time test). `scripts/vm-run.sh` on the VM: 74 passed, 0 failed.
+
+Owner rule (19 Nov 2026): GLM-5.3 Flash first, GLM-5.3 after 2 failed attempts, then the lead.
+
 Restarts: T05, T06, and T14 ended after about 20 seconds with no work (a Vibe provider stop, not a test failure). They were restarted; this does not count as an attempt.
 
 ## Step 2 of 6 done: the spec is frozen
