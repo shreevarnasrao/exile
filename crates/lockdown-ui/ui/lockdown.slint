@@ -42,8 +42,10 @@ export struct StatusRow {
 
 export component LockdownUI inherits Window {
     title: "Lockdown";
-    width: 780px;
-    height: 560px;
+    width: 820px;
+    height: 600px;
+    min-width: 640px;
+    min-height: 480px;
     background: #14181d;
 
 
@@ -167,7 +169,7 @@ export component LockdownUI inherits Window {
             spacing: 12px;
             Text { text: "Settings"; font-size: 18px; }
             CheckBox {
-                text: "Use the 24-hour clock (R13)";
+                text: "Use the 24-hour clock";
                 checked <=> root.use-24h;
                 toggled => { root.save-settings(); }
             }
@@ -200,12 +202,12 @@ export component LockdownUI inherits Window {
             }
             // The one-line reason of the disabled controls (R22).
             if root.service-locked: Text {
-                text: "Locked: quit, uninstall, protection off and the looser switches wait until every block ends (R22).";
+                text: "Locked: quit, uninstall, protection off and the looser switches wait until every block ends.";
                 color: #d8b04a;
                 font-size: 13px;
                 wrap: word-wrap;
             }
-            Text { text: "Chrome (R28)"; font-size: 16px; }
+            Text { text: "Chrome"; font-size: 16px; }
             Text {
                 text: "The Chrome installs you may still use while an allow list runs.";
                 font-size: 13px;
@@ -281,7 +283,7 @@ export component LockdownUI inherits Window {
                     }
                 }
             }
-            Text { text: "Add an app from a file, or from the last session (R3, R4)"; font-size: 13px; }
+            Text { text: "Add an app from a file, or from the last session"; font-size: 13px; }
             LineEdit {
                 text <=> root.exe-path;
                 placeholder-text: "C:\\apps\\app.exe or /usr/bin/app";
@@ -334,7 +336,7 @@ export component LockdownUI inherits Window {
 
         if root.tab-index == 2: VerticalLayout {
             spacing: 12px;
-            Text { text: "Duration (R7, R8)"; font-size: 18px; }
+            Text { text: "Duration"; font-size: 18px; }
             Text { text: "The end of the next block, in IST"; }
             ComboBox {
                 model: [ "Timer — at a date and time (IST)", "Until restart" ];
@@ -368,7 +370,7 @@ export component LockdownUI inherits Window {
 
         if root.tab-index == 3: VerticalLayout {
             spacing: 12px;
-            Text { text: "Breaks (R9)"; font-size: 18px; }
+            Text { text: "Breaks"; font-size: 18px; }
             Text {
                 text: "The block does not enforce for the break minutes; it enforces again after. The break never moves a block end later.";
                 wrap: word-wrap;
@@ -389,7 +391,7 @@ export component LockdownUI inherits Window {
 
         if root.tab-index == 4: VerticalLayout {
             spacing: 12px;
-            Text { text: "Start (R21)"; font-size: 18px; }
+            Text { text: "Start"; font-size: 18px; }
             ComboBox {
                 model: root.start-names;
                 current-index <=> root.start-index;
@@ -417,7 +419,7 @@ export component LockdownUI inherits Window {
                 }
             }
             Text {
-                text: "Test mode lasts 5 to 10 minutes and you can cancel it at any time (R31).";
+                text: "Test mode lasts 5 to 10 minutes and you can cancel it at any time.";
                 font-size: 13px;
                 wrap: word-wrap;
             }
@@ -425,7 +427,7 @@ export component LockdownUI inherits Window {
 
         if root.tab-index == 5: VerticalLayout {
             spacing: 12px;
-            Text { text: "Schedules (R16, R18)"; font-size: 18px; }
+            Text { text: "Schedules"; font-size: 18px; }
             ScrollView {
                 vertical-stretch: 1;
                 VerticalLayout {
@@ -443,7 +445,7 @@ export component LockdownUI inherits Window {
                     }
                 }
             }
-            Text { text: "Repeat (R46)"; font-size: 16px; }
+            Text { text: "Repeat"; font-size: 16px; }
             ComboBox {
                 model: [ "No repeat", "Daily", "Weekdays" ];
                 current-index <=> root.repeat-kind;
@@ -480,7 +482,7 @@ export component LockdownUI inherits Window {
 
         if root.tab-index == 6: VerticalLayout {
             spacing: 12px;
-            Text { text: "Status (R42)"; font-size: 18px; }
+            Text { text: "Status"; font-size: 18px; }
             // The tampered banner (R35): the exact vm words.
             if root.status-row.tampered: Rectangle {
                 background: #6b2b2b;
