@@ -313,7 +313,11 @@ fn r43_user_writable_allow_needs_sha() {
         LIN
     ));
     // Fail closed: the process has no hash.
-    assert!(!allow_entry_matches(&e, &writable(proc("/home/u/apps/mytool")), LIN));
+    assert!(!allow_entry_matches(
+        &e,
+        &writable(proc("/home/u/apps/mytool")),
+        LIN
+    ));
     // Fail closed: the entry has no hash while the process has one.
     assert!(!allow_entry_matches(
         &entry("/home/u/apps/mytool"),
@@ -328,7 +332,11 @@ fn r43_user_writable_allow_needs_sha() {
     ));
 
     // Windows: the same SHA rule on top of the PE name pair (RT1-11).
-    let e = pe(sha(entry("C:\\Users\\bob\\Tools\\edit.exe"), "aa11"), "EditPro.exe", "EditPro");
+    let e = pe(
+        sha(entry("C:\\Users\\bob\\Tools\\edit.exe"), "aa11"),
+        "EditPro.exe",
+        "EditPro",
+    );
     let p = writable(with(
         proc("c:/users/bob/tools/edit.exe"),
         Some("EditPro.exe"),
@@ -364,10 +372,18 @@ fn r43_protected_allow_keeps_path_rule() {
     // The path must still be exact.
     assert!(!allow_entry_matches(&e, &proc("/usr/games/gl2"), LIN));
     // Writable and hashless, a lookalike path never allows.
-    assert!(!allow_entry_matches(&e, &writable(proc("/usr/games/gl")), LIN));
+    assert!(!allow_entry_matches(
+        &e,
+        &writable(proc("/usr/games/gl")),
+        LIN
+    ));
 
     // Windows: path plus PE names, no hash needed.
-    let e = pe(entry("C:\\Program Files\\MyApp\\app.exe"), "App.exe", "MyApp");
+    let e = pe(
+        entry("C:\\Program Files\\MyApp\\app.exe"),
+        "App.exe",
+        "MyApp",
+    );
     let p = with(
         proc("c:/program files/myapp/APP.EXE"),
         Some("app.exe"),
@@ -403,7 +419,11 @@ fn r30_helper_in_user_writable_folder_not_allowed() {
     ));
 
     // Windows: a helper in the entry's folder, user-writable, is not the app.
-    let e = pe(entry("C:\\Users\\bob\\Tools\\MyApp\\app.exe"), "App.exe", "MyApp");
+    let e = pe(
+        entry("C:\\Users\\bob\\Tools\\MyApp\\app.exe"),
+        "App.exe",
+        "MyApp",
+    );
     let helper = writable(with(
         proc("C:\\Users\\bob\\Tools\\MyApp\\lib\\helper.exe"),
         Some("helper.exe"),
@@ -419,7 +439,11 @@ fn r30_helper_in_protected_folder_allowed() {
     let e = entry("/opt/foo/foo");
     assert!(allow_entry_matches(&e, &proc("/opt/foo/lib/helper"), LIN));
     // Windows: the same grouping under the entry's folder.
-    let e = pe(entry("C:\\Users\\bob\\Apps\\MyApp\\app.exe"), "App.exe", "MyApp");
+    let e = pe(
+        entry("C:\\Users\\bob\\Apps\\MyApp\\app.exe"),
+        "App.exe",
+        "MyApp",
+    );
     assert!(allow_entry_matches(
         &e,
         &proc("C:\\Users\\bob\\Apps\\MyApp\\lib\\helper.exe"),
@@ -465,7 +489,10 @@ fn r02_blocked_script_via_host_is_blocked() {
         ),
         &["cmd.exe", "/c", "C:\\Users\\u\\game.bat"],
     );
-    assert_eq!(script_target(&cmd, WIN).as_deref(), Some("C:\\Users\\u\\game.bat"));
+    assert_eq!(
+        script_target(&cmd, WIN).as_deref(),
+        Some("C:\\Users\\u\\game.bat")
+    );
     let e = entry("C:\\Users\\u\\game.bat");
     assert!(block_entry_matches(&e, &cmd, WIN));
     // The host file name case does not matter on Windows.
@@ -499,7 +526,10 @@ fn r02_blocked_script_via_host_is_blocked() {
 fn r01_script_cmdline_never_allows() {
     // Linux: the allowlisted script file, run through dash, does not allow dash.
     let e = sha(entry("/home/u/allowed.sh"), "aa11");
-    let dash = with_cmdline(proc("/usr/bin/dash"), &["/usr/bin/dash", "/home/u/allowed.sh"]);
+    let dash = with_cmdline(
+        proc("/usr/bin/dash"),
+        &["/usr/bin/dash", "/home/u/allowed.sh"],
+    );
     assert_eq!(
         script_target(&dash, LIN).as_deref(),
         Some("/home/u/allowed.sh")
@@ -517,10 +547,7 @@ fn r01_script_cmdline_never_allows() {
     // An entry for the host program itself still rules on the host's own file:
     // the command line neither grants nor takes away (script_target is block side only).
     let e = sha(entry("/usr/bin/dash"), "aa11");
-    let dash_games = with_cmdline(
-        proc("/usr/bin/dash"),
-        &["/usr/bin/dash", "/home/u/game.sh"],
-    );
+    let dash_games = with_cmdline(proc("/usr/bin/dash"), &["/usr/bin/dash", "/home/u/game.sh"]);
     assert!(allow_entry_matches(&e, &dash_games, LIN));
 }
 

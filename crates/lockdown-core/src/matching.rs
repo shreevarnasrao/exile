@@ -163,22 +163,16 @@ fn file_name_of(path: &str, os: Os) -> Option<&str> {
         Some(i) => &path[i + 1..],
         None => path, // a bare name
     };
-    if name.is_empty() { None } else { Some(name) }
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
 }
 
 /// Known script hosts whose command line names the script they run (RT1-02).
 const SCRIPT_HOSTS_LINUX: [&str; 11] = [
-    "bash",
-    "dash",
-    "fish",
-    "node",
-    "perl",
-    "python",
-    "python3",
-    "pwsh",
-    "ruby",
-    "sh",
-    "zsh",
+    "bash", "dash", "fish", "node", "perl", "python", "python3", "pwsh", "ruby", "sh", "zsh",
 ];
 
 const SCRIPT_HOSTS_WINDOWS: [&str; 8] = [
