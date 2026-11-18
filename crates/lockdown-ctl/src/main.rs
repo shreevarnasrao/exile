@@ -1,5 +1,773 @@
 //! lockdownctl: the scriptable client of the pipe, for tests and UI automation. Same rules as the UI.
+//!
+//! Every subcommand is turned into a `lock::Change` inside `Request::Change` and the JSON of the
+//! `Response` goes to stdout. Exit 0 on `Ok`/`Status`/`Recent`, 3 on `Error`, 2 on bad usage, 4
+//! when the pipe cannot be opened. Argument parsing uses only std. Ids are random 16 hex
+//! characters. IST times use a local parser (the `ist` crate belongs to another worker):
+//! `days_from_civil*86400000 + h*3600000 + m*60000 - 19800000`. `add-app`/`remove-app` read the
+//! saved lists from `Response::Status` first, so the `Change::UpdateList` they send replaces the
+//! whole list, not a slice of it. A repeat in `schedule` always carries `--until` and
+//! `--work`/`--break` go together (docs/DECISIONS.md).
+
+use lockdown_client::{app_entry, read_token, Client};
+use lockdown_core::ipc::{self, Request, Response};
+use lockdown_core::lock::Change;
+use lockdown_core::model::{
+    AppList, BlockAction, Breaks, EndRule, ListKind, Repeat, Schedule, Settings,
+};
 
 fn main() {
-    todo!("T15")
+    let mut args = Vec::new();
+    for arg in std::env::args_os().skip(1) {
+        match arg.into_string() {
+            Ok(arg) => args.push(arg),
+            Err(_) => {
+                eprintln!("lockdownctl: bad usage: an argument is not valid text");
+                std::process::exit(2);
+            }
+        }
+    }
+    std::process::exit(run(&args));
+}
+
+fn run(args: &[String]) -> i32 {
+    let cmd = match parse(args) {
+        Ok(cmd) => cmd,
+        Err(e) => {
+            eprintln!("lockdownctl: bad usage: {e}");
+            return 2;
+        }
+    };
+    let token = match read_token() {
+        Ok(token) => token,
+        Err(e) => {
+            eprintln!("lockdownctl: cannot read the token: {e}");
+            return 4;
+        }
+    };
+    let mut client = match Client::connect(&token) {
+        Ok(client) => client,
+        Err(e) => {
+            eprintln!("lockdownctl: cannot connect: {e}");
+            return 4;
+        }
+    };
+    match ask(cmd, &mut client) {
+        Ok(resp) => {
+            println!("{}", ipc::encode(&resp).trim_end());
+            match resp {
+                Response::Error { .. } => 3,
+                _ => 0,
+            }
+        }
+        Err(e) => {
+            eprintln!("lockdownctl: {e}");
+            4
+        }
+    }
+}
+
+/// Ask the service one command. `add-app`/`remove-app` first read the saved lists from
+/// `Response::Status`, so the `Change::UpdateList` they send replaces the whole list with one
+/// app added or removed. `uninstall-check` only reads the status, so an uninstall script can
+/// decide: 0 when uninstall may go ahead, 3 while locked (R22).
+fn ask(cmd: Command, client: &mut Client) -> Result<Response, String> {
+    let request = match cmd {
+        Command::Status | Command::Lists | Command::UninstallCheck => Request::GetStatus,
+        Command::Quit => Request::Change {
+            change: Change::Quit,
+        },
+        Command::CancelTest { id } => Request::Change {
+            change: Change::CancelTest { id },
+        },
+        Command::StartNow { list_id, minutes } => Request::Change {
+            change: Change::StartNow {
+                list_id,
+                minutes,
+                id: rand_id(),
+            },
+        },
+        Command::StartTest { list_id, minutes } => Request::Change {
+            change: Change::StartTest {
+                list_id,
+                minutes,
+                id: rand_id(),
+            },
+        },
+        Command::CreateList { name, kind, paths } => {
+            let mut apps = Vec::new();
+            for path in paths {
+                match app_entry(&path) {
+                    Ok(entry) => apps.push(entry),
+                    Err(e) => return Err(format!("cannot read {path}: {e}")),
+                }
+            }
+            Request::Change {
+                change: Change::CreateList {
+                    list: AppList {
+                        id: rand_id(),
+                        name,
+                        kind,
+                        apps,
+                    },
+                },
+            }
+        }
+        Command::Schedule {
+            list_id,
+            start,
+            end,
+            repeat,
+            breaks,
+        } => Request::Change {
+            change: Change::AddSchedule {
+                schedule: Schedule {
+                    id: rand_id(),
+                    list_id,
+                    start,
+                    end: EndRule::At { end },
+                    repeat,
+                    breaks,
+                    test_mode: false,
+                    cancelled: false,
+                },
+            },
+        },
+        Command::RemoveSchedule { id } => Request::Change {
+            change: Change::RemoveSchedule { id },
+        },
+        Command::Settings(pairs) => Request::Change {
+            change: Change::UpdateSettings {
+                settings: saved_settings(pairs)?,
+            },
+        },
+        Command::AddApp { list_id, path } => {
+            let status = fetch_status(client)?;
+            let Some(mut list) = status.state.lists.into_iter().find(|l| l.id == *list_id) else {
+                return Err(format!("the service has no saved list {list_id:?}"));
+            };
+            list.apps.push(app_of(&path)?);
+            Request::Change {
+                change: Change::UpdateList { list },
+            }
+        }
+        Command::RemoveApp { list_id, path } => {
+            let status = fetch_status(client)?;
+            let Some(mut list) = status.state.lists.into_iter().find(|l| l.id == *list_id) else {
+                return Err(format!("the service has no saved list {list_id:?}"));
+            };
+            list.apps.retain(|e| e.path != *path);
+            Request::Change {
+                change: Change::UpdateList { list },
+            }
+        }
+    };
+    client.call(&request).map_err(|e| e.to_string())
+}
+
+fn fetch_status(client: &mut Client) -> Result<ipc::Status, String> {
+    match client
+        .call(&Request::GetStatus)
+        .map_err(|e| e.to_string())?
+    {
+        Response::Status { status } => Ok(status),
+        other => Err(format!("the service answered {other:?}, expected status")),
+    }
+}
+
+fn app_of(path: &str) -> Result<lockdown_core::model::AppEntry, String> {
+    app_entry(path).map_err(|e| format!("cannot read {path}: {e}"))
+}
+
+/// An id of random 16 hex characters, from std only.
+fn rand_id() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut one = RandomState::new().build_hasher();
+    one.write_u128(std::process::id() as u128);
+    one.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+    );
+    let one = one.finish();
+    let mut two = RandomState::new().build_hasher();
+    two.write_u128(one as u128);
+    format!("{:016x}", one ^ two.finish().rotate_left(32))
+}
+
+/// Every subcommand, parsed with std only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Command {
+    Status,
+    Lists,
+    UninstallCheck,
+    Quit,
+    CreateList {
+        name: String,
+        kind: ListKind,
+        paths: Vec<String>,
+    },
+    AddApp {
+        list_id: String,
+        path: String,
+    },
+    RemoveApp {
+        list_id: String,
+        path: String,
+    },
+    StartNow {
+        list_id: String,
+        minutes: u32,
+    },
+    StartTest {
+        list_id: String,
+        minutes: u32,
+    },
+    CancelTest {
+        id: String,
+    },
+    Schedule {
+        list_id: String,
+        start: i64,
+        end: i64,
+        repeat: Option<Repeat>,
+        breaks: Option<Breaks>,
+    },
+    RemoveSchedule {
+        id: String,
+    },
+    Settings(Vec<(String, String)>),
+}
+
+fn parse(args: &[String]) -> Result<Command, String> {
+    fn bad(args: &[String]) -> String {
+        match args.first() {
+            Some(name) => format!("bad usage of {name:?}: see docs/SPEC.md"),
+            None => "bad usage: nothing to do".to_string(),
+        }
+    }
+    let sub = match args.first() {
+        Some(sub) => sub.as_str(),
+        None => return Err("bad usage: nothing to do".to_string()),
+    };
+    let rest = &args[1..];
+    let no_args = |rest: &[String]| -> Result<(), String> {
+        if rest.is_empty() {
+            Ok(())
+        } else {
+            Err(bad(rest))
+        }
+    };
+    let one_word = |rest: &[String], what: &str| -> Result<String, String> {
+        match rest {
+            [one] => Ok(one.clone()),
+            _ => Err(format!("bad usage of {sub:?}: {what} takes one argument")),
+        }
+    };
+    match sub {
+        "status" => {
+            no_args(rest)?;
+            Ok(Command::Status)
+        }
+        "lists" => {
+            no_args(rest)?;
+            Ok(Command::Lists)
+        }
+        "uninstall-check" => {
+            no_args(rest)?;
+            Ok(Command::UninstallCheck)
+        }
+        "quit" => {
+            no_args(rest)?;
+            Ok(Command::Quit)
+        }
+        "cancel-test" => Ok(Command::CancelTest {
+            id: one_word(rest, "the test id")?,
+        }),
+        "remove-schedule" => Ok(Command::RemoveSchedule {
+            id: one_word(rest, "the schedule id")?,
+        }),
+        "add-app" | "remove-app" => {
+            if rest.len() != 2 {
+                return Err(bad(rest));
+            }
+            let (list_id, path) = (rest[0].clone(), rest[1].clone());
+            if sub == "add-app" {
+                Ok(Command::AddApp { list_id, path })
+            } else {
+                Ok(Command::RemoveApp { list_id, path })
+            }
+        }
+        "start-now" | "start-test" => {
+            if rest.len() != 2 {
+                return Err(bad(rest));
+            }
+            let minutes: u32 = rest[1].parse().map_err(|_| bad(rest))?;
+            let (list_id, minutes) = (rest[0].clone(), minutes);
+            if sub == "start-now" {
+                Ok(Command::StartNow { list_id, minutes })
+            } else {
+                Ok(Command::StartTest { list_id, minutes })
+            }
+        }
+        "create-list" => {
+            if rest.len() < 3 {
+                return Err(bad(rest));
+            }
+            let kind = match rest[1].as_str() {
+                "allow" => ListKind::Allow,
+                "block" => ListKind::Block,
+                other => return Err(format!("bad kind {other:?}: use allow or block")),
+            };
+            Ok(Command::CreateList {
+                name: rest[0].clone(),
+                kind,
+                paths: rest[2..].to_vec(),
+            })
+        }
+        "schedule" => parse_schedule(rest),
+        "settings" => {
+            if rest.is_empty() {
+                return Err(bad(rest));
+            }
+            let mut pairs = Vec::new();
+            for pair in rest {
+                match pair.split_once('=') {
+                    Some((key, value)) if !key.is_empty() && !value.is_empty() => {
+                        pairs.push((key.to_string(), value.to_string()));
+                    }
+                    _ => return Err(format!("bad pair {pair:?}: use key=value")),
+                }
+            }
+            Ok(Command::Settings(pairs))
+        }
+        other => Err(format!("unknown subcommand {other:?}")),
+    }
+}
+
+/// `schedule <list-id> <start> <end> [--daily | --weekdays 0,2,4] [--until t] [--work N --break M]`.
+fn parse_schedule(rest: &[String]) -> Result<Command, String> {
+    let bad = || {
+        "bad usage of schedule: schedule <list-id> <start> <end> \
+        [--daily | --weekdays 0,2,4] [--until yyyy-mm-ddThh:mm] [--work N --break M]"
+            .to_string()
+    };
+    if rest.len() < 3 {
+        return Err(bad());
+    }
+    let list_id = rest[0].clone();
+    let start = ist(&rest[1], &bad)?;
+    let end = ist(&rest[2], &bad)?;
+    let mut daily = false;
+    let mut days: Option<Vec<u8>> = None;
+    let mut until: Option<i64> = None;
+    let mut work: Option<u32> = None;
+    let mut pause: Option<u32> = None;
+    let mut i = 3;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--daily" => daily = true,
+            "--weekdays" => {
+                let spec = rest.get(i + 1).ok_or_else(bad)?;
+                days = Some(weekday_days(spec)?);
+                i += 1;
+            }
+            "--until" => {
+                let t = rest.get(i + 1).ok_or_else(bad)?;
+                until = Some(ist(t, &bad)?);
+                i += 1;
+            }
+            "--work" => {
+                let n = rest.get(i + 1).ok_or_else(bad)?;
+                work = Some(parse_minutes(n)?);
+                i += 1;
+            }
+            "--break" => {
+                let n = rest.get(i + 1).ok_or_else(bad)?;
+                pause = Some(parse_minutes(n)?);
+                i += 1;
+            }
+            other => return Err(format!("unknown flag {other:?}")),
+        }
+        i += 1;
+    }
+    // A repeat without a last date would not end; a repeat must carry --until. The reverse, an
+    // --until with no repeat, is also refused: the end rule covers both (docs/DECISIONS.md).
+    let repeat = if daily {
+        Some(Repeat::Daily {
+            until: until.ok_or_else(bad)?,
+        })
+    } else if let Some(days) = days {
+        Some(Repeat::Weekdays {
+            days,
+            until: until.ok_or_else(bad)?,
+        })
+    } else {
+        if until.is_some() {
+            return Err(bad());
+        }
+        None
+    };
+    let breaks = match (work, pause) {
+        (Some(work_min), Some(break_min)) => Some(Breaks {
+            work_min,
+            break_min,
+        }),
+        (None, None) => None,
+        _ => return Err("--work and --break go together".to_string()),
+    };
+    Ok(Command::Schedule {
+        list_id,
+        start,
+        end,
+        repeat,
+        breaks,
+    })
+}
+
+fn parse_minutes(n: &str) -> Result<u32, String> {
+    n.parse()
+        .map_err(|_| format!("bad minutes {n:?}: use a number"))
+}
+
+fn weekday_days(spec: &str) -> Result<Vec<u8>, String> {
+    let mut days = Vec::new();
+    for part in spec.split(',') {
+        let day: u8 = part
+            .trim()
+            .parse()
+            .map_err(|_| format!("bad weekday {part:?}: use 0..=6 (0 = Monday)"))?;
+        if day > 6 {
+            return Err(format!("weekday {day} is not 0..=6"));
+        }
+        if !days.contains(&day) {
+            days.push(day);
+        }
+    }
+    if days.is_empty() {
+        return Err("no weekday given".to_string());
+    }
+    Ok(days)
+}
+
+/// Days since 1970-01-01 (Howard Hinnant's civil-from-days, std only).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// `yyyy-mm-ddThh:mm` in IST (+05:30, no DST) to Unix milliseconds:
+/// `days_from_civil*86400000 + h*3600000 + m*60000 - 19800000`.
+fn ist(s: &str, bad: &dyn Fn() -> String) -> Result<i64, String> {
+    fn field(s: &str, from: usize, to: usize) -> Result<i64, ()> {
+        s.get(from..to)
+            .ok_or(())
+            .and_then(|t| t.parse().map_err(|_| ()))
+    }
+    let ok = s.len() == 16
+        && s.as_bytes()[4] == b'-'
+        && s.as_bytes()[7] == b'-'
+        && s.as_bytes()[10] == b'T'
+        && s.as_bytes()[13] == b':';
+    if !ok {
+        return Err(bad());
+    }
+    let (year, month, day, hour, minute) = match (
+        field(s, 0, 4),
+        field(s, 5, 7),
+        field(s, 8, 10),
+        field(s, 11, 13),
+        field(s, 14, 16),
+    ) {
+        (Ok(year), Ok(month), Ok(day), Ok(hour), Ok(minute)) => (year, month, day, hour, minute),
+        _ => return Err(bad()),
+    };
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        return Err(bad());
+    }
+    Ok(
+        days_from_civil(year, month, day) * 86_400_000 + hour * 3_600_000 + minute * 60_000
+            - lockdown_core::IST_OFFSET_MS,
+    )
+}
+
+/// Turn `key=value` pairs into one full `Settings`: every key of docs/SPEC.md, or bad usage.
+fn saved_settings(pairs: Vec<(String, String)>) -> Result<Settings, String> {
+    fn flag(key: &str, value: &str) -> Result<bool, String> {
+        match value {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            other => Err(format!(
+                "bad value {other:?} for {key:?}: use true or false"
+            )),
+        }
+    }
+    let mut settings = Settings::default();
+    for (key, value) in pairs {
+        match key.as_str() {
+            "use_24h" => settings.use_24h = flag(&key, &value)?,
+            "block_task_manager" => settings.block_task_manager = flag(&key, &value)?,
+            "block_settings" => settings.block_settings = flag(&key, &value)?,
+            "action" => {
+                settings.action = match value.as_str() {
+                    "minimize" => BlockAction::Minimize,
+                    "close" => BlockAction::Close,
+                    other => return Err(format!("bad action {other:?}: use minimize or close")),
+                }
+            }
+            "notify_block_start" => settings.notify_block_start = flag(&key, &value)?,
+            "notify_break_start" => settings.notify_break_start = flag(&key, &value)?,
+            "notify_break_end" => settings.notify_break_end = flag(&key, &value)?,
+            "notify_block_end" => settings.notify_block_end = flag(&key, &value)?,
+            "protection_on" => settings.protection_on = flag(&key, &value)?,
+            other => return Err(format!("unknown key {other:?}")),
+        }
+    }
+    Ok(settings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse, saved_settings, Command};
+    use lockdown_core::model::{BlockAction, ListKind, Repeat};
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn r34_status_and_lists_parse() {
+        assert_eq!(parse(&args(&["status"])).expect("status"), Command::Status);
+        assert_eq!(parse(&args(&["lists"])).expect("lists"), Command::Lists);
+    }
+
+    #[test]
+    fn r34_create_list_parses() {
+        let cmd = parse(&args(&[
+            "create-list",
+            "Games",
+            "allow",
+            "C:/a/my game.exe",
+            "C:/b/second.exe",
+        ]))
+        .expect("create-list");
+        let Command::CreateList { name, kind, paths } = cmd else {
+            panic!("expected create-list");
+        };
+        assert_eq!(name, "Games");
+        assert_eq!(kind, ListKind::Allow);
+        assert_eq!(paths, vec!["C:/a/my game.exe", "C:/b/second.exe"]);
+        let cmd =
+            parse(&args(&["create-list", "Code", "block", "/usr/bin/code"])).expect("create-list");
+        let Command::CreateList { kind, .. } = cmd else {
+            panic!("expected create-list");
+        };
+        assert_eq!(kind, ListKind::Block);
+        assert!(parse(&args(&["create-list", "Games", "maybe", "/a"])).is_err());
+        assert!(parse(&args(&["create-list", "Games", "allow"])).is_err());
+    }
+
+    #[test]
+    fn r34_app_moves_parse() {
+        let cmd = parse(&args(&["add-app", "lst1", "/usr/bin/code"])).expect("add-app");
+        let Command::AddApp { list_id, path } = cmd else {
+            panic!("expected add-app");
+        };
+        assert_eq!(list_id, "lst1");
+        assert_eq!(path, "/usr/bin/code");
+        let cmd = parse(&args(&["remove-app", "lst1", "C:/x/e.exe"])).expect("remove-app");
+        let Command::RemoveApp { list_id, path } = cmd else {
+            panic!("expected remove-app");
+        };
+        assert_eq!(list_id, "lst1");
+        assert_eq!(path, "C:/x/e.exe");
+    }
+
+    #[test]
+    fn r34_start_and_cancel_parse() {
+        let cmd = parse(&args(&["start-now", "games", "25"])).expect("start-now");
+        let Command::StartNow { list_id, minutes } = cmd else {
+            panic!("expected start-now");
+        };
+        assert_eq!(list_id, "games");
+        assert_eq!(minutes, 25);
+        let cmd = parse(&args(&["start-test", "games", "7"])).expect("start-test");
+        let Command::StartTest { list_id, minutes } = cmd else {
+            panic!("expected start-test");
+        };
+        assert_eq!(list_id, "games");
+        assert_eq!(minutes, 7);
+        let cmd = parse(&args(&["cancel-test", "deadbeef"])).expect("cancel-test");
+        let Command::CancelTest { id } = cmd else {
+            panic!("expected cancel-test");
+        };
+        assert_eq!(id, "deadbeef");
+        assert!(parse(&args(&["start-now", "games", "x"])).is_err());
+    }
+
+    #[test]
+    fn r34_schedule_parses() {
+        let cmd = parse(&args(&[
+            "schedule",
+            "games",
+            "2026-11-24T09:00",
+            "2026-11-24T17:30",
+        ]))
+        .expect("schedule");
+        let Command::Schedule {
+            list_id,
+            start,
+            end,
+            repeat,
+            breaks,
+        } = cmd
+        else {
+            panic!("expected schedule");
+        };
+        assert_eq!(list_id, "games");
+        assert_eq!(start, 1_795_491_000_000);
+        assert_eq!(end, 1_795_521_600_000);
+        assert_eq!(repeat, None);
+        assert_eq!(breaks, None);
+        let cmd = parse(&args(&[
+            "schedule",
+            "g2",
+            "2026-11-24T06:00",
+            "2026-11-24T10:00",
+            "--daily",
+            "--until",
+            "2026-12-31T10:00",
+            "--work",
+            "45",
+            "--break",
+            "15",
+        ]))
+        .expect("schedule daily");
+        let Command::Schedule { repeat, breaks, .. } = cmd else {
+            panic!("expected schedule");
+        };
+        assert_eq!(
+            repeat,
+            Some(Repeat::Daily {
+                until: 1_798_691_400_000
+            })
+        );
+        assert_eq!(
+            breaks,
+            Some(lockdown_core::model::Breaks {
+                work_min: 45,
+                break_min: 15
+            })
+        );
+        let cmd = parse(&args(&[
+            "schedule",
+            "g3",
+            "2026-11-24T06:00",
+            "2026-11-24T10:00",
+            "--weekdays",
+            "0,2,4",
+            "--until",
+            "2026-12-31T10:00",
+        ]))
+        .expect("schedule weekdays");
+        let Command::Schedule { repeat, .. } = cmd else {
+            panic!("expected schedule");
+        };
+        assert_eq!(
+            repeat,
+            Some(Repeat::Weekdays {
+                days: vec![0, 2, 4],
+                until: 1_798_691_400_000
+            })
+        );
+        // A repeat without --until, an --until with no repeat, and --work without --break are
+        // bad usage (docs/DECISIONS.md).
+        assert!(parse(&args(&[
+            "schedule",
+            "g",
+            "2026-11-24T06:00",
+            "2026-11-24T10:00",
+            "--daily"
+        ]))
+        .is_err());
+        assert!(parse(&args(&[
+            "schedule",
+            "g",
+            "2026-11-24T06:00",
+            "2026-11-24T10:00",
+            "--until",
+            "2026-12-31T10:00"
+        ]))
+        .is_err());
+        assert!(parse(&args(&[
+            "schedule",
+            "g",
+            "2026-11-24T06:00",
+            "2026-11-24T10:00",
+            "--work",
+            "45"
+        ]))
+        .is_err());
+    }
+
+    #[test]
+    fn r34_settings_parse() {
+        let cmd = parse(&args(&[
+            "settings",
+            "use_24h=true",
+            "action=minimize",
+            "protection_on=false",
+        ]))
+        .expect("settings");
+        let Command::Settings(pairs) = cmd else {
+            panic!("expected settings");
+        };
+        let settings = saved_settings(pairs).expect("settings keys");
+        assert!(settings.use_24h);
+        assert_eq!(settings.action, BlockAction::Minimize);
+        assert!(!settings.protection_on);
+        // Untouched keys keep their defaults.
+        assert!(settings.block_task_manager);
+        assert!(settings.notify_block_start);
+        // `parse` only splits the pairs; the mapping refuses a bad action and a bad value.
+        let pairs = match parse(&args(&["settings", "action=shut"])) {
+            Ok(Command::Settings(pairs)) => pairs,
+            other => panic!("expected settings pairs, got {other:?}"),
+        };
+        let err = saved_settings(pairs).expect_err("bad action");
+        assert!(err.contains("use minimize or close"));
+        let pairs = match parse(&args(&["settings", "use_24h=kind"])) {
+            Ok(Command::Settings(pairs)) => pairs,
+            other => panic!("expected settings pairs, got {other:?}"),
+        };
+        let err = saved_settings(pairs).expect_err("bad value");
+        assert!(err.contains("use true or false"));
+        assert!(parse(&args(&["settings"])).is_err());
+    }
+
+    #[test]
+    fn r34_quit_and_uninstall_check_parse() {
+        assert_eq!(parse(&args(&["quit"])).expect("quit"), Command::Quit);
+        assert_eq!(
+            parse(&args(&["uninstall-check"])).expect("uninstall-check"),
+            Command::UninstallCheck
+        );
+    }
+
+    #[test]
+    fn r34_bad_usage_and_unknown_are_refused() {
+        assert!(parse(&[]).is_err());
+        assert!(parse(&args(&["nope"])).is_err());
+        assert!(parse(&args(&["status", "extra"])).is_err());
+        assert!(parse(&args(&["start-now", "games"])).is_err());
+        assert!(parse(&args(&["start-now", "games", "x"])).is_err());
+        assert!(parse(&args(&["cancel-test"])).is_err());
+    }
 }
