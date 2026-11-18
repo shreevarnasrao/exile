@@ -94,10 +94,10 @@ export component LockdownUI inherits Window {
     callback list-picked(int);
     callback app-toggled(int, bool);
     callback add-recent-app();
-    callback add-exe();
-    callback do-import();
-    callback do-export();
-    callback do-new-list();
+    callback add-exe(string);
+    callback do-import(string);
+    callback do-export(string);
+    callback do-new-list(string);
     callback end-picked(int);
     callback start-picked(int);
     callback start-now();
@@ -205,7 +205,7 @@ export component LockdownUI inherits Window {
                 }
                 Button {
                     text: "Add exe file";
-                    clicked => { root.add-exe(); }
+                    clicked => { root.add-exe(root.exe-path); }
                 }
             }
             LineEdit {
@@ -216,11 +216,11 @@ export component LockdownUI inherits Window {
                 spacing: 8px;
                 Button {
                     text: "Import";
-                    clicked => { root.do-import(); }
+                    clicked => { root.do-import(root.io-path); }
                 }
                 Button {
                     text: "Export";
-                    clicked => { root.do-export(); }
+                    clicked => { root.do-export(root.io-path); }
                 }
             }
             HorizontalLayout {
@@ -238,7 +238,7 @@ export component LockdownUI inherits Window {
                 }
                 Button {
                     text: "New list";
-                    clicked => { root.do-new-list(); }
+                    clicked => { root.do-new-list(root.new-list-name); }
                 }
             }
         }

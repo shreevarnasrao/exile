@@ -77,7 +77,7 @@ impl PipeBackend {
 impl Backend for PipeBackend {
     fn call(&mut self, req: Request) -> BackendCall {
         self.client
-            .call(req)
+            .call(&req)
             .map_err(|e| BackendError::Pipe(e.to_string()))
     }
 

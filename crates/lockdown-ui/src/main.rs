@@ -15,7 +15,7 @@ use lockdown_core::model::{AppEntry, AppList, BlockAction, EndRule, ListKind, Sc
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::backend::{Backend, FakeBackend, PipeBackend, list_row, sched_row};
-use crate::vm::{AppVM, CONFIRM_TEXT, EndChoice, Tab, end_choice_from, show_time, tab_titles};
+use crate::vm::{AppVM, CONFIRM_TEXT, end_choice_from, show_time, tab_titles};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fake = std::env::args().nth(1).as_deref() == Some("--fake");
@@ -365,7 +365,10 @@ fn wire(app: &App, ui: &LockdownUI) {
 
     // Start and schedules: a save that cannot be undone waits for the dialog (R19, R21, R31).
     ui.on_start_now(on0(app, ui, |vm, _ui| vm.start_now()));
-    ui.on_start_test(on0(app, ui, |vm, _ui| vm.start_test()));
+    ui.on_start_test(on0(app, ui, |vm, ui| {
+        let minutes = ui.get_start_minutes().parse::<u32>().unwrap_or(25);
+        vm.start_test(minutes);
+    }));
     ui.on_do_new_schedule(on0(app, ui, |vm, _ui| {
         vm.add_schedule(end_choice_from(ui.get_end_mode()));
     }));

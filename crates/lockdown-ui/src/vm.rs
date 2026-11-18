@@ -28,14 +28,14 @@ pub const CONFIRM_TEXT: &str = "This cannot be undone.";
 pub const LIST_FORMAT: &str = "lockdown-list/1";
 
 /// The tabs in order, with their titles (R42).
-pub const TABS: [Tab; 7] = [
-    Tab::Settings,
-    Tab::Lists,
-    Tab::Duration,
-    Tab::Breaks,
-    Tab::Start,
-    Tab::Schedules,
-    Tab::Status,
+pub const TABS: [(Tab, &str); 7] = [
+    (Tab::Settings, "Settings"),
+    (Tab::Lists, "Lists"),
+    (Tab::Duration, "Duration"),
+    (Tab::Breaks, "Breaks"),
+    (Tab::Start, "Start"),
+    (Tab::Schedules, "Schedules"),
+    (Tab::Status, "Status"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,28 +51,23 @@ pub enum Tab {
 
 impl Tab {
     fn title(self) -> &'static str {
-        TABS[self as usize].title()
+        TABS[self as usize].1
     }
 
     pub fn from_index(i: i32) -> Tab {
-        TABS[i.clamp(0, 6) as usize]
+        TABS[i.clamp(0, 6) as usize].0
     }
 
 }
 
 /// The tab titles in order (R42), read from the view-model.
 pub fn tab_titles() -> [&'static str; 7] {
-    TABS.map(|t| t.title())
+    TABS.map(|t| t.1)
 }
 
 /// The tab the window opens on (R50): Start when a list exists, else Lists.
 pub fn initial_tab(state: &State) -> Tab {
     if state.lists.is_empty() { Tab::Lists } else { Tab::Start }
-}
-
-/// The bar picks a pane from the index (R42).
-pub fn open_tab(&mut self, i: i32) {
-    self.tab = Tab::from_index(i);
 }
 
 /// The end rule of the next block (R7, R8): Timer at a date and time, or Until restart.
@@ -166,6 +161,11 @@ pub struct AppVM {
 }
 
 impl AppVM {
+    /// The bar picks a pane from the index (R42).
+    pub fn open_tab(&mut self, i: i32) {
+        self.tab = Tab::from_index(i);
+    }
+
     pub fn new(backend: Box<dyn Backend>, state: State) -> Self {
         let tab = initial_tab(&state);
         let (work_min, break_min) = state
@@ -574,12 +574,13 @@ impl AppVM {
         let Some(list) = self.state.lists.get(self.list_index).cloned() else { return };
         let Some(breaks) = self.parse_breaks() else { return };
         let start = now_millis();
+        let end_rule = self.end_rule(end);
         self.save(Change::AddSchedule {
             schedule: Schedule {
                 id: format!("sch-{start}"),
                 list_id: list.id,
                 start,
-                end: self.end_rule(end),
+                end: end_rule,
                 repeat: None,
                 breaks: Some(breaks),
                 test_mode: false,
