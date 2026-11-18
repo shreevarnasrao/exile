@@ -1,0 +1,429 @@
+// The Lockdown window (R34, R42): a native Slint window, no page engine inside. The tab bar is
+// the R42 order; every control sits in the tab order and activates on Enter (R50). The panes only
+// show state: every save goes out as an ipc::Request through a callback, and the core judges.
+
+import { Button, CheckBox, ComboBox, LineEdit, ScrollView, VerticalLayout, HorizontalLayout } from "std-widgets.slint";
+
+export struct AppRow {
+    name: string,
+    checked: bool,
+}
+
+export struct ListRow {
+    name: string,
+    kind: string,
+}
+
+export struct SchedRow {
+    list: string,
+    span: string,
+    repeat: string,
+}
+
+export struct StatusRow {
+    locked: bool,
+    trusted: string,
+    time-ok: bool,
+    active: string,
+    scheduled: string,
+    in-break: string,
+}
+
+export component MainWindow inherits Window {
+    title: "Lockdown";
+    width: 780px;
+    height: 560px;
+    min-width: 640px;
+    min-height: 480px;
+    background: #14181d;
+    color: #e6e6e6;
+
+    // R42: the tab titles in order, for the view-model test.
+    public property <[string]> tab-titles;
+    public property <int> tab-index;
+    // R19: the confirm dialog with the exact text and the two buttons.
+    public property <bool> confirm-shown;
+    public property <string> confirm-text;
+    // The one-line message under the panes.
+    public property <string> message;
+
+    // Settings (R10 to R14): the switches of model::Settings.
+    public property <bool> use-24h;
+    public property <bool> block-task-manager;
+    public property <bool> block-settings;
+    public property <bool> protection-on;
+    public property <int> action-index;
+    public property <[string]> action-list;
+    public property <bool> notify-block-start;
+    public property <bool> notify-break-start;
+    public property <bool> notify-break-end;
+    public property <bool> notify-block-end;
+
+    // Lists (R15, R3 to R6): the saved lists, and their apps as checkbox rows.
+    public property <[ListRow]> lists;
+    public property <int> list-index;
+    public property <[AppRow]> app-model;
+    public property <string> exe-path;
+    public property <string> io-path;
+    public property <string> new-list-name;
+    // The kind of the next New list (R15): 0 = allow, 1 = block.
+    public property <[string]> list-kinds;
+    public property <int> new-list-kind;
+
+    // Duration (R7, R8): Timer at an IST date and time, or Until restart.
+    public property <int> end-mode;
+    public property <string> timer-date;
+    public property <string> timer-time;
+
+    // Breaks (R9): the work and break minutes.
+    public property <string> work-min;
+    public property <string> break-min;
+
+    // Start (R21, R31): the list picker, the minutes, and the two buttons.
+    public property <[ListRow]> start-lists;
+    public property <int> start-index;
+    public property <string> start-minutes;
+
+    // Schedules (R16, R18): the saved schedules with their start, end, and repeat.
+    public property <[SchedRow]> sched-model;
+
+    // Status (R42): what is active now, what is scheduled, and the trusted time.
+    public property <StatusRow> status-row;
+
+    callback tab-picked(int);
+    callback list-picked(int);
+    callback app-toggled(int, bool);
+    callback add-recent-app();
+    callback add-exe();
+    callback do-import();
+    callback do-export();
+    callback do-new-list();
+    callback end-picked(int);
+    callback start-picked(int);
+    callback start-now();
+    callback start-test();
+    callback do-new-schedule();
+    callback save-settings();
+    callback timer-date-changed(string);
+    callback timer-time-changed(string);
+    callback work-min-changed(string);
+    callback break-min-changed(string);
+    callback start-minutes-changed(string);
+    callback confirm();
+    callback cancel();
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            spacing: 6px;
+            for t[i] in root.tab-titles: Button {
+                text: t;
+                clicked => { root.tab-picked(i); }
+            }
+        }
+
+        if root.tab-index == 0: VerticalLayout {
+            spacing: 12px;
+            Text { text: "Settings"; font-size: 18px; }
+            CheckBox {
+                text: "Use the 24-hour clock (R13)";
+                checked <=> root.use-24h;
+                toggled => { root.save-settings(); }
+            }
+            CheckBox {
+                text: "Block Task Manager";
+                checked <=> root.block-task-manager;
+                toggled => { root.save-settings(); }
+            }
+            CheckBox {
+                text: "Block the system settings app";
+                checked <=> root.block-settings;
+                toggled => { root.save-settings(); }
+            }
+            CheckBox {
+                text: "Protection on";
+                checked <=> root.protection-on;
+                toggled => { root.save-settings(); }
+            }
+            Text { text: "When a block runs, a blocked app is"; }
+            ComboBox {
+                model: root.action-list;
+                current-index <=> root.action-index;
+                selected => { root.save-settings(); }
+            }
+            Text { text: "Notices"; font-size: 16px; }
+            CheckBox {
+                text: "When a block starts";
+                checked <=> root.notify-block-start;
+                toggled => { root.save-settings(); }
+            }
+            CheckBox {
+                text: "When a break starts";
+                checked <=> root.notify-break-start;
+                toggled => { root.save-settings(); }
+            }
+            CheckBox {
+                text: "When a break ends";
+                checked <=> root.notify-break-end;
+                toggled => { root.save-settings(); }
+            }
+            CheckBox {
+                text: "When a block ends";
+                checked <=> root.notify-block-end;
+                toggled => { root.save-settings(); }
+            }
+        }
+
+        if root.tab-index == 1: VerticalLayout {
+            spacing: 12px;
+            Text { text: "Lists (one list is a named set of apps)"; font-size: 18px; }
+            ComboBox {
+                model: root.lists;
+                current-index <=> root.list-index;
+                selected => { root.list-picked(self.current-index); }
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                for app[i] in root.app-model: CheckBox {
+                    text: app.name;
+                    checked: app.checked;
+                    toggled => { root.app-toggled(i, self.checked); }
+                }
+            }
+            Text { text: "Add an app from a file, or from the last session (R3, R4)"; font-size: 13px; }
+            LineEdit {
+                text <=> root.exe-path;
+                placeholder-text: "C:\\apps\\app.exe or /usr/bin/app";
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: "Add recent app";
+                    clicked => { root.add-recent-app(); }
+                }
+                Button {
+                    text: "Add exe file";
+                    clicked => { root.add-exe(); }
+                }
+            }
+            LineEdit {
+                text <=> root.io-path;
+                placeholder-text: "path to the list file";
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: "Import";
+                    clicked => { root.do-import(); }
+                }
+                Button {
+                    text: "Export";
+                    clicked => { root.do-export(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                LineEdit {
+                    text <=> root.new-list-name;
+                    placeholder-text: "name of the new list";
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                ComboBox {
+                    model: root.list-kinds;
+                    current-index <=> root.new-list-kind;
+                }
+                Button {
+                    text: "New list";
+                    clicked => { root.do-new-list(); }
+                }
+            }
+        }
+
+        if root.tab-index == 2: VerticalLayout {
+            spacing: 12px;
+            Text { text: "Duration (R7, R8)"; font-size: 18px; }
+            Text { text: "The end of the next block, in IST"; }
+            ComboBox {
+                model: [ "Timer — at a date and time (IST)", "Until restart" ];
+                current-index <=> root.end-mode;
+            }
+            LineEdit {
+                text <=> root.timer-date;
+                enabled: root.end-mode == 0;
+                placeholder-text: "YYYY-MM-DD";
+            }
+            LineEdit {
+                text <=> root.timer-time;
+                enabled: root.end-mode == 0;
+                placeholder-text: "HH:MM";
+                accepted => { root.timer-time-changed(self.text); }
+                edited => { root.timer-time-changed(self.text); }
+            }
+            LineEdit {
+                text <=> root.timer-date;
+                enabled: root.end-mode == 0;
+                accepted => { root.timer-date-changed(self.text); }
+                edited => { root.timer-date-changed(self.text); }
+            }
+            Text {
+                text: "Timer waits for the date and the time; Until restart waits for the boot.";
+                font-size: 13px;
+                color: #9aa4b2;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.tab-index == 3: VerticalLayout {
+            spacing: 12px;
+            Text { text: "Breaks (R9)"; font-size: 18px; }
+            Text {
+                text: "The block does not enforce for the break minutes; it enforces again after. The break never moves a block end later.";
+                wrap: word-wrap;
+            }
+            LineEdit {
+                text <=> root.work-min;
+                placeholder-text: "work minutes";
+                accepted => { root.work-min-changed(self.text); }
+                edited => { root.work-min-changed(self.text); }
+            }
+            LineEdit {
+                text <=> root.break-min;
+                placeholder-text: "break minutes";
+                accepted => { root.break-min-changed(self.text); }
+                edited => { root.break-min-changed(self.text); }
+            }
+        }
+
+        if root.tab-index == 4: VerticalLayout {
+            spacing: 12px;
+            Text { text: "Start (R21)"; font-size: 18px; }
+            ComboBox {
+                model: root.start-lists;
+                current-index <=> root.start-index;
+                selected => { root.start-picked(self.current-index); }
+            }
+            LineEdit {
+                text <=> root.start-minutes;
+                placeholder-text: "minutes";
+                accepted => { root.start-minutes-changed(self.text); }
+                edited => { root.start-minutes-changed(self.text); }
+            }
+            Text {
+                text: "The end comes from the Duration tab; the breaks come from the Breaks tab.";
+                font-size: 13px;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: "Start now";
+                    clicked => { root.start-now(); }
+                }
+                Button {
+                    text: "Test mode";
+                    clicked => { root.start-test(); }
+                }
+            }
+            Text {
+                text: "Test mode lasts 5 to 10 minutes and you can cancel it at any time (R31).";
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.tab-index == 5: VerticalLayout {
+            spacing: 12px;
+            Text { text: "Schedules (R16, R18)"; font-size: 18px; }
+            ScrollView {
+                vertical-stretch: 1;
+                for s in root.sched-model: VerticalLayout {
+                    spacing: 4px;
+                    HorizontalLayout {
+                        Text { text: s.list; vertical-stretch: 0; }
+                        Rectangle {}
+                        Text { text: s.span; color: #9aa4b2; }
+                        Rectangle {}
+                        Text { text: s.repeat; color: #9aa4b2; }
+                    }
+                    Rectangle { background: #2a323c; height: 1px; }
+                }
+            }
+            Text {
+                text: "A new schedule takes the minutes of the Duration and Breaks tabs. A saved schedule is fixed, so the save cannot be undone.";
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: "New schedule";
+                    clicked => { root.do-new-schedule(); }
+                }
+            }
+        }
+
+        if root.tab-index == 6: VerticalLayout {
+            spacing: 12px;
+            Text { text: "Status (R42)"; font-size: 18px; }
+            CheckBox {
+                text: "Locked";
+                checked: root.status-row.locked;
+                enabled: false;
+            }
+            Text { text: "Trusted time: " + root.status-row.trusted; wrap: word-wrap; }
+            CheckBox {
+                text: "Time OK";
+                checked: root.status-row.time-ok;
+                enabled: false;
+            }
+            Text { text: "Active blocks: " + root.status-row.active; wrap: word-wrap; }
+            Text { text: "Scheduled: " + root.status-row.scheduled; wrap: word-wrap; }
+            Text { text: "In break: " + root.status-row.in-break; wrap: word-wrap; }
+        }
+    }
+
+    Text {
+        y: parent.height - 36px;
+        x: 16px;
+        text: root.message;
+        color: #d8b04a;
+        font-size: 14px;
+    }
+
+    if root.confirm-shown: Rectangle {
+        width: root.width;
+        height: root.height;
+        background: #00000056;
+        Rectangle {
+            width: 360px;
+            height: 150px;
+            background: #ffffff;
+            border-radius: 8px;
+            Text {
+                text: root.confirm-text;
+                color: #000000;
+                font-size: 18px;
+                y: 20px;
+                x: 16px;
+                width: parent.width - 32px;
+            }
+            HorizontalLayout {
+                y: parent.height - 56px;
+                x: 24px;
+                spacing: 16px;
+                width: parent.width - 48px;
+                Button {
+                    text: "Yes, lock it";
+                    clicked => { root.confirm(); }
+                }
+                Button {
+                    text: "Cancel";
+                    clicked => { root.cancel(); }
+                }
+            }
+        }
+    }
+}
