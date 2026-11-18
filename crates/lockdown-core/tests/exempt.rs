@@ -233,7 +233,7 @@ fn r45_system_exempt() {
         LINUX_INSTALL
     ));
     assert!(is_system_exempt(
-        &make("/opt/Lockdown/lockdown-service", "lockdown-service", 1),
+        &make("/opt/lockdown/lockdown-service", "lockdown-service", 1),
         Os::Linux,
         LINUX_INSTALL
     ));
