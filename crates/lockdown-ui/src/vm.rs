@@ -272,6 +272,13 @@ pub struct AppVM {
     /// The "Ends at" fields of the Start tab: an IST date (YYYY-MM-DD) and time (HH:MM).
     pub start_end_date: String,
     pub start_end_time: String,
+    /// The defaults of the Duration tab (issue 2 of UX round 3): the length (hours and
+    /// minutes) and the end (0 = Lasts, 1 = Until restart) that fill the Ends rows of the
+    /// Start tab and the new-schedule form when they change. View-model only: nothing of
+    /// it rides a Request, and it resets when the UI restarts.
+    pub def_lasts_h: String,
+    pub def_lasts_m: String,
+    pub def_end_kind: usize,
     /// The repeat picker of the Schedules tab (R46): 0 no repeat, 1 daily, 2 weekdays.
     pub repeat_kind: usize,
     /// The seven weekdays of the repeat, Monday first (R46).
@@ -342,6 +349,9 @@ impl AppVM {
             start_lasts_m: "0".to_string(),
             start_end_date: format!("{ey:04}-{emo:02}-{ed:02}"),
             start_end_time: format!("{:02}:{:02}", etod / 3_600_000, (etod % 3_600_000) / 60_000),
+            def_lasts_h: "4".to_string(),
+            def_lasts_m: "0".to_string(),
+            def_end_kind: 0,
             repeat_kind: 0,
             repeat_days: [true, true, true, true, true, false, false],
             repeat_until: default_repeat_until(now_millis()),
@@ -1154,6 +1164,32 @@ impl AppVM {
                 cancelled: false,
             },
         });
+    }
+
+    // ---- the Duration tab's defaults (issue 2 of UX round 3) ----
+
+    /// One change to the Duration tab's default length lands in both Ends rows at once:
+    /// the Start tab's Lasts and the new-schedule form's Lasts.
+    pub fn set_def_lasts_h(&mut self, s: String) {
+        self.def_lasts_h = s.clone();
+        self.start_lasts_h = s.clone();
+        self.sched_lasts_h = s;
+    }
+
+    pub fn set_def_lasts_m(&mut self, s: String) {
+        self.def_lasts_m = s.clone();
+        self.start_lasts_m = s.clone();
+        self.sched_lasts_m = s;
+    }
+
+    /// The Duration tab's default end (issue 2 of UX round 3): Lasts in both rows, or Until
+    /// restart in both. The rows' own "Ends at" kind is not a choice here; only the rows
+    /// themselves can pick it.
+    pub fn set_def_end_kind(&mut self, i: i32) {
+        self.def_end_kind = i.clamp(0, 1) as usize;
+        let kind = if self.def_end_kind == 1 { 2 } else { 0 };
+        self.start_end_kind = kind;
+        self.sched_end_kind = kind;
     }
 
     /// R31: test mode, 5 to 10 minutes. It can be cancelled, so it needs no confirm.
@@ -2008,6 +2044,28 @@ mod tests {
             empty.message
         );
         assert!(!empty.confirm_needed(), "nothing waits to be sent");
+    }
+
+    #[test]
+    fn r21_duration_defaults_fill_ends_rows() {
+        // The Duration tab's defaults (issue 2 of UX round 3): changing the default length
+        // fills the Lasts fields of the Start tab's Ends row and of the new-schedule form,
+        // and the default end switches both rows at once. View-model only.
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        vm.set_def_lasts_h("2".to_string());
+        vm.set_def_lasts_m("15".to_string());
+        assert_eq!(vm.start_lasts_h, "2");
+        assert_eq!(vm.start_lasts_m, "15");
+        assert_eq!(vm.sched_lasts_h, "2");
+        assert_eq!(vm.sched_lasts_m, "15");
+        assert_eq!(vm.def_end_kind, 0, "the default end opens on Lasts");
+        vm.set_def_end_kind(1);
+        assert_eq!(vm.start_end_kind, 2, "the Start tab switches to Until restart");
+        assert_eq!(vm.sched_end_kind, 2, "the new-schedule form switches too");
+        assert!(!vm.confirm_needed(), "a default change sends nothing");
+        vm.set_def_end_kind(0);
+        assert_eq!(vm.start_end_kind, 0, "and back to Lasts, both forms");
+        assert_eq!(vm.sched_end_kind, 0);
     }
 
     #[test]

@@ -148,6 +148,12 @@ export component LockdownUI inherits Window {
     in-out property <string> work-min;
     in-out property <string> break-min;
 
+    // Duration (issue 2 of UX round 3): the default length and the default end that fill
+    // the Ends rows of the Start tab and the new-schedule form when they change.
+    in-out property <string> duration-lasts-h;
+    in-out property <string> duration-lasts-m;
+    in-out property <int> duration-end-kind;
+
     // Start (R21, R31): the list picker, the Ends row of a start now (issue 1 of UX round
     // 3: Lasts, Ends at, or Until restart, like the new-schedule form), and the two buttons,
     // with the summary line of what the click will do (issue 4 of UX round 1).
@@ -216,6 +222,9 @@ export component LockdownUI inherits Window {
     callback remove-chrome(int);
     callback work-min-changed(string);
     callback break-min-changed(string);
+    callback duration-lasts-h-changed(string);
+    callback duration-lasts-m-changed(string);
+    callback duration-end-changed(int);
     callback start-end-changed(int);
     callback start-lasts-h-changed(string);
     callback start-lasts-m-changed(string);
@@ -487,19 +496,55 @@ export component LockdownUI inherits Window {
                     VerticalLayout {
                         spacing: 8px;
                         Heading { text: "Duration"; }
-                        // UX round 2, issue 1: a schedule keeps its end on the Schedules tab
-                        // and Start now keeps its minutes on the Start tab. This pane says
-                        // where the ends live, so no field here plays both parts.
-                        Text {
-                            text: "Every block gets its end where you make it.";
-                            font-size: 14px;
-                            color: Palette.foreground;
-                        }
-                        Text {
-                            text: "Start now lasts the minutes you give on the Start tab. A new schedule ends at the date and time you give there, lasts the hours and minutes you give, or waits until the next restart; the Schedules tab keeps those fields.";
-                            font-size: 12px;
-                            color: Palette.alternate-foreground;
+                        // UX round 3, issue 2: the defaults of every new block. A change
+                        // here fills the Ends rows of the Start tab and the new-schedule
+                        // form; each row can still pick its own end after.
+                        Muted {
+                            text: "These defaults fill the Ends rows of the Start tab and the new-schedule form.";
                             wrap: word-wrap;
+                        }
+                        Heading { text: "Default length"; }
+                        FieldRow {
+                            label: "Lasts";
+                            LineEdit {
+                                text <=> root.duration-lasts-h;
+                                min-width: 70px;
+                                max-width: 110px;
+                                placeholder-text: "hours";
+                                accepted => { root.duration-lasts-h-changed(self.text); }
+                                edited => { root.duration-lasts-h-changed(self.text); }
+                            }
+                            Text {
+                                text: "h,";
+                                font-size: 14px;
+                                color: Palette.foreground;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.duration-lasts-m;
+                                min-width: 70px;
+                                max-width: 110px;
+                                placeholder-text: "minutes";
+                                accepted => { root.duration-lasts-m-changed(self.text); }
+                                edited => { root.duration-lasts-m-changed(self.text); }
+                            }
+                            Text {
+                                text: "min";
+                                font-size: 14px;
+                                color: Palette.foreground;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { }
+                        }
+                        Heading { text: "Default end"; }
+                        FieldRow {
+                            label: "End";
+                            ComboBox {
+                                model: [ "Lasts", "Until restart" ];
+                                current-index <=> root.duration-end-kind;
+                                selected => { root.duration-end-changed(self.current-index); }
+                            }
+                            Rectangle { }
                         }
                         Rectangle { vertical-stretch: 1; }
                     }
