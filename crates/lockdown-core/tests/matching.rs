@@ -394,6 +394,63 @@ fn r43_protected_allow_keeps_path_rule() {
     ));
 }
 
+/// RT1-01: in a folder the user can write, only the exact entry itself is allowed.
+#[test]
+fn r30_helper_in_user_writable_folder_not_allowed() {
+    // Linux: a stranger the user dropped into the entry's private folder, different name
+    // and sha, is a user-writable file and never groups to the entry.
+    let e = sha(entry("/home/u/apps/rt1x/main"), "aa11");
+    let stranger = with_sha(writable(proc("/home/u/apps/rt1x/stranger")), "bb22");
+    assert!(!allow_entry_matches(&e, &stranger, LIN));
+    // A helper with no hash at all is not grouped either.
+    assert!(!allow_entry_matches(
+        &e,
+        &writable(proc("/home/u/apps/rt1x/stranger")),
+        LIN
+    ));
+    // The exact entry itself may still be allowed (R43 rule (a)) when its sha is equal.
+    assert!(allow_entry_matches(
+        &e,
+        &with_sha(writable(proc("/home/u/apps/rt1x/main")), "aa11"),
+        LIN
+    ));
+
+    // Windows: a helper in the entry's folder, user-writable, is not the app.
+    let e = pe(
+        entry("C:\\Users\\bob\\Tools\\MyApp\\app.exe"),
+        "App.exe",
+        "MyApp",
+    );
+    let helper = writable(with(
+        proc("C:\\Users\\bob\\Tools\\MyApp\\lib\\helper.exe"),
+        Some("helper.exe"),
+        Some("MyApp Helper"),
+    ));
+    assert!(!allow_entry_matches(&e, &helper, WIN));
+}
+
+/// R30: a helper whose own file is not user-writable still groups in a private folder.
+#[test]
+fn r30_helper_in_protected_folder_allowed() {
+    // Linux: /opt/foo is not shared, so its helper is the same app.
+    let e = entry("/opt/foo/foo");
+    assert!(allow_entry_matches(&e, &proc("/opt/foo/lib/helper"), LIN));
+    // Windows: the same grouping under the entry's folder.
+    let e = pe(
+        entry("C:\\Users\\bob\\Apps\\MyApp\\app.exe"),
+        "App.exe",
+        "MyApp",
+    );
+    assert!(allow_entry_matches(
+        &e,
+        &proc("C:\\Users\\bob\\Apps\\MyApp\\lib\\helper.exe"),
+        WIN
+    ));
+    // The shared-folder rule stands: helpers there never group.
+    let e = entry("/usr/bin/vim");
+    assert!(!allow_entry_matches(&e, &proc("/usr/bin/bash"), LIN));
+}
+
 #[test]
 fn r30_multiprocess_and_no_window() {
     // A helper of VS Code, deep in the install folder, is the same app (R30).

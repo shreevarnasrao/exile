@@ -74,7 +74,12 @@ fn pe_pair_eq(a: &Option<String>, b: &Option<String>) -> bool {
 
 /// R30 helper rule: the process runs from the entry's folder or a subfolder of it,
 /// and that folder is not shared. The entry's own exe always goes through rule (a).
+/// RT1-01: the attacker owns the folder they installed into, so a helper whose own
+/// file the user can write is never grouped; there only the exact entry allows.
 fn helper_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
+    if p.file_user_writable {
+        return false;
+    }
     if path_eq(&entry.path, &p.path, os) {
         return false;
     }
