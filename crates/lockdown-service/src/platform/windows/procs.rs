@@ -18,8 +18,8 @@ use sha2::{Digest, Sha256};
 use super::super::api::Platform;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FALSE,
-    INVALID_HANDLE_VALUE, LPARAM,
+    CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FALSE, TRUE,
+    INVALID_HANDLE_VALUE, HWND, LPARAM,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
@@ -36,7 +36,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetWindowLongPtrW, GetWindowTextLengthW,
-    GetWindowThreadProcessId, IsWindowVisible, ShowWindow, GWL_EXSTYLE, HWND, SW_MINIMIZE,
+    GetWindowThreadProcessId, IsWindowVisible, ShowWindow, GWL_EXSTYLE, SW_MINIMIZE,
     WS_EX_TOOLWINDOW,
 };
 
@@ -327,7 +327,7 @@ fn pe_string(path: &str, field: &str) -> Option<String> {
         return None;
     }
     let query = wide_string("\\VarFileInfo\\Translation");
-    let mut buf: *mut u8 = std::ptr::null_mut();
+    let buf: *mut u8 = std::ptr::null_mut();
     let mut blen: u32 = 0;
     let ok = unsafe {
         VerQueryValueW(
@@ -345,7 +345,7 @@ fn pe_string(path: &str, field: &str) -> Option<String> {
         "\\StringFileInfo\\{:04x}{:04x}\\{}",
         lang_cp[0], lang_cp[1], field
     ));
-    let mut buf: *mut u8 = std::ptr::null_mut();
+    let buf: *mut u8 = std::ptr::null_mut();
     let mut blen: u32 = 0;
     let ok = unsafe {
         VerQueryValueW(
