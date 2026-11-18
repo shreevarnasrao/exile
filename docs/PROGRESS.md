@@ -19,6 +19,8 @@ Merged into `dev`: T03 lists, T11 state, T18 ci-linux. The lead formatted the sk
 
 `scripts/ci-linux.sh dev` at `74609db` on an InstaBox VM: fmt ok, clippy ok, test ok, release build ok, r40 ok. Last line: `PASS 4 tests`.
 
+Merged next: T10 time (plus two lead regression fixes: non-ASCII `Date` header, NTP era 2036), T04 matching, T05 chrome, T06 exempt, T07 schedule. At `cd7cf04` on a VM: fmt ok, clippy ok, 24 core tests pass, 0 fail. Wave 2 started: T08 policy, T09 lock, T12 timesrc.
+
 Restarts: T05, T06, and T14 ended after about 20 seconds with no work (a Vibe provider stop, not a test failure). They were restarted; this does not count as an attempt.
 
 ## Step 2 of 6 done: the spec is frozen
