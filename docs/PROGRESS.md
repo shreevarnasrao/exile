@@ -86,3 +86,17 @@ Issues, most important first:
 8. The Status tab repeats names ("Focus, Focus, Only these") and shows no end time or time left.
 9. "Apps frozen by an allow list" is unclear.
 10. The Settings tab is cut off at the bottom (no scroll).
+
+## UX round 1 (19 Nov 2026): 7 of 10
+
+Screenshots: `docs/screens/round-1/`. Round 0's 11 issues are fixed: readable theme colors, no requirement ids, a fixed tab row, labelled fields, summary lines, the schedule table, compact rows, list kinds, live block rows with time left, clear restart text, Settings sections that scroll.
+
+Issues for round 2, most important first:
+
+1. A new schedule has no end of its own ("no end on the Duration tab yet"), and its summary says "to no end". The repeat's last date field has no label.
+2. The schedule table columns do not line up when a row has a long repeat text.
+3. Dates are long ISO text ("2026-11-19 4:58 AM"). Friendlier: "Today 4:58 AM", "Thu 19 Nov, 4:58 AM"; say IST once per tab.
+4. Start now and Test mode look the same; Start now should be the main (accent) button.
+5. Text sizes are mixed on the Status tab (12 px and 14 px); "Notices" heading differs from the other headings.
+6. Lists: "Add recent app" uses the path field; it should pick from the recent apps.
+7. Settings: "When a blocked app starts" repeats its own label; an empty gap in the Chrome section.
