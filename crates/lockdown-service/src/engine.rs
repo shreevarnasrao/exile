@@ -1,0 +1,954 @@
+//! The engine (T19): trusted time, the tick loop, the blocking decisions' OS actions, state
+//! transitions as notification events (R14), and the tampered flag (R35).
+//!
+//! No OS calls here. Everything OS-specific comes through the `Platform` trait, so every test in
+//! this file runs on any machine against a `FakePlatform`.
+
+#![allow(dead_code)] // used by the pipe server and the runner loop (T19, T23)
+
+use std::collections::BTreeSet;
+
+use lockdown_core::enforce::{self, Action};
+use lockdown_core::exempt::is_system_exempt;
+use lockdown_core::ipc;
+use lockdown_core::lock;
+use lockdown_core::model::{AppEntry, EndRule, Millis, Os, ProcessInfo, Schedule, State};
+use lockdown_core::policy::PolicyInput;
+use lockdown_core::schedule;
+use lockdown_core::time::{self, Anchor};
+
+use crate::platform::api::Platform;
+use crate::store::{LoadResult, Store};
+
+/// Trusted time must be refreshed at least this often on the monotonic clock (R24).
+const REFRESH_MS: Millis = 600_000;
+/// A monotonic jump of more than this between two ticks means the machine woke up (R27).
+const JUMP_MS: Millis = 30_000;
+/// The trusted instant is saved to the store about once a minute (R27).
+const SAVE_PERIOD_MS: Millis = 60_000;
+/// At most 50 recent apps are kept (R3).
+const MAX_RECENT: usize = 50;
+
+/// One notification-worthy change. The runner shows a notice only when the matching notify flag
+/// is on (R14); the event is emitted either way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    BlockStarted { id: String },
+    BlockEnded { id: String },
+    BreakStarted { id: String },
+    BreakEnded { id: String },
+    TimeSynced,
+    Tampered,
+}
+
+/// The enforcing state machine: state + trusted time + the platform's answers.
+pub struct Engine<P: Platform> {
+    pub platform: P,
+    pub state: State,
+    anchor: Option<Anchor>,
+    pub(crate) store: Store,
+    /// True when the store reported a tampered state on open (R35). Loosening changes are refused
+    /// until the session ends.
+    pub(crate) tampered: bool,
+    install_dir: String,
+    chrome_hashes: Vec<String>,
+    /// Monotonic time of the last tick; -1 before the first tick.
+    last_tick_mono: i64,
+    /// Schedule ids whose block was running at the last tick, for the event transitions (R14).
+    prev_enforcing: BTreeSet<String>,
+    /// Schedule ids that were in a break at the last tick.
+    prev_break: BTreeSet<String>,
+    /// Monotonic time of the last periodic save of `last_trusted`.
+    last_saved_trusted: i64,
+    /// R47: the dev-only fixture scope. From `dev_scope_from_env`, settable by tests.
+    #[cfg(feature = "dev-escape")]
+    scope: Option<String>,
+}
+
+impl<P: Platform> Engine<P> {
+    /// Build the engine from what the store loaded. `Tampered` starts from `State::default()` with
+    /// the tampered flag on (R35).
+    pub fn new(mut platform: P, store: Store, load: LoadResult, install_dir: &str) -> Engine<P> {
+        let (state, tampered) = match load {
+            LoadResult::Fresh => (State::default(), false),
+            LoadResult::Loaded(state) => (state, false),
+            LoadResult::Tampered => (State::default(), true),
+        };
+        let chrome_hashes = platform.chrome_hashes();
+        #[cfg(feature = "dev-escape")]
+        let engine = Engine {
+            platform,
+            state,
+            anchor: None,
+            store,
+            tampered,
+            install_dir: install_dir.to_string(),
+            chrome_hashes,
+            last_tick_mono: -1,
+            prev_enforcing: BTreeSet::new(),
+            prev_break: BTreeSet::new(),
+            last_saved_trusted: 0,
+            scope: dev_scope_from_env(),
+        };
+        #[cfg(not(feature = "dev-escape"))]
+        let engine = Engine {
+            platform,
+            state,
+            anchor: None,
+            store,
+            tampered,
+            install_dir: install_dir.to_string(),
+            chrome_hashes,
+            last_tick_mono: -1,
+            prev_enforcing: BTreeSet::new(),
+            prev_break: BTreeSet::new(),
+            last_saved_trusted: 0,
+        };
+        engine
+    }
+
+    /// R47: set the dev-only test scope (the folder prefix the engine acts on). Release builds and
+    /// feature-less builds have no scope at all; the env-var wiring lives in `dev_scope_from_env`.
+    #[cfg(feature = "dev-escape")]
+    pub fn set_scope(&mut self, scope: Option<String>) {
+        self.scope = scope;
+    }
+
+    /// Trusted now (R24, R25, R27): the anchor plus monotonic elapsed, floored by the last trusted
+    /// instant ever saved. `None` while there is no anchor for this boot.
+    pub(crate) fn trusted_now(&self) -> Option<Millis> {
+        time::now(
+            self.anchor.as_ref(),
+            self.platform.mono_ms(),
+            &self.platform.boot_id(),
+            self.state.last_trusted,
+        )
+    }
+
+    /// Store a freshly combined time anchor. Bumps `state.last_trusted` upward and saves it; a
+    /// failed save keeps the in-memory value, the periodic save retries soon. Emits `TimeSynced`
+    /// when trusted time becomes available (it was not available at this call).
+    pub fn set_anchor(&mut self, a: Anchor) -> Vec<Event> {
+        let before = self.trusted_now();
+        self.anchor = Some(a);
+        let now = self.trusted_now();
+        let mut events = Vec::new();
+        if before.is_none() && now.is_some() {
+            events.push(Event::TimeSynced);
+        }
+        if let Some(t) = now {
+            match self.state.last_trusted {
+                Some(old) if old >= t => {}
+                _ => {
+                    let old = self.state.last_trusted;
+                    self.state.last_trusted = Some(t);
+                    if self.store.save(&self.state).is_err() {
+                        self.state.last_trusted = old;
+                    }
+                }
+            }
+        }
+        events
+    }
+
+    /// True when the runner must refresh trusted time (R24, R27): no anchor for this boot, the
+    /// last refresh more than 10 minutes ago on the monotonic clock, or more than 30 s of
+    /// monotonic time since the last tick (resume from sleep). Call before the next tick.
+    pub fn needs_time(&self) -> bool {
+        let mono = self.platform.mono_ms();
+        let Some(anchor) = &self.anchor else {
+            return true;
+        };
+        if anchor.boot_id != self.platform.boot_id() {
+            return true;
+        }
+        if mono - anchor.mono > REFRESH_MS {
+            return true;
+        }
+        // A jump between two ticks: sleep or hibernate, never the PC clock (R27).
+        self.last_tick_mono >= 0 && mono - self.last_tick_mono > JUMP_MS
+    }
+
+    /// One loop step: snapshot, plan, act, update the recent list, emit events on transitions,
+    /// and save the trusted instant about once a minute. Never reads SystemTime (R25).
+    pub fn tick(&mut self) -> Vec<Event> {
+        let mono = self.platform.mono_ms();
+        let first_tick = self.last_tick_mono < 0;
+        self.last_tick_mono = mono;
+
+        let mut events = Vec::new();
+        if first_tick && self.tampered {
+            events.push(Event::Tampered);
+        }
+
+        let boot_id = self.platform.boot_id();
+        let os = self.platform.os();
+        let now = self.trusted_now();
+        let mut procs = self.platform.snapshot();
+        self.apply_scope(&mut procs);
+
+        let actions = {
+            let input = self.policy_input(now, &boot_id);
+            enforce::plan(&input, &procs)
+        };
+        for action in actions {
+            match action {
+                // R12: minimize a windowed app; when it has no window, close it.
+                Action::Minimize(pid) => {
+                    if !self.platform.minimize(pid) {
+                        self.platform.kill(pid);
+                    }
+                }
+                Action::Kill(pid) => {
+                    self.platform.kill(pid);
+                }
+            }
+        }
+
+        self.update_recent(&procs, os);
+
+        // Events fire on set transitions, flags or not; the runner checks the notify flags (R14).
+        // A running break does not end the block (R9), so block events follow the occurrence.
+        let active = self.active_ids(now, &boot_id);
+        let in_break = self.break_ids(now);
+        for id in active.difference(&self.prev_enforcing) {
+            events.push(Event::BlockStarted {
+                id: id.clone(),
+            });
+        }
+        for id in self.prev_enforcing.difference(&active) {
+            events.push(Event::BlockEnded { id: id.clone() });
+        }
+        for id in in_break.difference(&self.prev_break) {
+            events.push(Event::BreakStarted {
+                id: id.clone(),
+            });
+        }
+        for id in self.prev_break.difference(&in_break) {
+            events.push(Event::BreakEnded { id: id.clone() });
+        }
+        self.prev_enforcing = active;
+        self.prev_break = in_break;
+
+        self.periodic_save(mono, now);
+        events
+    }
+
+    /// The current status for the UI (R34): locked, enforcing and break ids, time health.
+    pub fn status(&self) -> ipc::Status {
+        let boot_id = self.platform.boot_id();
+        let now = self.trusted_now();
+        ipc::Status {
+            state: self.state.clone(),
+            trusted_now: now,
+            locked: lock::is_locked(&self.state, now, &boot_id)
+                || (self.tampered && !self.state.schedules.is_empty()),
+            enforcing_ids: self.active_ids(now, &boot_id).into_iter().collect(),
+            in_break_ids: self.break_ids(now).into_iter().collect(),
+            time_ok: now.is_some(),
+            tampered: self.tampered,
+        }
+    }
+
+    pub(crate) fn policy_input<'a>(&'a self, now: Option<Millis>, boot_id: &'a str) -> PolicyInput<'a> {
+        PolicyInput {
+            state: &self.state,
+            now,
+            boot_id,
+            os: self.platform.os(),
+            install_dir: &self.install_dir,
+            chrome_hashes: &self.chrome_hashes,
+        }
+    }
+
+    /// R47 and the T19 addendum: with the scope set, only processes under the fixture folder are
+    /// acted on, and those get session 1, so session-0 fixture processes are enforced.
+    #[cfg(feature = "dev-escape")]
+    fn apply_scope(&self, procs: &mut Vec<ProcessInfo>) {
+        let Some(scope) = self.scope.as_deref() else {
+            return;
+        };
+        procs.retain(|p| p.path.starts_with(scope));
+        for p in procs.iter_mut() {
+            p.session = 1;
+        }
+    }
+
+    #[cfg(not(feature = "dev-escape"))]
+    fn apply_scope(&self, _procs: &mut Vec<ProcessInfo>) {}
+
+    /// R3: windowed, non-exempt processes of a user session, newest first (the snapshot order is
+    /// newest first), unique by path, at most 50. Apps seen earlier that are closed now stay at
+    /// the back until the list is full.
+    fn update_recent(&mut self, procs: &[ProcessInfo], os: Os) {
+        let mut recent: Vec<AppEntry> = Vec::new();
+        for p in procs {
+            if !p.has_window || p.session == 0 || is_system_exempt(p, os, &self.install_dir) {
+                continue;
+            }
+            if recent.iter().any(|e| e.path == p.path) {
+                continue;
+            }
+            if recent.len() >= MAX_RECENT {
+                break;
+            }
+            recent.push(AppEntry {
+                path: p.path.clone(),
+                name: p.name.clone(),
+                original_filename: p.original_filename.clone(),
+                product_name: p.product_name.clone(),
+                sha256: p.sha256.clone(),
+            });
+        }
+        let old = std::mem::take(&mut self.state.recent);
+        for entry in old {
+            if recent.len() >= MAX_RECENT {
+                break;
+            }
+            if recent.iter().any(|e| e.path == entry.path) {
+                continue;
+            }
+            recent.push(entry);
+        }
+        self.state.recent = recent;
+    }
+
+    /// Schedule ids whose block is running now: an occurrence that has not ended. With no trusted
+    /// time the same fail-closed answer the policy enforces with (R26, R27); a running break does
+    /// not end the occurrence (R9).
+    fn active_ids(&self, now: Option<Millis>, boot_id: &str) -> BTreeSet<String> {
+        self.state
+            .schedules
+            .iter()
+            .filter(|s| block_active(s, now, boot_id))
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    /// Schedule ids in a break right now. Unknown with no trusted time: no break events then.
+    fn break_ids(&self, now: Option<Millis>) -> BTreeSet<String> {
+        match now {
+            Some(t) => self
+                .state
+                .schedules
+                .iter()
+                .filter(|s| !s.cancelled && schedule::in_break(s, t))
+                .map(|s| s.id.clone())
+                .collect(),
+            None => BTreeSet::new(),
+        }
+    }
+
+    /// About once a minute of monotonic time, save `last_trusted` — only ever upward (R27).
+    fn periodic_save(&mut self, mono: i64, now: Option<Millis>) {
+        if mono - self.last_saved_trusted < SAVE_PERIOD_MS {
+            return;
+        }
+        self.last_saved_trusted = mono;
+        let Some(t) = now else {
+            return;
+        };
+        match self.state.last_trusted {
+            Some(old) if old >= t => {}
+            _ => {
+                let old = self.state.last_trusted;
+                self.state.last_trusted = Some(t);
+                if self.store.save(&self.state).is_err() {
+                    self.state.last_trusted = old;
+                }
+            }
+        }
+    }
+}
+
+/// True when the block is running (an occurrence that has not ended, break minutes included).
+/// With no trusted time (R26, R27) the block stays on unless it is provably over, like the
+/// policy's `now_unknown_enforcing`.
+fn block_active(s: &Schedule, now: Option<Millis>, boot_id: &str) -> bool {
+    if s.cancelled {
+        return false;
+    }
+    match now {
+        Some(t) => schedule::is_in_occurrence(s, t, boot_id),
+        None => {
+            !s.test_mode
+                && match &s.end {
+                    EndRule::At { .. } => true,
+                    EndRule::UntilRestart { boot_id: saved } => saved == boot_id,
+                }
+        }
+    }
+}
+
+/// R47: the dev-only fixture folders for a scoped debug build.
+#[cfg(feature = "dev-escape")]
+pub const DEV_SCOPE_WIN: &str = r"C:\lockdown-test\fixtures\";
+#[cfg(feature = "dev-escape")]
+pub const DEV_SCOPE_LINUX: &str = "/var/lib/lockdown-test/fixtures/";
+
+/// The env var carrying the dev scope. The name appears only here: release builds never compile
+/// this function.
+#[cfg(feature = "dev-escape")]
+pub const DEV_SCOPE_ENV: &str = "LOCKDOWN_DEV_ESCAPE";
+
+#[cfg(feature = "dev-escape")]
+fn dev_scope_from_env() -> Option<String> {
+    let raw = std::env::var(DEV_SCOPE_ENV).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// The shared test fixtures: a fake platform, process and schedule makers, store helpers.
+#[cfg(test)]
+pub(crate) mod testutil {
+    use super::{Anchor, Engine, Millis};
+    use crate::platform::api::Platform;
+    use crate::store::{LoadResult, Store};
+    use lockdown_core::model::{
+        AppEntry, AppList, Breaks, EndRule, ListKind, Os, ProcessInfo, Schedule, State,
+    };
+
+    pub(crate) const T0: Millis = 1_700_000_000_000;
+    pub(crate) const MIN: Millis = 60_000;
+    pub(crate) const DAY: Millis = 86_400_000;
+    pub(crate) const BOOT1: &str = "boot-1";
+    pub(crate) const BOOT2: &str = "boot-2";
+    pub(crate) const INSTALL: &str = "/usr/libexec/lockdown";
+
+    /// A settable platform: the process list, the monotonic reading, the boot id, a PC clock the
+    /// engine must ignore, and logs of the minimize and kill calls.
+    pub(crate) struct FakePlatform {
+        pub os: Os,
+        pub procs: Vec<ProcessInfo>,
+        pub mono: i64,
+        pub boot: String,
+        /// Never read by the engine (R25); a test changes it to prove that.
+        pub pc_clock: i64,
+        pub chrome: Vec<String>,
+        pub minimized: Vec<u32>,
+        pub killed: Vec<u32>,
+    }
+
+    impl FakePlatform {
+        pub(crate) fn new(os: Os, boot: &str) -> FakePlatform {
+            FakePlatform {
+                os,
+                procs: Vec::new(),
+                mono: 10_000,
+                boot: boot.to_string(),
+                pc_clock: T0,
+                chrome: Vec::new(),
+                minimized: Vec::new(),
+                killed: Vec::new(),
+            }
+        }
+    }
+
+    impl Platform for FakePlatform {
+        fn os(&self) -> Os {
+            self.os
+        }
+        fn snapshot(&mut self) -> Vec<ProcessInfo> {
+            self.procs.clone()
+        }
+        fn minimize(&mut self, pid: u32) -> bool {
+            let has_window = self.procs.iter().any(|p| p.pid == pid && p.has_window);
+            self.minimized.push(pid);
+            has_window
+        }
+        fn kill(&mut self, pid: u32) -> bool {
+            self.killed.push(pid);
+            true
+        }
+        fn mono_ms(&self) -> i64 {
+            self.mono
+        }
+        fn boot_id(&self) -> String {
+            self.boot.clone()
+        }
+        fn chrome_hashes(&mut self) -> Vec<String> {
+            self.chrome.clone()
+        }
+    }
+
+    pub(crate) fn proc(pid: u32, path: &str) -> ProcessInfo {
+        let name = path.rsplit('/').next().unwrap_or(path).to_string();
+        ProcessInfo {
+            pid,
+            ppid: 1,
+            path: path.to_string(),
+            name,
+            original_filename: None,
+            product_name: None,
+            sha256: None,
+            session: 1,
+            has_window: true,
+            file_user_writable: false,
+            cmdline: Vec::new(),
+        }
+    }
+
+    pub(crate) fn windowless(mut p: ProcessInfo) -> ProcessInfo {
+        p.has_window = false;
+        p
+    }
+
+    pub(crate) fn session0(mut p: ProcessInfo) -> ProcessInfo {
+        p.session = 0;
+        p
+    }
+
+    pub(crate) fn app(path: &str) -> AppEntry {
+        let name = path.rsplit('/').next().unwrap_or(path).to_string();
+        AppEntry {
+            path: path.to_string(),
+            name,
+            original_filename: None,
+            product_name: None,
+            sha256: None,
+        }
+    }
+
+    pub(crate) fn list(id: &str, kind: ListKind, paths: &[&str]) -> AppList {
+        AppList {
+            id: id.to_string(),
+            name: id.to_string(),
+            kind,
+            apps: paths.iter().map(|p| app(p)).collect(),
+        }
+    }
+
+    pub(crate) fn allow_list(id: &str, paths: &[&str]) -> AppList {
+        list(id, ListKind::Allow, paths)
+    }
+
+    pub(crate) fn block_list(id: &str, paths: &[&str]) -> AppList {
+        list(id, ListKind::Block, paths)
+    }
+
+    pub(crate) fn at_schedule(id: &str, list_id: &str, start: Millis, end: Millis) -> Schedule {
+        Schedule {
+            id: id.to_string(),
+            list_id: list_id.to_string(),
+            start,
+            end: EndRule::At { end },
+            repeat: None,
+            breaks: None,
+            test_mode: false,
+            cancelled: false,
+        }
+    }
+
+    pub(crate) fn at_breaks_schedule(
+        id: &str,
+        list_id: &str,
+        start: Millis,
+        end: Millis,
+        work_min: u32,
+        break_min: u32,
+    ) -> Schedule {
+        let mut s = at_schedule(id, list_id, start, end);
+        s.breaks = Some(Breaks { work_min, break_min });
+        s
+    }
+
+    pub(crate) fn until_restart_schedule(
+        id: &str,
+        list_id: &str,
+        start: Millis,
+        boot_id: &str,
+    ) -> Schedule {
+        Schedule {
+            id: id.to_string(),
+            list_id: list_id.to_string(),
+            start,
+            end: EndRule::UntilRestart {
+                boot_id: boot_id.to_string(),
+            },
+            repeat: None,
+            breaks: None,
+            test_mode: false,
+            cancelled: false,
+        }
+    }
+
+    /// A platform with the given process set, on Linux, for the given boot.
+    pub(crate) fn linux_platform(boot: &str, procs: Vec<ProcessInfo>) -> FakePlatform {
+        let mut fake = FakePlatform::new(Os::Linux, boot);
+        fake.procs = procs;
+        fake
+    }
+
+    /// Open the store in `dir` (the tests assert the `LoadResult` themselves).
+    pub(crate) fn open_store(dir: &std::path::Path) -> (Store, LoadResult) {
+        Store::open(dir).expect("open the store")
+    }
+
+    /// Write a state into a fresh store directory, as a previous run would have saved it.
+    pub(crate) fn save_seed(dir: &std::path::Path, seed: impl FnOnce(&mut State)) {
+        let (store, _) = Store::open(dir).expect("open a fresh store");
+        let mut state = State::default();
+        seed(&mut state);
+        store.save(&state).expect("save the seeded state");
+    }
+
+    /// Set the anchor at the platform's current monotonic reading (fake time: call directly).
+    pub(crate) fn anchor_now(e: &mut Engine<FakePlatform>, utc: Millis) {
+        let anchor = Anchor {
+            utc,
+            mono: e.platform.mono,
+            boot_id: e.platform.boot.clone(),
+        };
+        e.set_anchor(anchor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::testutil::*;
+    use lockdown_core::model::BlockAction;
+
+    fn engine_with(dir: &std::path::Path, boot: &str, procs: Vec<ProcessInfo>) -> Engine<FakePlatform> {
+        let (store, load) = open_store(dir);
+        assert!(matches!(load, LoadResult::Loaded(_)));
+        Engine::new(linux_platform(boot, procs), store, load, INSTALL)
+    }
+
+    /// R37: an allowlist block keeps killing a non-listed app with no client ever connected.
+    #[test]
+    fn r37_enforce_without_ui() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/apps/ide"]));
+            st.schedules.push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
+            st.last_trusted = Some(T0);
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(3, "/home/u/apps/game")]);
+        anchor_now(&mut e, T0);
+
+        let events = e.tick();
+
+        assert_eq!(e.platform.killed, vec![3]);
+        assert!(e.platform.minimized.is_empty());
+        assert!(e.status().locked);
+        assert!(events.contains(&Event::BlockStarted {
+            id: "s1".to_string()
+        }));
+    }
+
+    /// R12: with the Minimize setting a windowed app is minimized; a windowless app is closed.
+    #[test]
+    fn r12_minimize_or_close() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/apps/ide"]));
+            st.schedules.push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
+            st.settings.action = BlockAction::Minimize;
+            st.last_trusted = Some(T0);
+        });
+        let mut e = engine_with(
+            &dir,
+            BOOT1,
+            vec![proc(1, "/home/u/apps/game"), windowless(proc(2, "/home/u/apps/ghost"))],
+        );
+        anchor_now(&mut e, T0);
+
+        e.tick();
+
+        assert_eq!(e.platform.minimized, vec![1]);
+        assert_eq!(e.platform.killed, vec![2]);
+    }
+
+    /// R24: between checks the trusted time moves with the monotonic clock, never the PC clock.
+    #[test]
+    fn r24_monotonic_between_checks() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let (store, load) = open_store(tmp.path());
+        assert!(matches!(load, LoadResult::Fresh));
+        let mut e = Engine::new(
+            linux_platform(BOOT1, Vec::new()),
+            store,
+            load,
+            INSTALL,
+        );
+        e.set_anchor(Anchor {
+            utc: T0,
+            mono: 1_000,
+            boot_id: BOOT1.to_string(),
+        });
+
+        e.platform.mono = 1_000 + 600_000;
+
+        assert_eq!(e.trusted_now(), Some(T0 + 600_000));
+        // The 10-minute refresh is now due.
+        assert!(e.needs_time());
+    }
+
+    /// R25: a change of the PC clock changes nothing in tick or status.
+    #[test]
+    fn r25_clock_change_ignored() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/apps/ide"]));
+            st.schedules.push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
+            st.last_trusted = Some(T0);
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(5, "/home/u/apps/game")]);
+        anchor_now(&mut e, T0);
+        assert_eq!(e.tick(), vec![Event::BlockStarted {
+            id: "s1".to_string()
+        }]);
+        assert_eq!(e.status().trusted_now, Some(T0));
+
+        // +1 year on the PC clock; monotonic time moves one normal minute.
+        e.platform.pc_clock += 365 * DAY;
+        e.platform.mono += MIN;
+        e.tick();
+
+        assert_eq!(e.status().trusted_now, Some(T0 + MIN));
+        assert_eq!(e.platform.killed, vec![5, 5]);
+    }
+
+    /// R26: with no trusted time a long-past timer block still enforces, and the saved
+    /// `last_trusted` keeps the trusted time from going back.
+    #[test]
+    fn r26_offline_does_not_end_early() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/apps/ide"]));
+            // Started two days ago, ended yesterday: long past by any clock.
+            st.schedules
+                .push(at_schedule("s1", "l1", T0 - 2 * DAY, T0 - DAY));
+            st.last_trusted = Some(T0);
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(7, "/home/u/apps/game")]);
+        // The PC clock claims a time long past the end; the engine does not read it.
+        e.platform.pc_clock = T0 + 10 * DAY;
+
+        e.tick();
+        assert_eq!(e.platform.killed, vec![7]);
+        let status = e.status();
+        assert!(status.locked);
+        assert!(!status.time_ok);
+
+        // An anchor that claims an earlier instant cannot move trusted time back (R27 floor).
+        e.set_anchor(Anchor {
+            utc: T0 - 3_600_000,
+            mono: e.platform.mono,
+            boot_id: BOOT1.to_string(),
+        });
+        assert_eq!(e.trusted_now(), Some(T0));
+    }
+
+    /// R27: a block outlives a reboot; the end depends on trusted time only.
+    #[test]
+    fn r27_survive_reboot() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/apps/ide"]));
+            st.schedules.push(at_schedule("s30", "l1", T0, T0 + 30 * MIN));
+        });
+        let mut plat = linux_platform(BOOT1, vec![proc(7, "/home/u/apps/game")]);
+        plat.mono = 1_000;
+        let (store, load) = open_store(&dir);
+        let mut a = Engine::new(plat, store, load, INSTALL);
+        a.set_anchor(Anchor {
+            utc: T0,
+            mono: 1_000,
+            boot_id: BOOT1.to_string(),
+        });
+        a.tick();
+        assert_eq!(a.platform.killed, vec![7]);
+
+        // Reboot: a new boot id, the monotonic clock near zero, no anchor yet.
+        let mut plat = linux_platform(BOOT2, vec![proc(7, "/home/u/apps/game")]);
+        plat.mono = 500;
+        let (store, load) = open_store(&dir);
+        assert!(matches!(load, LoadResult::Loaded(_)));
+        let mut b = Engine::new(plat, store, load, INSTALL);
+        let status = b.status();
+        assert!(status.locked);
+        assert!(status.enforcing_ids.contains(&"s30".to_string()));
+        assert!(!status.time_ok);
+        b.tick();
+        assert_eq!(b.platform.killed, vec![7]);
+
+        // An anchor before the end: still enforcing.
+        b.set_anchor(Anchor {
+            utc: T0 + 10 * MIN,
+            mono: 500,
+            boot_id: BOOT2.to_string(),
+        });
+        assert!(b.status().enforcing_ids.contains(&"s30".to_string()));
+        b.tick();
+        assert_eq!(b.platform.killed, vec![7, 7]);
+
+        // An anchor past the end: the block is over.
+        b.set_anchor(Anchor {
+            utc: T0 + 31 * MIN,
+            mono: 500,
+            boot_id: BOOT2.to_string(),
+        });
+        let status = b.status();
+        assert!(!status.locked);
+        assert!(status.enforcing_ids.is_empty());
+        b.tick();
+        assert_eq!(b.platform.killed, vec![7, 7]);
+
+        // A 60 s monotonic jump between ticks asks for a time refresh.
+        b.platform.mono += 60_000;
+        assert!(b.needs_time());
+    }
+
+    /// R8: an until-restart block from boot one does not enforce on boot two.
+    #[test]
+    fn r08_until_restart() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/apps/ide"]));
+            st.schedules
+                .push(until_restart_schedule("s8", "l1", T0, BOOT1));
+        });
+        let mut a = engine_with(&dir, BOOT1, vec![proc(9, "/home/u/apps/game")]);
+        anchor_now(&mut a, T0);
+        a.tick();
+        assert_eq!(a.platform.killed, vec![9]);
+
+        let mut b = engine_with(&dir, BOOT2, vec![proc(9, "/home/u/apps/game")]);
+        assert!(!b.status().locked);
+        b.tick();
+        assert!(b.platform.killed.is_empty());
+        assert!(b.status().enforcing_ids.is_empty());
+    }
+
+    /// R9: during the break minute nothing is enforced; after it enforcement resumes, with
+    /// BreakStarted and BreakEnded events.
+    #[test]
+    fn r09_break_pauses_enforcement() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/apps/ide"]));
+            st.schedules.push(at_breaks_schedule(
+                "s9", "l1", T0, T0 + 10 * MIN, 1, 1,
+            ));
+            st.last_trusted = Some(T0);
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(11, "/home/u/apps/game")]);
+        anchor_now(&mut e, T0);
+
+        // First work minute: enforced.
+        let events = e.tick();
+        assert_eq!(e.platform.killed, vec![11]);
+        assert!(events.contains(&Event::BlockStarted {
+            id: "s9".to_string()
+        }));
+
+        // 90 s in: the break minute. Nothing is killed.
+        e.platform.mono += 90_000;
+        let events = e.tick();
+        assert_eq!(e.platform.killed.len(), 1);
+        assert!(e.status().in_break_ids.contains(&"s9".to_string()));
+        assert!(events.contains(&Event::BreakStarted {
+            id: "s9".to_string()
+        }));
+
+        // 150 s in: work again. Killed, and the break has ended.
+        e.platform.mono += 60_000;
+        let events = e.tick();
+        assert_eq!(e.platform.killed, vec![11, 11]);
+        assert!(e.status().in_break_ids.is_empty());
+        assert!(events.contains(&Event::BreakEnded {
+            id: "s9".to_string()
+        }));
+    }
+
+    /// R3: windowed non-exempt processes become recent apps, newest first, at most 50; exempt,
+    /// session-0 and windowless processes never appear.
+    #[test]
+    fn r03_add_recent_app() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.recent.push(app("/home/u/apps/old-app"));
+        });
+        let mut procs = vec![
+            proc(11, "/home/u/apps/game"),        // newest windowed app
+            proc(12, "/home/u/apps/game"),        // second window, same path
+            proc(13, "/usr/bin/gnome-shell"),     // system exempt
+            session0(proc(14, "/home/u/apps/hidden")),
+            windowless(proc(15, "/home/u/apps/headless")),
+        ];
+        for i in 0..55 {
+            procs.push(proc(100 + u32::try_from(i).expect("pid fits"), &format!("/home/u/apps/app-{i:02}")));
+        }
+        let mut e = engine_with(&dir, BOOT1, procs);
+
+        e.tick();
+
+        // 56 fresh candidates, capped at 50: nothing spills, the old app is pushed out.
+        let recent = &e.state.recent;
+        assert_eq!(recent.len(), 50);
+        assert_eq!(recent[0], app("/home/u/apps/game"));
+        assert_eq!(recent[1], app("/home/u/apps/app-00"));
+        assert!(!recent.iter().any(|a| a.path == "/usr/bin/gnome-shell"));
+        assert!(!recent.iter().any(|a| a.path == "/home/u/apps/hidden"));
+        assert!(!recent.iter().any(|a| a.path == "/home/u/apps/headless"));
+        assert!(!recent.iter().any(|a| a.path == "/home/u/apps/old-app"));
+
+        // Apps seen earlier stay in the list after they stop, behind the running ones (R3).
+        e.platform.procs.truncate(1);
+        e.tick();
+        let recent = &e.state.recent;
+        assert_eq!(recent[0], app("/home/u/apps/game"));
+        assert!(recent
+            .iter()
+            .any(|a| a.path == "/home/u/apps/app-48"));
+    }
+
+    /// R47 (lead addendum): with the dev scope set, a session-0 process under the scope is
+    /// enforced, and a process outside the scope is never touched.
+    #[cfg(feature = "dev-escape")]
+    #[test]
+    fn r47_test_scope_debug_only() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list(
+                "l1",
+                &["/var/lib/lockdown-test/fixtures/allowed"],
+            ));
+            st.schedules.push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
+            st.last_trusted = Some(T0);
+        });
+        let mut e = engine_with(
+            &dir,
+            BOOT1,
+            vec![
+                session0(proc(21, "/var/lib/lockdown-test/fixtures/game")),
+                proc(22, "/usr/bin/outside-game"),
+            ],
+        );
+        e.set_scope(Some(DEV_SCOPE_LINUX.to_string()));
+        anchor_now(&mut e, T0);
+
+        e.tick();
+
+        // The in-scope session-0 process was forced to session 1 and killed.
+        assert_eq!(e.platform.killed, vec![21]);
+        // The outside-scope process would be blocked but is never touched.
+        assert!(!e.platform.killed.contains(&22));
+        assert!(!e.platform.minimized.contains(&22));
+    }
+}
