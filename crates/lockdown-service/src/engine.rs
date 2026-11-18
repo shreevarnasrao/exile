@@ -625,11 +625,11 @@ mod tests {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
-            st.lists.push(allow_list("l1", &["/home/u/apps/ide"]));
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
             st.schedules.push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
             st.last_trusted = Some(T0);
         });
-        let mut e = engine_with(&dir, BOOT1, vec![proc(3, "/home/u/apps/game")]);
+        let mut e = engine_with(&dir, BOOT1, vec![proc(3, "/opt/games/game")]);
         anchor_now(&mut e, T0);
 
         let events = e.tick();
@@ -648,7 +648,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
-            st.lists.push(allow_list("l1", &["/home/u/apps/ide"]));
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
             st.schedules.push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
             st.settings.action = BlockAction::Minimize;
             st.last_trusted = Some(T0);
@@ -656,7 +656,7 @@ mod tests {
         let mut e = engine_with(
             &dir,
             BOOT1,
-            vec![proc(1, "/home/u/apps/game"), windowless(proc(2, "/home/u/apps/ghost"))],
+            vec![proc(1, "/opt/games/game"), windowless(proc(2, "/opt/games/ghost"))],
         );
         anchor_now(&mut e, T0);
 
@@ -697,11 +697,11 @@ mod tests {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
-            st.lists.push(allow_list("l1", &["/home/u/apps/ide"]));
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
             st.schedules.push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
             st.last_trusted = Some(T0);
         });
-        let mut e = engine_with(&dir, BOOT1, vec![proc(5, "/home/u/apps/game")]);
+        let mut e = engine_with(&dir, BOOT1, vec![proc(5, "/opt/games/game")]);
         anchor_now(&mut e, T0);
         assert_eq!(e.tick(), vec![Event::BlockStarted {
             id: "s1".to_string()
@@ -724,13 +724,13 @@ mod tests {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
-            st.lists.push(allow_list("l1", &["/home/u/apps/ide"]));
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
             // Started two days ago, ended yesterday: long past by any clock.
             st.schedules
                 .push(at_schedule("s1", "l1", T0 - 2 * DAY, T0 - DAY));
             st.last_trusted = Some(T0);
         });
-        let mut e = engine_with(&dir, BOOT1, vec![proc(7, "/home/u/apps/game")]);
+        let mut e = engine_with(&dir, BOOT1, vec![proc(7, "/opt/games/game")]);
         // The PC clock claims a time long past the end; the engine does not read it.
         e.platform.pc_clock = T0 + 10 * DAY;
 
@@ -755,10 +755,10 @@ mod tests {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
-            st.lists.push(allow_list("l1", &["/home/u/apps/ide"]));
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
             st.schedules.push(at_schedule("s30", "l1", T0, T0 + 30 * MIN));
         });
-        let mut plat = linux_platform(BOOT1, vec![proc(7, "/home/u/apps/game")]);
+        let mut plat = linux_platform(BOOT1, vec![proc(7, "/opt/games/game")]);
         plat.mono = 1_000;
         let (store, load) = open_store(&dir);
         let mut a = Engine::new(plat, store, load, INSTALL);
@@ -771,7 +771,7 @@ mod tests {
         assert_eq!(a.platform.killed, vec![7]);
 
         // Reboot: a new boot id, the monotonic clock near zero, no anchor yet.
-        let mut plat = linux_platform(BOOT2, vec![proc(7, "/home/u/apps/game")]);
+        let mut plat = linux_platform(BOOT2, vec![proc(7, "/opt/games/game")]);
         plat.mono = 500;
         let (store, load) = open_store(&dir);
         assert!(matches!(load, LoadResult::Loaded(_)));
@@ -816,16 +816,16 @@ mod tests {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
-            st.lists.push(allow_list("l1", &["/home/u/apps/ide"]));
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
             st.schedules
                 .push(until_restart_schedule("s8", "l1", T0, BOOT1));
         });
-        let mut a = engine_with(&dir, BOOT1, vec![proc(9, "/home/u/apps/game")]);
+        let mut a = engine_with(&dir, BOOT1, vec![proc(9, "/opt/games/game")]);
         anchor_now(&mut a, T0);
         a.tick();
         assert_eq!(a.platform.killed, vec![9]);
 
-        let mut b = engine_with(&dir, BOOT2, vec![proc(9, "/home/u/apps/game")]);
+        let mut b = engine_with(&dir, BOOT2, vec![proc(9, "/opt/games/game")]);
         assert!(!b.status().locked);
         b.tick();
         assert!(b.platform.killed.is_empty());
@@ -839,13 +839,13 @@ mod tests {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
-            st.lists.push(allow_list("l1", &["/home/u/apps/ide"]));
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
             st.schedules.push(at_breaks_schedule(
                 "s9", "l1", T0, T0 + 10 * MIN, 1, 1,
             ));
             st.last_trusted = Some(T0);
         });
-        let mut e = engine_with(&dir, BOOT1, vec![proc(11, "/home/u/apps/game")]);
+        let mut e = engine_with(&dir, BOOT1, vec![proc(11, "/opt/games/game")]);
         anchor_now(&mut e, T0);
 
         // First work minute: enforced.
@@ -884,8 +884,8 @@ mod tests {
             st.recent.push(app("/home/u/apps/old-app"));
         });
         let mut procs = vec![
-            proc(11, "/home/u/apps/game"),        // newest windowed app
-            proc(12, "/home/u/apps/game"),        // second window, same path
+            proc(11, "/opt/games/game"),        // newest windowed app
+            proc(12, "/opt/games/game"),        // second window, same path
             proc(13, "/usr/bin/gnome-shell"),     // system exempt
             session0(proc(14, "/home/u/apps/hidden")),
             windowless(proc(15, "/home/u/apps/headless")),
@@ -900,7 +900,7 @@ mod tests {
         // 56 fresh candidates, capped at 50: nothing spills, the old app is pushed out.
         let recent = &e.state.recent;
         assert_eq!(recent.len(), 50);
-        assert_eq!(recent[0], app("/home/u/apps/game"));
+        assert_eq!(recent[0], app("/opt/games/game"));
         assert_eq!(recent[1], app("/home/u/apps/app-00"));
         assert!(!recent.iter().any(|a| a.path == "/usr/bin/gnome-shell"));
         assert!(!recent.iter().any(|a| a.path == "/home/u/apps/hidden"));
@@ -911,7 +911,7 @@ mod tests {
         e.platform.procs.truncate(1);
         e.tick();
         let recent = &e.state.recent;
-        assert_eq!(recent[0], app("/home/u/apps/game"));
+        assert_eq!(recent[0], app("/opt/games/game"));
         assert!(recent
             .iter()
             .any(|a| a.path == "/home/u/apps/app-48"));
@@ -927,7 +927,7 @@ mod tests {
         save_seed(&dir, |st| {
             st.lists.push(allow_list(
                 "l1",
-                &["/var/lib/lockdown-test/fixtures/allowed"],
+                &["/var/lib/lockdown-test/fixtures/allowed/ide"],
             ));
             st.schedules.push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
             st.last_trusted = Some(T0);
