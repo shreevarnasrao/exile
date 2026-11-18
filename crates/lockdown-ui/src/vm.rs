@@ -207,7 +207,9 @@ fn breaks_words(work: &str, brk: &str) -> String {
 
 /// The summary under Start now (issue 4 of UX round 1): exactly what the click will do, from
 /// the chosen list, the minutes, and the Breaks tab. The end is `now` plus the minutes, shown
-/// in the clock the settings picked (R13). Pure, so the test nails the words.
+/// in the clock the settings picked (R13). The Start tab names the zone once in its
+/// "Times are IST." note, so no time here repeats it (issue 4 of UX round 3). Pure, so the
+/// test nails the words.
 pub fn start_summary(
     list: &str,
     minutes: &str,
@@ -220,7 +222,7 @@ pub fn start_summary(
         Some(m) => {
             let until = crate::backend::ist_clock_words(now + i64::from(m) * 60_000, use_24h);
             let breaks = breaks_words(work, brk);
-            format!("Blocks the apps in {list} for {m} minutes, until {until} IST.{breaks}")
+            format!("Blocks the apps in {list} for {m} minutes, until {until}.{breaks}")
         }
         None => "Pick the length first: a count of minutes from 1 to 525600.".to_string(),
     }
@@ -1839,22 +1841,24 @@ mod tests {
     #[test]
     fn r50_start_summary_text() {
         // The summary under Start now says exactly what the click will do (issue 4): the
-        // list, the minutes, the end in IST, and the Breaks tab's span.
+        // list, the minutes, the end, and the Breaks tab's span. The tab's "Times are IST."
+        // note names the zone once, so the summary says no "IST" after the time (issue 4 of
+        // UX round 3).
         let now = ist::from_ist(2026, 11, 19, 15, 13);
         let s = start_summary("Focus", "60", now, false, "25", "5");
         assert_eq!(
             s,
-            "Blocks the apps in Focus for 60 minutes, until 4:13 PM IST. Breaks: 5 minutes after every 25."
+            "Blocks the apps in Focus for 60 minutes, until 4:13 PM. Breaks: 5 minutes after every 25."
         );
         // The 24-hour clock setting shows the same instant in that clock (R13).
         assert_eq!(
             start_summary("Focus", "60", now, true, "25", "5"),
-            "Blocks the apps in Focus for 60 minutes, until 16:13 IST. Breaks: 5 minutes after every 25."
+            "Blocks the apps in Focus for 60 minutes, until 16:13. Breaks: 5 minutes after every 25."
         );
         // A break that does not fit (not shorter than the work span) reads as none.
         assert_eq!(
             start_summary("Focus", "60", now, false, "5", "5"),
-            "Blocks the apps in Focus for 60 minutes, until 4:13 PM IST. Breaks: none."
+            "Blocks the apps in Focus for 60 minutes, until 4:13 PM. Breaks: none."
         );
         // Text that cannot be a minute count says what to fix, and promises no time.
         let bad = start_summary("Focus", "abc", now, false, "25", "5");
@@ -1870,8 +1874,8 @@ mod tests {
             "the view-model summary names the list and the minutes, got {summary}"
         );
         assert!(
-            summary.ends_with("IST. Breaks: 5 minutes after every 25."),
-            "got {summary}"
+            summary.ends_with(". Breaks: 5 minutes after every 25."),
+            "no zone rides after the time, got {summary}"
         );
     }
 
