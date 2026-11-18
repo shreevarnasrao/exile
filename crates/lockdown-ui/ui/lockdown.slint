@@ -3,12 +3,14 @@
 // pane scrolls when it is taller than the window (R50). No color is hard-coded: every text and
 // background comes from the std-widgets Palette, so both themes read well. The panes only show
 // state: every save goes out as an ipc::Request through a callback, and the core judges.
+// UX round 1: compact rows (32 to 36 px), 8 px spacing, 16 px window padding, summary lines
+// under Start now and the new-schedule form, and no requirement id in any user-visible text.
 
 import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, TabWidget } from "std-widgets.slint";
 
 export struct AppRow {
     name: string,
-    checked: bool,
+    path: string,
 }
 
 export struct ListRow {
@@ -18,13 +20,24 @@ export struct ListRow {
 
 export struct SchedRow {
     list: string,
-    span: string,
-    repeat: string,
+    starts: string,
+    ends: string,
+    repeats: string,
+    state: string,
 }
 
 export struct DayRow {
     label: string,
     checked: bool,
+}
+
+// One active block of the Status tab (issue 8): the list, the end, the time left, and the
+// break flag.
+export struct BlockRow {
+    name: string,
+    ends: string,
+    left: string,
+    in-break: bool,
 }
 
 export struct StatusRow {
@@ -37,9 +50,44 @@ export struct StatusRow {
     tampered: bool,
     tampered-text: string,
     locked-text: string,
-    active: string,
-    scheduled: string,
-    in-break: string,
+}
+
+// A page title (R50): 18 px, semibold.
+component PageHeading inherits Text {
+    font-size: 18px;
+    font-weight: 600;
+    color: Palette.foreground;
+    vertical-stretch: 0;
+}
+
+// A small heading of one control group (issues 7 and 10 of UX round 1).
+component GroupHeading inherits Text {
+    font-size: 14px;
+    font-weight: 600;
+    color: Palette.foreground;
+    vertical-stretch: 0;
+}
+
+// Quiet helper text: the theme's own muted color, never a hard-coded one.
+component Muted inherits Text {
+    font-size: 12px;
+    color: Palette.alternate-foreground;
+    vertical-stretch: 0;
+}
+
+// One label with a field beside it: rows 32 px, 8 px spacing (issue 6 of UX round 1).
+component FieldRow inherits HorizontalLayout {
+    spacing: 8px;
+    min-height: 32px;
+    Text {
+        text: label;
+        width: 120px;
+        font-size: 14px;
+        color: Palette.foreground;
+        vertical-alignment: center;
+    }
+    in-out property <string> label;
+    @children
 }
 
 export component LockdownUI inherits Window {
@@ -74,10 +122,13 @@ export component LockdownUI inherits Window {
     in-out property <string> chrome-path;
     in-out property <bool> service-locked;
 
-    // Lists (R15, R3 to R6): the saved lists, and their apps as checkbox rows.
+    // Lists (R15, R3 to R6): the saved lists, their apps as remove rows (issue 7), and the
+    // kind of the next New list.
     in-out property <[ListRow]> lists;
     in-out property <[string]> list-names;
     in-out property <int> list-index;
+    // The chosen list's kind in words: "Block list: these apps are closed" or the allow words.
+    in-out property <string> chosen-kind;
     in-out property <[AppRow]> app-model;
     in-out property <string> exe-path;
     in-out property <string> io-path;
@@ -95,30 +146,39 @@ export component LockdownUI inherits Window {
     in-out property <string> work-min;
     in-out property <string> break-min;
 
-    // Start (R21, R31): the list picker, the minutes, and the two buttons.
+    // Start (R21, R31): the list picker, the minutes, and the two buttons, with the summary
+    // line of what the click will do (issue 4 of UX round 1).
     in-out property <[ListRow]> start-lists;
     in-out property <[string]> start-names;
     in-out property <int> start-index;
     in-out property <string> start-minutes;
+    in-out property <string> start-summary;
 
-    // Schedules (R16, R18, R46): the saved schedules with their start, end, and repeat, and
-    // the repeat picker of the next schedule with its last date and weekday checkboxes.
+    // Schedules (R16, R18, R46): the saved schedules as a table (issue 5), and the form of the
+    // next schedule with its own list, start, end, repeat, and summary line.
     in-out property <[SchedRow]> sched-model;
+    in-out property <int> schedule-list-index;
+    in-out property <string> sched-date;
+    in-out property <string> sched-time;
     in-out property <int> repeat-kind;
     in-out property <string> repeat-until;
     in-out property <[DayRow]> day-model;
+    in-out property <string> duration-words;
+    in-out property <string> schedule-summary;
 
     // Status (R42): what is active now, what is scheduled, and the trusted time. The notice
     // lines of the polls show here (R14).
     in-out property <StatusRow> status-row;
+    in-out property <[BlockRow]> block-rows;
+    in-out property <[string]> scheduled-next;
     in-out property <string> notice-text;
     // The apps of the enforcing allow lists, with one Restart button each (R32).
     in-out property <[string]> enforcing-apps;
 
     callback tab-picked(int);
     callback restart-app(int);
+    callback remove-app(int);
     callback list-picked(int);
-    callback app-toggled(int, bool);
     callback add-recent-app();
     callback add-exe(string);
     callback do-import(string);
@@ -129,6 +189,8 @@ export component LockdownUI inherits Window {
     callback start-now();
     callback start-test();
     callback do-new-schedule(int);
+    callback sched-date-changed(string);
+    callback sched-time-changed(string);
     callback repeat-kind-changed(int);
     callback repeat-until-changed(string);
     callback day-toggled(int, bool);
@@ -144,7 +206,7 @@ export component LockdownUI inherits Window {
     callback cancel();
 
     VerticalLayout {
-        // The window never lets itself shrink below 640 x 480 (R50 startup shape).
+        // The window never lets itself shrink below 640 x 480; 820 x 600 opens (issue 11).
         min-width: 640px;
         min-height: 480px;
         padding: 16px;
@@ -176,12 +238,14 @@ export component LockdownUI inherits Window {
                 ScrollView {
                     VerticalLayout {
                         spacing: 8px;
-                        Text { text: "Settings"; font-size: 18px; font-weight: 600; }
+                        PageHeading { text: "Settings"; }
+                        GroupHeading { text: "Clock"; }
                         CheckBox {
                             text: "Use the 24-hour clock";
                             checked <=> root.use-24h;
                             toggled => { root.save-settings(); }
                         }
+                        GroupHeading { text: "Protection"; }
                         CheckBox {
                             text: "Block Task Manager";
                             checked <=> root.block-task-manager;
@@ -201,6 +265,7 @@ export component LockdownUI inherits Window {
                             enabled: !(root.service-locked && root.protection-on);
                             toggled => { root.save-settings(); }
                         }
+                        GroupHeading { text: "When a blocked app starts"; }
                         Text { text: "When a block runs, a blocked app is"; }
                         ComboBox {
                             model: root.action-list;
@@ -216,7 +281,7 @@ export component LockdownUI inherits Window {
                             font-size: 14px;
                             wrap: word-wrap;
                         }
-                        Text { text: "Chrome"; font-size: 16px; }
+                        GroupHeading { text: "Chrome"; }
                         Text {
                             text: "The Chrome installs you may still use while an allow list runs.";
                             font-size: 14px;
@@ -225,6 +290,7 @@ export component LockdownUI inherits Window {
                         }
                         for p[i] in root.chrome-paths: HorizontalLayout {
                             spacing: 8px;
+                            min-height: 32px;
                             Text { text: p; vertical-alignment: center; }
                             Button {
                                 text: "Remove";
@@ -250,7 +316,7 @@ export component LockdownUI inherits Window {
                                 clicked => { root.add-chrome(root.chrome-path); }
                             }
                         }
-                        Text { text: "Notices"; font-size: 16px; }
+                        GroupHeading { text: "Notices"; }
                         CheckBox {
                             text: "When a block starts";
                             checked <=> root.notify-block-start;
@@ -280,21 +346,53 @@ export component LockdownUI inherits Window {
                 ScrollView {
                     VerticalLayout {
                         spacing: 8px;
-                        Text { text: "Lists (one list is a named set of apps)"; font-size: 18px; font-weight: 600; }
-                        ComboBox {
-                            model: root.list-names;
-                            current-index <=> root.list-index;
-                            selected => { root.list-picked(self.current-index); }
-                        }
-                        VerticalLayout {
-                            spacing: 8px;
-                            for app[i] in root.app-model: CheckBox {
-                                text: app.name;
-                                checked: app.checked;
-                                toggled => { root.app-toggled(i, self.checked); }
+                        PageHeading { text: "Lists"; }
+                        FieldRow {
+                            label: "List";
+                            ComboBox {
+                                model: root.list-names;
+                                current-index <=> root.list-index;
+                                selected => { root.list-picked(self.current-index); }
                             }
                         }
-                        Text { text: "Add an app from a file, or from the last session"; font-size: 14px; }
+                        // The chosen list's kind in words (issue 7): what the list does.
+                        Text {
+                            text: root.chosen-kind;
+                            font-size: 14px;
+                            color: Palette.foreground;
+                        }
+                        Text {
+                            text: "No app is on this list yet. Add one below.";
+                            visible: root.app-model.length == 0;
+                            font-size: 14px;
+                            color: Palette.alternate-foreground;
+                        }
+                        for app[i] in root.app-model: VerticalLayout {
+                            spacing: 2px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                min-height: 36px;
+                                VerticalLayout {
+                                    spacing: 0px;
+                                    Text {
+                                        text: app.name;
+                                        font-size: 14px;
+                                        color: Palette.foreground;
+                                    }
+                                    Muted { text: app.path; }
+                                }
+                                Button {
+                                    text: "Remove";
+                                    vertical-stretch: 0;
+                                    clicked => { root.remove-app(i); }
+                                }
+                            }
+                            Rectangle {
+                                background: Palette.alternate-background;
+                                height: 1px;
+                            }
+                        }
+                        GroupHeading { text: "Add an app"; }
                         LineEdit {
                             text <=> root.exe-path;
                             placeholder-text: "C:\\apps\\app.exe or /usr/bin/app";
@@ -310,6 +408,7 @@ export component LockdownUI inherits Window {
                                 clicked => { root.add-exe(root.exe-path); }
                             }
                         }
+                        GroupHeading { text: "Import and export"; }
                         LineEdit {
                             text <=> root.io-path;
                             placeholder-text: "path to the list file";
@@ -325,12 +424,10 @@ export component LockdownUI inherits Window {
                                 clicked => { root.do-export(root.io-path); }
                             }
                         }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            LineEdit {
-                                text <=> root.new-list-name;
-                                placeholder-text: "name of the new list";
-                            }
+                        GroupHeading { text: "New list"; }
+                        LineEdit {
+                            text <=> root.new-list-name;
+                            placeholder-text: "name of the new list";
                         }
                         HorizontalLayout {
                             spacing: 8px;
@@ -352,29 +449,38 @@ export component LockdownUI inherits Window {
                 ScrollView {
                     VerticalLayout {
                         spacing: 8px;
-                        Text { text: "Duration"; font-size: 18px; font-weight: 600; }
-                        Text { text: "The end of the next block, in IST"; }
-                        ComboBox {
-                            model: [ "Timer — at a date and time (IST)", "Until restart" ];
-                            current-index <=> root.end-mode;
+                        PageHeading { text: "Duration"; }
+                        Text {
+                            text: "The end of a new schedule, in IST.";
+                            font-size: 14px;
+                            color: Palette.foreground;
                         }
-                        LineEdit {
-                            text <=> root.timer-date;
-                            enabled: root.end-mode == 0;
-                            placeholder-text: "YYYY-MM-DD";
+                        FieldRow {
+                            label: "Ends";
+                            ComboBox {
+                                model: [ "Timer — at a date and time (IST)", "Until restart" ];
+                                current-index <=> root.end-mode;
+                            }
                         }
-                        LineEdit {
-                            text <=> root.timer-time;
-                            enabled: root.end-mode == 0;
-                            placeholder-text: "HH:MM";
-                            accepted => { root.timer-time-changed(self.text); }
-                            edited => { root.timer-time-changed(self.text); }
+                        FieldRow {
+                            label: "End date";
+                            LineEdit {
+                                text <=> root.timer-date;
+                                enabled: root.end-mode == 0;
+                                placeholder-text: "YYYY-MM-DD";
+                                accepted => { root.timer-date-changed(self.text); }
+                                edited => { root.timer-date-changed(self.text); }
+                            }
                         }
-                        LineEdit {
-                            text <=> root.timer-date;
-                            enabled: root.end-mode == 0;
-                            accepted => { root.timer-date-changed(self.text); }
-                            edited => { root.timer-date-changed(self.text); }
+                        FieldRow {
+                            label: "End time";
+                            LineEdit {
+                                text <=> root.timer-time;
+                                enabled: root.end-mode == 0;
+                                placeholder-text: "HH:MM";
+                                accepted => { root.timer-time-changed(self.text); }
+                                edited => { root.timer-time-changed(self.text); }
+                            }
                         }
                         Text {
                             text: "Timer waits for the date and the time; Until restart waits for the boot.";
@@ -391,22 +497,28 @@ export component LockdownUI inherits Window {
                 ScrollView {
                     VerticalLayout {
                         spacing: 8px;
-                        Text { text: "Breaks"; font-size: 18px; font-weight: 600; }
+                        PageHeading { text: "Breaks"; }
                         Text {
                             text: "The block does not enforce for the break minutes; it enforces again after. The break never moves a block end later.";
                             wrap: word-wrap;
                         }
-                        LineEdit {
-                            text <=> root.work-min;
-                            placeholder-text: "work minutes";
-                            accepted => { root.work-min-changed(self.text); }
-                            edited => { root.work-min-changed(self.text); }
+                        FieldRow {
+                            label: "Work minutes";
+                            LineEdit {
+                                text <=> root.work-min;
+                                placeholder-text: "work minutes";
+                                accepted => { root.work-min-changed(self.text); }
+                                edited => { root.work-min-changed(self.text); }
+                            }
                         }
-                        LineEdit {
-                            text <=> root.break-min;
-                            placeholder-text: "break minutes";
-                            accepted => { root.break-min-changed(self.text); }
-                            edited => { root.break-min-changed(self.text); }
+                        FieldRow {
+                            label: "Break minutes";
+                            LineEdit {
+                                text <=> root.break-min;
+                                placeholder-text: "break minutes";
+                                accepted => { root.break-min-changed(self.text); }
+                                edited => { root.break-min-changed(self.text); }
+                            }
                         }
                     }
                 }
@@ -417,21 +529,23 @@ export component LockdownUI inherits Window {
                 ScrollView {
                     VerticalLayout {
                         spacing: 8px;
-                        Text { text: "Start"; font-size: 18px; font-weight: 600; }
-                        ComboBox {
-                            model: root.start-names;
-                            current-index <=> root.start-index;
-                            selected => { root.start-picked(self.current-index); }
+                        PageHeading { text: "Start"; }
+                        FieldRow {
+                            label: "List";
+                            ComboBox {
+                                model: root.start-names;
+                                current-index <=> root.start-index;
+                                selected => { root.start-picked(self.current-index); }
+                            }
                         }
-                        LineEdit {
-                            text <=> root.start-minutes;
-                            placeholder-text: "minutes";
-                            accepted => { root.start-minutes-changed(self.text); }
-                            edited => { root.start-minutes-changed(self.text); }
-                        }
-                        Text {
-                            text: "The end comes from the Duration tab; the breaks come from the Breaks tab.";
-                            font-size: 14px;
+                        FieldRow {
+                            label: "Minutes";
+                            LineEdit {
+                                text <=> root.start-minutes;
+                                placeholder-text: "minutes";
+                                accepted => { root.start-minutes-changed(self.text); }
+                                edited => { root.start-minutes-changed(self.text); }
+                            }
                         }
                         HorizontalLayout {
                             spacing: 8px;
@@ -444,9 +558,17 @@ export component LockdownUI inherits Window {
                                 clicked => { root.start-test(); }
                             }
                         }
+                        // The summary line (issue 4): exactly what Start now will do.
+                        Text {
+                            text: root.start-summary;
+                            font-size: 14px;
+                            color: Palette.foreground;
+                            wrap: word-wrap;
+                        }
                         Text {
                             text: "Test mode lasts 5 to 10 minutes and you can cancel it at any time.";
                             font-size: 14px;
+                            color: Palette.alternate-foreground;
                             wrap: word-wrap;
                         }
                     }
@@ -458,45 +580,115 @@ export component LockdownUI inherits Window {
                 ScrollView {
                     VerticalLayout {
                         spacing: 8px;
-                        Text { text: "Schedules"; font-size: 18px; font-weight: 600; }
-                        VerticalLayout {
-                            spacing: 4px;
-                            for s in root.sched-model: VerticalLayout {
-                                spacing: 4px;
+                        PageHeading { text: "Schedules"; }
+                        // The saved schedules as a table (issue 5): one header row, one row per
+                        // schedule, with its state.
+                        HorizontalLayout {
+                            spacing: 8px;
+                            height: 32px;
+                            Rectangle {
+                                background: Palette.alternate-background;
+                                border-radius: 4px;
                                 HorizontalLayout {
-                                    Text { text: s.list; vertical-stretch: 0; }
-                                    Rectangle {}
-                                    Text { text: s.span; color: Palette.alternate-foreground; }
-                                    Rectangle {}
-                                    Text { text: s.repeat; color: Palette.alternate-foreground; }
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 8px;
+                                    Text { text: "List"; width: 90px; font-size: 14px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; }
+                                    Text { text: "Starts"; horizontal-stretch: 2; font-size: 14px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; }
+                                    Text { text: "Ends"; horizontal-stretch: 2; font-size: 14px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; }
+                                    Text { text: "Repeats"; horizontal-stretch: 2; font-size: 14px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; }
+                                    Text { text: "State"; width: 70px; font-size: 14px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; }
                                 }
-                                Rectangle { background: Palette.alternate-background; height: 1px; }
                             }
                         }
-                        Text { text: "Repeat"; font-size: 16px; }
-                        ComboBox {
-                            model: [ "No repeat", "Daily", "Weekdays" ];
-                            current-index <=> root.repeat-kind;
-                            selected => { root.repeat-kind-changed(self.current-index); }
+                        if root.sched-model.length == 0: Text {
+                            text: "No schedule is saved yet.";
+                            font-size: 14px;
+                            color: Palette.alternate-foreground;
+                        }
+                        for s in root.sched-model: VerticalLayout {
+                            spacing: 0px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                min-height: 32px;
+                                Text { text: s.list; width: 90px; font-size: 14px; color: Palette.foreground; vertical-alignment: center; overflow: elide; }
+                                Text { text: s.starts; horizontal-stretch: 2; font-size: 12px; color: Palette.alternate-foreground; vertical-alignment: center; overflow: elide; }
+                                Text { text: s.ends; horizontal-stretch: 2; font-size: 12px; color: Palette.alternate-foreground; vertical-alignment: center; overflow: elide; }
+                                Text { text: s.repeats; horizontal-stretch: 2; font-size: 12px; color: Palette.alternate-foreground; vertical-alignment: center; overflow: elide; }
+                                Text { text: s.state; width: 70px; font-size: 12px; color: Palette.foreground; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                background: Palette.alternate-background;
+                                height: 1px;
+                            }
+                        }
+                        GroupHeading { text: "New schedule"; }
+                        FieldRow {
+                            label: "List";
+                            ComboBox {
+                                model: root.list-names;
+                                current-index <=> root.schedule-list-index;
+                            }
+                        }
+                        FieldRow {
+                            label: "Starts (IST)";
+                            LineEdit {
+                                text <=> root.sched-date;
+                                placeholder-text: "start date, YYYY-MM-DD";
+                                accepted => { root.sched-date-changed(self.text); }
+                                edited => { root.sched-date-changed(self.text); }
+                            }
+                            LineEdit {
+                                text <=> root.sched-time;
+                                placeholder-text: "start time, HH:MM";
+                                accepted => { root.sched-time-changed(self.text); }
+                                edited => { root.sched-time-changed(self.text); }
+                            }
+                        }
+                        FieldRow {
+                            label: "Ends";
+                            Text {
+                                text: root.duration-words;
+                                font-size: 14px;
+                                color: Palette.alternate-foreground;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                            Button {
+                                text: "Change on the Duration tab";
+                                vertical-stretch: 0;
+                                clicked => { root.tab-picked(2); }
+                            }
+                        }
+                        FieldRow {
+                            label: "Repeats";
+                            ComboBox {
+                                model: [ "No repeat", "Daily", "Weekdays" ];
+                                current-index <=> root.repeat-kind;
+                                selected => { root.repeat-kind-changed(self.current-index); }
+                            }
                         }
                         LineEdit {
                             text <=> root.repeat-until;
-                            enabled: root.repeat-kind >= 1;
+                            visible: root.repeat-kind >= 1;
                             placeholder-text: "last date, YYYY-MM-DD";
                             accepted => { root.repeat-until-changed(self.text); }
                             edited => { root.repeat-until-changed(self.text); }
                         }
                         if root.repeat-kind == 2: HorizontalLayout {
                             spacing: 4px;
+                            min-height: 32px;
                             for d[i] in root.day-model: CheckBox {
                                 text: d.label;
                                 checked: d.checked;
                                 toggled => { root.day-toggled(i, self.checked); }
                             }
                         }
+                        // The summary line (issue 5): exactly what New schedule will save.
                         Text {
-                            text: "A new schedule takes the minutes of the Duration and Breaks tabs. A repeat needs a last date and one occurrence lasts at most 24 hours. A saved schedule is fixed, so the save cannot be undone.";
+                            text: root.schedule-summary;
                             font-size: 14px;
+                            color: Palette.foreground;
                             wrap: word-wrap;
                         }
                         HorizontalLayout {
@@ -505,6 +697,12 @@ export component LockdownUI inherits Window {
                                 text: "New schedule";
                                 clicked => { root.do-new-schedule(root.end-mode); }
                             }
+                        }
+                        Text {
+                            text: "A saved schedule is fixed: the save cannot be undone, and one occurrence lasts at most 24 hours.";
+                            font-size: 14px;
+                            color: Palette.alternate-foreground;
+                            wrap: word-wrap;
                         }
                     }
                 }
@@ -515,7 +713,7 @@ export component LockdownUI inherits Window {
                 ScrollView {
                     VerticalLayout {
                         spacing: 8px;
-                        Text { text: "Status"; font-size: 18px; font-weight: 600; }
+                        PageHeading { text: "Status"; }
                         // The tampered banner (R35): the exact vm words.
                         if root.status-row.tampered: Rectangle {
                             background: Palette.accent-background;
@@ -540,27 +738,96 @@ export component LockdownUI inherits Window {
                                 wrap: word-wrap;
                             }
                         }
-                        Text { text: "Locked"; visible: root.status-row.locked; color: Palette.foreground; }
                         Text { text: "Trusted time: " + root.status-row.trusted; wrap: word-wrap; }
-                        Text { text: root.status-row.time-label; color: Palette.alternate-foreground; }
-                        Text { text: "Active blocks: " + root.status-row.active; wrap: word-wrap; }
-                        Text { text: "Scheduled: " + root.status-row.scheduled; wrap: word-wrap; }
-                        Text { text: "In break: " + root.status-row.in-break; wrap: word-wrap; }
-                        // A frozen app of an enforcing allow list restarts here (R32).
-                        Text { text: "Apps frozen by an allow list"; font-size: 16px; }
+                        Text {
+                            text: root.status-row.time-label;
+                            color: Palette.alternate-foreground;
+                        }
+                        GroupHeading { text: "Active blocks"; }
+                        // One row per active block (issue 8): the list, the end, the time left,
+                        // and the In break chip while the break holds.
+                        if root.block-rows.length == 0: Text {
+                            text: "Nothing is blocked now.";
+                            font-size: 14px;
+                            color: Palette.alternate-foreground;
+                        }
+                        for row in root.block-rows: HorizontalLayout {
+                            spacing: 8px;
+                            min-height: 32px;
+                            Text {
+                                text: row.name;
+                                font-size: 14px;
+                                color: Palette.foreground;
+                                vertical-alignment: center;
+                            }
+                            if row.in-break: Rectangle {
+                                background: Palette.accent-background;
+                                border-radius: 4px;
+                                min-width: 64px;
+                                vertical-stretch: 0;
+                                Text {
+                                    text: "In break";
+                                    color: Palette.background;
+                                    font-size: 12px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Rectangle {}
+                            Text {
+                                text: row.ends == "" ? "" : "until " + row.ends;
+                                font-size: 12px;
+                                color: Palette.alternate-foreground;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: row.left;
+                                width: 130px;
+                                font-size: 14px;
+                                color: Palette.foreground;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+                        GroupHeading { text: "Scheduled"; }
+                        // The blocks that wait (issue 8): the next start of each.
+                        if root.scheduled-next.length == 0: Text {
+                            text: "Nothing is scheduled.";
+                            font-size: 14px;
+                            color: Palette.alternate-foreground;
+                        }
+                        for line in root.scheduled-next: Text {
+                            text: line;
+                            font-size: 14px;
+                            color: Palette.foreground;
+                            wrap: word-wrap;
+                        }
+                        // A frozen app of an enforcing allow list restarts here (R32, issue 9).
+                        GroupHeading { text: "Restart a frozen app"; }
+                        Text {
+                            text: "If an allowed app stops answering, restart it here.";
+                            font-size: 14px;
+                            color: Palette.alternate-foreground;
+                        }
+                        if root.enforcing-apps.length == 0: Text {
+                            text: "No allow list enforces now.";
+                            font-size: 14px;
+                            color: Palette.alternate-foreground;
+                        }
                         for a[i] in root.enforcing-apps: HorizontalLayout {
                             spacing: 8px;
-                            Text { text: a; vertical-alignment: center; }
+                            min-height: 32px;
+                            Text {
+                                text: a;
+                                font-size: 14px;
+                                color: Palette.foreground;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {}
                             Button {
                                 text: "Restart";
                                 clicked => { root.restart-app(i); }
                             }
-                        }
-                        Text {
-                            text: "No allow list enforces now.";
-                            visible: root.enforcing-apps.length == 0;
-                            font-size: 14px;
-                            color: Palette.alternate-foreground;
                         }
                         Text { text: "Notices"; font-size: 16px; }
                         Text {

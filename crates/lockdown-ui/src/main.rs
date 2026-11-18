@@ -18,7 +18,9 @@ use lockdown_core::model::{
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::backend::{list_row, sched_row, Backend, FakeBackend, PipeBackend};
+use crate::backend::{
+    list_row, next_start, sched_row, time_left, Backend, FakeBackend, PipeBackend,
+};
 use crate::vm::{end_choice_from, show_time, AppVM, CONFIRM_TEXT};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -218,8 +220,31 @@ fn demo_state() -> State {
                 kind: ListKind::Allow,
                 apps: vec![app("code.exe")],
             },
+            AppList {
+                id: "l-deep".into(),
+                name: "Deep work".into(),
+                kind: ListKind::Block,
+                apps: vec![app("solitaire.exe")],
+            },
         ],
         schedules: vec![
+            // The break demo (R9): 27 minutes into a 25-and-5 span, so the Status tab shows
+            // the In break row at screenshot time.
+            Schedule {
+                id: "s-pause".into(),
+                list_id: "l-deep".into(),
+                start: now - 27 * MIN,
+                end: EndRule::At {
+                    end: now + 90 * MIN,
+                },
+                repeat: None,
+                breaks: Some(Breaks {
+                    work_min: 25,
+                    break_min: 5,
+                }),
+                test_mode: false,
+                cancelled: false,
+            },
             // The running block (R16): it started 15 minutes ago and ends 45 minutes from now.
             Schedule {
                 id: "s-run".into(),
@@ -270,14 +295,6 @@ fn demo_state() -> State {
         recent: vec![app("code.exe"), app("game.exe")],
         last_trusted: Some(now),
     }
-}
-
-fn list_name(state: &State, id: &str) -> String {
-    state
-        .lists
-        .iter()
-        .find(|l| l.id == id)
-        .map_or_else(|| id.to_string(), |l| l.name.clone())
 }
 
 /// The action of a block from the Settings box: minimize, or close (R12).
@@ -362,12 +379,22 @@ fn store(app: &App, ui: &LockdownUI) {
     ui.set_app_model(ModelRc::from(Rc::new(VecModel::from(
         vm.app_rows()
             .into_iter()
-            .map(|(e, on)| AppRow {
+            .map(|(e, _on)| AppRow {
                 name: e.name.clone().into(),
-                checked: on,
+                path: e.path.clone().into(),
             })
             .collect::<Vec<AppRow>>(),
     ))));
+    // The chosen list's kind in words (issue 7 of UX round 1): what the list does.
+    ui.set_chosen_kind(
+        match vm.selected_list().map(|l| l.kind) {
+            Some(ListKind::Allow) => "Allow list: only these apps may run",
+            Some(ListKind::Block) => "Block list: these apps are closed",
+            None => "",
+        }
+        .to_string()
+        .into(),
+    );
 
     // Duration tab: the end rule of the next block (R7, R8), and the Breaks minutes (R9).
     ui.set_end_mode(if vm.end_timer { 0 } else { 1 });
@@ -399,20 +426,38 @@ fn store(app: &App, ui: &LockdownUI) {
     ))));
     ui.set_start_minutes(vm.minutes.clone().into());
 
-    // Schedules tab: start, end, repeat (R16, R18). A time goes through `ist` (R13).
+    // The clock the live answers hold now at: the trusted one when it exists (R12, R35),
+    // else the wall clock of this machine.
+    let now = match &vm.status {
+        Some(st) => st.trusted_now.unwrap_or_else(now_millis),
+        None => now_millis(),
+    };
+    // Schedules tab: the saved schedules as a table (R16, R18, issue 5 of UX round 1). A time
+    // goes through `ist` (R13).
     ui.set_sched_model(ModelRc::from(Rc::new(VecModel::from(
         s.schedules
             .iter()
             .map(|sc| {
-                let (list, span, repeat) = sched_row(sc, &s.lists, &show_time, s.settings.use_24h);
+                let (list, starts, ends, repeats, state) =
+                    sched_row(sc, &s.lists, &show_time, s.settings.use_24h, now);
                 SchedRow {
                     list: list.into(),
-                    span: span.into(),
-                    repeat: repeat.into(),
+                    starts: starts.into(),
+                    ends: ends.into(),
+                    repeats: repeats.into(),
+                    state: state.into(),
                 }
             })
             .collect::<Vec<SchedRow>>(),
     ))));
+    // The Schedules form picker (issue 5) and the two summary lines (issue 4, issue 5):
+    // exactly what Start now and New schedule will do.
+    ui.set_schedule_list_index(vm.schedule_list_index as i32);
+    ui.set_sched_date(vm.sched_date.clone().into());
+    ui.set_sched_time(vm.sched_time.clone().into());
+    ui.set_start_summary(vm.start_summary_text().into());
+    ui.set_duration_words(vm.duration_words().into());
+    ui.set_schedule_summary(vm.schedule_summary_text().into());
     // The repeat picker of the next schedule (R46): kind, last date, weekday checkboxes.
     ui.set_repeat_kind(vm.repeat_kind as i32);
     ui.set_repeat_until(vm.repeat_until.clone().into());
@@ -426,7 +471,7 @@ fn store(app: &App, ui: &LockdownUI) {
             .collect::<Vec<DayRow>>(),
     ))));
 
-    // Status tab: the banners (R35, R22), the active and scheduled blocks, the trusted time.
+    // Status tab: the banners (R35, R22), the active blocks as rows, the trusted time (R14).
     ui.set_notice_text(vm.notice_lines.join("\n").into());
     // The apps the enforcing allow lists froze, each with a Restart button (R32).
     ui.set_enforcing_apps(ModelRc::from(Rc::new(VecModel::from(
@@ -435,22 +480,15 @@ fn store(app: &App, ui: &LockdownUI) {
             .map(|(label, _)| SharedString::from(label.clone()))
             .collect::<Vec<SharedString>>(),
     ))));
-    let (locked, time_ok, in_break, trusted, tampered) = match &vm.status {
+    let (locked, time_ok, trusted, tampered) = match &vm.status {
         Some(st) => (
             st.locked,
             st.time_ok,
-            st.in_break_ids.len().to_string(),
             st.trusted_now
                 .map_or_else(|| "unknown yet".to_string(), |t| show_time(t, use_24h)),
             st.tampered,
         ),
-        None => (
-            false,
-            false,
-            "none".to_string(),
-            "unknown yet".to_string(),
-            false,
-        ),
+        None => (false, false, "unknown yet".to_string(), false),
     };
     ui.set_status_row(StatusRow {
         locked,
@@ -460,29 +498,59 @@ fn store(app: &App, ui: &LockdownUI) {
         tampered,
         tampered_text: vm.tampered_banner().unwrap_or_default().into(),
         locked_text: vm.locked_banner().unwrap_or_default().into(),
-        active: vm
-            .status
-            .as_ref()
-            .map_or_else(
-                || "none".to_string(),
-                |st| {
-                    st.enforcing_ids
-                        .iter()
-                        .map(|id| crate::notices::label(s, id))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                },
-            )
-            .into(),
-        scheduled: s
-            .schedules
-            .iter()
-            .map(|sc| list_name(s, &sc.list_id))
-            .collect::<Vec<_>>()
-            .join(", ")
-            .into(),
-        in_break: in_break.into(),
     });
+
+    // The active rows (issue 8 of UX round 1): every schedule the status holds now, enforcing
+    // ones first and the in-break ones after (a block in a break is still active), each with
+    // its end and the time left. A schedule appears once, under its own list's name.
+    let mut rows: Vec<BlockRow> = Vec::new();
+    let mut scheduled: Vec<SharedString> = Vec::new();
+    if let Some(st) = &vm.status {
+        let now = st.trusted_now.unwrap_or_else(now_millis);
+        let mut ids: Vec<&str> = Vec::new();
+        for id in st.enforcing_ids.iter().chain(st.in_break_ids.iter()) {
+            if !ids.contains(&id.as_str()) {
+                ids.push(id.as_str());
+            }
+        }
+        for id in &ids {
+            let Some(sc) = st.state.schedules.iter().find(|sc| sc.id == *id) else {
+                continue;
+            };
+            let (ends, left) = match &sc.end {
+                EndRule::At { end } => (show_time(*end, use_24h), time_left(*end, now)),
+                EndRule::UntilRestart { .. } => ("until restart".to_string(), String::new()),
+            };
+            rows.push(BlockRow {
+                name: crate::notices::label(&st.state, id).into(),
+                ends: ends.into(),
+                left: left.into(),
+                in_break: st.in_break_ids.iter().any(|bid| bid == *id),
+            });
+        }
+        // The scheduled rows (issue 8): the next start of every schedule that is not holding
+        // now and has not ended.
+        for sc in &st.state.schedules {
+            if st.enforcing_ids.contains(&sc.id) || st.in_break_ids.contains(&sc.id) {
+                continue;
+            }
+            if lockdown_core::schedule::has_ended(sc, now, "") {
+                continue;
+            }
+            if let Some(ns) = next_start(sc, now) {
+                scheduled.push(
+                    format!(
+                        "{} — starts {}",
+                        crate::notices::label(&st.state, &sc.id),
+                        show_time(ns, use_24h)
+                    )
+                    .into(),
+                );
+            }
+        }
+    }
+    ui.set_block_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+    ui.set_scheduled_next(ModelRc::from(Rc::new(VecModel::from(scheduled))));
 }
 
 // ---- the callback binders ----
@@ -621,6 +689,13 @@ fn wire(app: &App, ui: &LockdownUI) {
     ui.on_timer_date_changed(on1_str(app, ui, |vm, _ui, s| {
         vm.set_timer_date(s.to_string())
     }));
+    // The start date and time of the Schedules form (issue 5 of UX round 1).
+    ui.on_sched_date_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_sched_date(s.to_string())
+    }));
+    ui.on_sched_time_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_sched_time(s.to_string())
+    }));
     ui.on_timer_time_changed(on1_str(app, ui, |vm, _ui, s| {
         vm.set_timer_time(s.to_string())
     }));
@@ -636,7 +711,11 @@ fn wire(app: &App, ui: &LockdownUI) {
     ui.on_start_picked(on1_i32(app, ui, |vm, _ui, i| vm.set_start_list(i)));
 
     // Lists: the adds, the checkbox row, and New list (R3 to R6, R15); the service judges R20.
-    ui.on_app_toggled(on2(app, ui, |vm, _ui, i, on| vm.toggle_app(i as usize, on)));
+    // The Remove row of the Lists tab (issue 7): the app leaves the chosen list. The service
+    // judges whether the edit is stricter or looser (R20, R22).
+    ui.on_remove_app(on1_i32(app, ui, |vm, _ui, i| {
+        vm.toggle_app(i.clamp(0, 512) as usize, false)
+    }));
     ui.on_add_recent_app(on0(app, ui, |vm, _ui| vm.add_recent_app()));
     ui.on_add_exe(on1_str(app, ui, |vm, _ui, p| vm.add_exe_path(&p)));
     ui.on_do_import(on1_str(app, ui, |vm, _ui, p| vm.import_from(&p)));
@@ -652,8 +731,9 @@ fn wire(app: &App, ui: &LockdownUI) {
         let minutes = ui.get_start_minutes().parse::<u32>().unwrap_or(25);
         vm.start_test(minutes);
     }));
-    ui.on_do_new_schedule(on1_i32(app, ui, |vm, _ui, e| {
-        vm.add_schedule(end_choice_from(e));
+    ui.on_do_new_schedule(on1_i32(app, ui, |vm, ui, e| {
+        vm.set_schedule_list_index(ui.get_schedule_list_index());
+        vm.new_schedule(end_choice_from(e));
     }));
 
     // The repeat picker of the Schedules tab (R46).
