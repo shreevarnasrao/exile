@@ -209,6 +209,10 @@ impl Platform for WinPlatform {
     }
 
     fn kill(&mut self, pid: u32) -> bool {
+        // 0 is the idle process and 4 is the kernel ("System"); never try to stop them.
+        if pid == 0 || pid == 4 {
+            return false;
+        }
         let handle = unsafe { OpenProcess(PROCESS_TERMINATE, FALSE, pid) };
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             return false;
@@ -311,9 +315,13 @@ fn process_path(pid: u32) -> Option<String> {
     out
 }
 
+/// Session id of `pid`. When Windows does not answer, the process counts as a user session
+/// (u32::MAX), never as session 0: session 0 is exempt, so a failed lookup must not exempt (R45).
 fn process_session(pid: u32) -> u32 {
-    let mut session: u32 = 0;
-    unsafe { ProcessIdToSessionId(pid, &mut session) };
+    let mut session: u32 = u32::MAX;
+    if unsafe { ProcessIdToSessionId(pid, &mut session) } == FALSE {
+        return u32::MAX;
+    }
     session
 }
 
