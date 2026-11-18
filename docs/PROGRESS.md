@@ -13,7 +13,9 @@ Done by the lead:
 
 Wave 1 tasks (one branch and worktree each): T03 lists, T04 matching, T05 chrome, T06 exempt, T07 schedule and IST, T10 time, T11 state, T13 Windows processes, T14 Linux processes, T15 client and lockdownctl, T16 UI shell, T17 fixture, T18 ci-linux.
 
-Blocked: `docs/PLAN.md` and the other new documents wait for the owner's "markdown" (Brain md-guard). The task text lives in each worktree's `TASK.txt` until then.
+`docs/PLAN.md` and `docs/linux-port.md` are written. The full task text lives in each worktree's `TASK.txt`.
+
+Restarts: T05, T06, and T14 ended after about 20 seconds with no work (a Vibe provider stop, not a test failure). They were restarted; this does not count as an attempt.
 
 ## Step 2 of 6 done: the spec is frozen
 
