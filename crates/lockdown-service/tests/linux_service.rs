@@ -171,7 +171,9 @@ fn r22_locked_actions_fail() {
 
     // The dev escape cancels the young block; then the check passes with exit 0 (R40, R47).
     assert_eq!(
-        client.call(&Request::DevEscape).expect("the service answers"),
+        client
+            .call(&Request::DevEscape)
+            .expect("the service answers"),
         Response::Ok
     );
     let mut check = spawn_subcommand(&state, &run, "uninstall-check");
@@ -222,9 +224,7 @@ fn connect_daemon(run: &DirGuard) -> Client {
         if is_socket(&socket_path) {
             let token = fs::read_to_string(run.path().join("token"))
                 .expect("the daemon wrote the token file (R35)");
-            if let Ok(client) =
-                Client::connect_at(&socket_path.to_string_lossy(), token.trim())
-            {
+            if let Ok(client) = Client::connect_at(&socket_path.to_string_lossy(), token.trim()) {
                 return client;
             }
         }
@@ -274,7 +274,8 @@ fn stop_gracefully(daemon: &mut DaemonGuard) -> bool {
         Some(status) => status.code() == Some(0),
         None => false,
     }
-}fn is_socket(path: &Path) -> bool {
+}
+fn is_socket(path: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
     fs::metadata(path)
         .map(|meta| meta.file_type().is_socket())
@@ -308,10 +309,8 @@ struct DirGuard {
 
 impl DirGuard {
     fn at(name: &str) -> DirGuard {
-        let path = std::env::temp_dir().join(format!(
-            "lockdown-t21b-{name}-{}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("lockdown-t21b-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         DirGuard { path }
     }
@@ -360,7 +359,9 @@ impl Drop for FixtureGuard {
         // unlink because /var/lib/lockdown-test is root owned (plain remove_dir_all here would
         // stop at an empty fixtures/).
         let _ = fs::remove_dir_all(&self.path);
-        let _ = Command::new("sudo").args(["rm", "-rf", FIXTURE_ROOT]).status();
+        let _ = Command::new("sudo")
+            .args(["rm", "-rf", FIXTURE_ROOT])
+            .status();
     }
 }
 

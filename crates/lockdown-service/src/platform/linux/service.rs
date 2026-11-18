@@ -51,7 +51,7 @@ const TIME_POLL: Duration = Duration::from_secs(5);
 /// How often the main thread notices SIGTERM or SIGINT.
 const STOP_POLL: Duration = Duration::from_millis(100);
 
-    // Exit codes: 0 ok, 1 an internal failure, 2 bad usage, 3 locked, 4 not reachable.
+// Exit codes: 0 ok, 1 an internal failure, 2 bad usage, 3 locked, 4 not reachable.
 
 /// What the caller asked for on argv[1].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,7 +96,10 @@ pub fn run_daemon() -> i32 {
     let (store, load) = match Store::open(&state_dir) {
         Ok(pair) => pair,
         Err(e) => {
-            eprintln!("lockdownd: cannot open the store in {}: {e}", state_dir.display());
+            eprintln!(
+                "lockdownd: cannot open the store in {}: {e}",
+                state_dir.display()
+            );
             return 1;
         }
     };
@@ -258,9 +261,8 @@ fn connect() -> Result<lockdown_client::Client, String> {
 /// One tick, with the events it emitted. A panic in the tick must never leave the daemon
 /// quietly alive but not enforcing: the process exits and the watchdog restarts it (R36, R37).
 fn tick_once(engine: &Mutex<Engine<LinuxPlatform>>) -> Vec<Event> {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        lock_engine(engine).tick()
-    }));
+    let result =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lock_engine(engine).tick()));
     match result {
         Ok(events) => events,
         Err(_) => {
@@ -285,7 +287,9 @@ fn describe(event: &Event) -> String {
 /// Lock the engine even when a tick panicked before (a poisoned mutex still guards its data,
 /// and enforcement must go on).
 fn lock_engine(engine: &Mutex<Engine<LinuxPlatform>>) -> MutexGuard<'_, Engine<LinuxPlatform>> {
-    engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    engine
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Create `path` and force its mode.
@@ -398,7 +402,10 @@ mod tests {
             Path::new(lockdown_core::ipc::LINUX_SOCKET)
         );
         // The same path lockdown_client::read_token reads (R35).
-        assert_eq!(Path::new(RUN_DIR).join(TOKEN_FILE), Path::new("/run/lockdown/token"));
+        assert_eq!(
+            Path::new(RUN_DIR).join(TOKEN_FILE),
+            Path::new("/run/lockdown/token")
+        );
     }
 
     /// In a dev-escape build the two dirs follow the env overrides; without them the constants
