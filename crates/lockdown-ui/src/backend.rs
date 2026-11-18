@@ -9,7 +9,7 @@ use lockdown_client::Client;
 use lockdown_core::{
     ipc::{Request, Response},
     lock::Change,
-    model::{AppList, EndRule, ListKind, Millis, Schedule, State},
+    model::{AppList, EndRule, ListKind, Millis, Repeat, Schedule, State},
 };
 // AppEntry and Settings live in the test helpers only.
 #[cfg(test)]
@@ -211,7 +211,33 @@ pub fn list_row(list: &AppList) -> (String, String) {
     (list.name.clone(), kind.to_string())
 }
 
-/// One row of the schedules tab: the list, the span, and the repeat (R16, R18).
+/// A date in words for the saved lists (R46): `18 Dec 2026`, in IST.
+pub fn date_words(t: Millis) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let (y, m, d, _, _) = lockdown_core::ist::ist_parts(t);
+    format!("{d} {} {y}", MONTHS[(m - 1) as usize])
+}
+
+/// The day set of a weekday repeat in words (R46): "Every weekday" for Monday to Friday,
+/// "Every day" for all seven, else the picked days by name.
+fn weekday_words(days: &[u8]) -> String {
+    const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    if days.len() == 7 {
+        return "Every day".to_string();
+    }
+    if days.len() == 5 && days.iter().all(|d| (0..=4).contains(d)) {
+        return "Every weekday".to_string();
+    }
+    let names: Vec<&str> = days.iter().filter_map(|d| DAYS.get(*d as usize).copied()).collect();
+    if names.is_empty() {
+        return "Weekdays".to_string();
+    }
+    names.join(", ")
+}
+
+/// One row of the schedules tab: the list, the span, and the repeat in words (R16, R18, R46).
 pub fn sched_row(
     s: &Schedule,
     lists: &[AppList],
@@ -228,7 +254,10 @@ pub fn sched_row(
     };
     let repeat = match &s.repeat {
         None => "once".to_string(),
-        Some(_) => "repeats".to_string(),
+        Some(Repeat::Daily { until }) => format!("Daily until {}", date_words(*until)),
+        Some(Repeat::Weekdays { days, until }) => {
+            format!("{} until {}", weekday_words(days), date_words(*until))
+        }
     };
     (list, span, repeat)
 }

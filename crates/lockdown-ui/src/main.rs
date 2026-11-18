@@ -217,6 +217,18 @@ fn store(app: &App, ui: &LockdownUI) {
             })
             .collect::<Vec<SchedRow>>(),
     ))));
+    // The repeat picker of the next schedule (R46): kind, last date, weekday checkboxes.
+    ui.set_repeat_kind(vm.repeat_kind as i32);
+    ui.set_repeat_until(vm.repeat_until.clone().into());
+    ui.set_day_model(ModelRc::from(Rc::new(VecModel::from(
+        vm.day_rows()
+            .into_iter()
+            .map(|(label, checked)| DayRow {
+                label: label.into(),
+                checked,
+            })
+            .collect::<Vec<DayRow>>(),
+    ))));
 
     // Status tab: the active and scheduled blocks, the trusted time, and the flag (R42).
     let (locked, time_ok, in_break, trusted) = match &vm.status {
@@ -414,6 +426,13 @@ fn wire(app: &App, ui: &LockdownUI) {
     ui.on_do_new_schedule(on1_i32(app, ui, |vm, _ui, e| {
         vm.add_schedule(end_choice_from(e));
     }));
+
+    // The repeat picker of the Schedules tab (R46).
+    ui.on_repeat_kind_changed(on1_i32(app, ui, |vm, _ui, i| vm.set_repeat_kind(i)));
+    ui.on_repeat_until_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_repeat_until(s.to_string())
+    }));
+    ui.on_day_toggled(on2(app, ui, |vm, _ui, i, on| vm.set_repeat_day(i as usize, on)));
 
     // The confirm dialog (R19): Yes sends the waiting save, Cancel none.
     ui.on_confirm(on0(app, ui, |vm, _ui| vm.confirm()));

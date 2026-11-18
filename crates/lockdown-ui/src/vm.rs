@@ -13,10 +13,15 @@ use lockdown_core::{
     ipc::{Request, Response, Status},
     ist,
     lock::Change,
-    model::{AppEntry, AppList, Breaks, EndRule, ListKind, Millis, Schedule, Settings, State},
+    model::{
+        AppEntry, AppList, Breaks, EndRule, ListKind, Millis, Repeat, Schedule, Settings, State,
+    },
 };
 
 use crate::backend::{Backend, FakeBackend};
+
+/// One IST day in milliseconds.
+const DAY_MS: Millis = 86_400_000;
 
 /// The exact dialog text of every save that cannot be undone (R19).
 pub const CONFIRM_TEXT: &str = "This cannot be undone.";
@@ -113,6 +118,12 @@ fn parse_time(s: &str) -> Option<(u32, u32)> {
     (h < 24 && mi < 60).then_some((h, mi))
 }
 
+/// The default last date of a repeat (R46): four weeks from today, as an IST date.
+fn default_repeat_until(now: Millis) -> String {
+    let (y, mo, d, _, _) = ist::ist_parts(now + 28 * DAY_MS);
+    format!("{y:04}-{mo:02}-{d:02}")
+}
+
 /// A display instant in IST, or a minute fallback while T10 holds `ist` (R13).
 pub fn show_time(t: Millis, use_24h: bool) -> String {
     std::panic::catch_unwind(|| ist::format_ist(t, use_24h))
@@ -140,6 +151,12 @@ pub struct AppVM {
     pub work_min: String,
     pub break_min: String,
     pub minutes: String,
+    /// The repeat picker of the Schedules tab (R46): 0 no repeat, 1 daily, 2 weekdays.
+    pub repeat_kind: usize,
+    /// The seven weekdays of the repeat, Monday first (R46).
+    pub repeat_days: [bool; 7],
+    /// The last date of the repeat as YYYY-MM-DD (R46). The default is 4 weeks from today.
+    pub repeat_until: String,
     pub message: Option<String>,
     pending: Option<Request>,
 }
@@ -176,6 +193,9 @@ impl AppVM {
             work_min,
             break_min,
             minutes: "60".to_string(),
+            repeat_kind: 0,
+            repeat_days: [true, true, true, true, true, false, false],
+            repeat_until: default_repeat_until(now_millis()),
             message: None,
             pending: None,
         }
@@ -564,9 +584,10 @@ impl AppVM {
         self.new_schedule(end);
     }
 
-    /// A new schedule from the picked list, with the end rule of the Duration tab and the breaks
-    /// of the Breaks tab. R18: once saved it is fixed, so it cannot be undone and it waits for
-    /// the confirm (R19). The repeat picker comes in v2 (R46 stays with the core).
+    /// A new schedule from the picked list, with the end rule of the Duration tab, the breaks
+    /// of the Breaks tab, and the repeat of the Schedules tab. R18: once saved it is fixed,
+    /// it cannot be undone, so it waits for the confirm (R19). A repeat without a last date,
+    /// or with an occurrence longer than 24 hours, is refused here and sends nothing (R46).
     pub fn new_schedule(&mut self, end: EndChoice) {
         let Some(list) = self.state.lists.get(self.list_index).cloned() else {
             return;
@@ -576,18 +597,92 @@ impl AppVM {
         };
         let start = now_millis();
         let end_rule = self.end_rule(end);
+        let Some(repeat) = self.build_repeat(start, &end_rule) else {
+            // The refusal set the message; nothing waits and nothing is sent (R46).
+            return;
+        };
         self.save(Change::AddSchedule {
             schedule: Schedule {
                 id: format!("sch-{start}"),
                 list_id: list.id,
                 start,
                 end: end_rule,
-                repeat: None,
+                repeat,
                 breaks: Some(breaks),
                 test_mode: false,
                 cancelled: false,
             },
         });
+    }
+
+    /// The repeat for a new schedule, built exactly as model.rs defines it (R46). `None`
+    /// means refused: the message is set and the caller sends nothing.
+    fn build_repeat(&mut self, start: Millis, end_rule: &EndRule) -> Option<Option<Repeat>> {
+        if self.repeat_kind == 0 {
+            return Some(None);
+        }
+        let EndRule::At { end } = end_rule else {
+            self.message = Some(
+                "A repeating block needs an end date on the Duration tab; until restart never ends."
+                    .to_string(),
+            );
+            return None;
+        };
+        if end.saturating_sub(start) > DAY_MS {
+            self.message = Some(
+                "One occurrence of a repeat lasts at most 24 hours; make the block shorter."
+                    .to_string(),
+            );
+            return None;
+        }
+        let days_empty = self.repeat_kind == 2 && (0..7).all(|i| !self.repeat_days[i]);
+        if days_empty {
+            self.message = Some("Pick at least one day of the week.".to_string());
+            return None;
+        }
+        let Some((y, mo, d)) = parse_date(&self.repeat_until) else {
+            self.message = Some("A repeat needs a last date, as YYYY-MM-DD.".to_string());
+            return None;
+        };
+        let until = ist::from_ist(y, mo, d, 23, 59);
+        if until <= start {
+            self.message =
+                Some("The last date of the repeat is past; pick a later day.".to_string());
+            return None;
+        }
+        if self.repeat_kind == 2 {
+            let days: Vec<u8> = (0..7)
+                .filter(|i| self.repeat_days[*i as usize])
+                .map(|i| i as u8)
+                .collect();
+            return Some(Some(Repeat::Weekdays { days, until }));
+        }
+        Some(Some(Repeat::Daily { until }))
+    }
+
+    // ---- the repeat picker of the Schedules tab (R46) ----
+
+    pub fn set_repeat_kind(&mut self, i: i32) {
+        self.repeat_kind = i.clamp(0, 2) as usize;
+    }
+
+    pub fn set_repeat_day(&mut self, i: usize, on: bool) {
+        if i < 7 {
+            self.repeat_days[i] = on;
+        }
+    }
+
+    pub fn set_repeat_until(&mut self, s: String) {
+        self.repeat_until = s;
+    }
+
+    /// The seven day checkboxes, Monday first (R46).
+    pub fn day_rows(&self) -> Vec<(String, bool)> {
+        const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+        DAYS.iter()
+            .enumerate()
+            .map(|(i, d)| (d.to_string(), self.repeat_days[i]))
+            .collect()
     }
 }
 
@@ -674,5 +769,96 @@ mod tests {
         vm.set_breaks("25".to_string(), "5".to_string());
         vm.add_schedule(EndChoice::Restart);
         assert_eq!(vm.confirm_text(), Some(CONFIRM_TEXT));
+    }
+
+    /// Point the Duration tab's timer at `hours` from now, as IST date and time text.
+    fn set_timer_in(vm: &mut AppVM, hours: i64) {
+        let (y, mo, d, _, tod) = ist::ist_parts(now_millis() + hours * 3_600_000);
+        vm.set_timer_date(format!("{y:04}-{mo:02}-{d:02}"));
+        vm.set_timer_time(format!(
+            "{:02}:{:02}",
+            tod / 3_600_000,
+            (tod % 3_600_000) / 60_000
+        ));
+    }
+
+    #[test]
+    fn r46_repeat_needs_last_date() {
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        vm.set_breaks("25".to_string(), "5".to_string());
+        // A daily repeat with no last date is refused before anything is sent (R46).
+        vm.set_repeat_kind(1);
+        vm.set_repeat_until(String::new());
+        set_timer_in(&mut vm, 2);
+        vm.add_schedule(EndChoice::Timer);
+        assert!(
+            matches!(vm.message.as_deref(), Some(m) if m.contains("last date")),
+            "the refusal names the last date, got {:?}",
+            vm.message
+        );
+        assert!(!vm.confirm_needed(), "nothing waits to be sent");
+        // An empty weekday set is refused too (R46).
+        vm.set_repeat_kind(2);
+        for d in 0..7 {
+            vm.set_repeat_day(d, false);
+        }
+        vm.add_schedule(EndChoice::Timer);
+        assert!(
+            matches!(vm.message.as_deref(), Some(m) if m.contains("day of the week")),
+            "got {:?}",
+            vm.message
+        );
+        // An occurrence longer than 24 hours is refused (R46).
+        vm.set_repeat_day(0, true);
+        set_timer_in(&mut vm, 25);
+        vm.add_schedule(EndChoice::Timer);
+        assert!(
+            matches!(vm.message.as_deref(), Some(m) if m.contains("24 hours")),
+            "got {:?}",
+            vm.message
+        );
+        assert!(!vm.confirm_needed(), "nothing waits to be sent");
+        // A weekday repeat with a last date waits for the confirm (R19) and then goes out,
+        // built exactly as model.rs defines Repeat (R46).
+        set_timer_in(&mut vm, 2);
+        vm.set_repeat_until("2030-06-15".to_string());
+        for d in 0..5 {
+            vm.set_repeat_day(d, true);
+        }
+        vm.add_schedule(EndChoice::Timer);
+        assert_eq!(vm.confirm_text(), Some(CONFIRM_TEXT));
+        vm.confirm();
+        vm.refresh();
+        assert_eq!(vm.state.schedules.len(), 1);
+        let saved = &vm.state.schedules[0];
+        match &saved.repeat {
+            Some(Repeat::Weekdays { days, until }) => {
+                assert_eq!(days, &[0, 1, 2, 3, 4]);
+                assert!(*until > saved.start, "the last date is after the first day");
+            }
+            other => panic!("expected Repeat::Weekdays, got {other:?}"),
+        }
+        lockdown_core::schedule::validate(saved, true)
+            .expect("the core takes the same schedule");
+        // The saved list says it in words; Monday to Friday reads as "Every weekday" (R46).
+        let row = crate::backend::sched_row(saved, &vm.state.lists, &show_time, false);
+        assert!(
+            row.2.starts_with("Every weekday until "),
+            "the weekday repeat reads in words, got {}",
+            row.2
+        );
+        // A daily repeat names its last date too (R46).
+        vm.set_repeat_kind(1);
+        vm.add_schedule(EndChoice::Timer);
+        vm.confirm();
+        vm.refresh();
+        let saved = &vm.state.schedules[1];
+        assert!(matches!(&saved.repeat, Some(Repeat::Daily { .. })));
+        let row = crate::backend::sched_row(saved, &vm.state.lists, &show_time, false);
+        assert!(
+            row.2.starts_with("Daily until "),
+            "the daily repeat reads in words, got {}",
+            row.2
+        );
     }
 }
