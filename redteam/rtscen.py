@@ -281,8 +281,39 @@ def main():
         "script": scenario_script,
         "cache": scenario_cache,
         "race": scenario_race,
+        "deleted": scenario_deleted,
     }[scenario](cli)
 
 
 if __name__ == "__main__":
     main()
+
+
+def scenario_deleted(cli):
+    say("[B2] running blocked app unlinked while it runs ((deleted) suffix)")
+    d = f"{FTX}/rt1b2"
+    os.makedirs(d, exist_ok=True)
+    game = fixture("rt1b2", "game")
+    ok(cli, {"op": "create_list", "list": {
+        "id": "b2l", "name": "rt1b2-block", "kind": "block", "apps": [app_entry(game)]}})
+    ok(cli, {"op": "start_test", "list_id": "b2l", "minutes": 5, "id": "bt2l"})
+    time.sleep(1)
+    p = subprocess.Popen([game, "300"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.4)
+    try:
+        os.unlink(game)
+        note = "unlinked"
+    except OSError as e:
+        note = f"unlink failed: {e}"
+    time.sleep(3)
+    exe = "?"
+    try:
+        exe = os.readlink(f"/proc/{p.pid}/exe")
+    except OSError:
+        pass
+    alive = p.poll() is None
+    say("B2 EVID:", note, f"alive={alive} exe={exe}")
+    p.kill()
+    p.wait()
+    ok(cli, {"op": "cancel_test", "id": "bt2l"})
+    say("[B2] done")
