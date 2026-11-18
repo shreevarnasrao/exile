@@ -115,3 +115,13 @@ Issues for round 2, most important first:
 - Windows installer on the laptop: silent install, service running, CLI status works, watchdog task and UI autostart set; silent uninstall removes the service, files, data, Run value and tasks. No block was started.
 - R38 on Windows (release, no block): service 11.3 MB working set; background UI 9.5 MB; together 21 MB (target under 80 MB). The open window uses 133 MB in session 0 (over the target; to measure again on a real desktop and reduce). Service idle CPU: 3.8 % of one core, 0.3 % of the machine (12 cores); task P1 reduces idle snapshots.
 - CI on `dev` after T23: Windows 158 and Linux 110 tests pass.
+
+## UX round 2 (19 Nov 2026): 8 of 10
+
+Screenshots: `docs/screens/round-2/`. The 7 round-1 issues are fixed: a schedule has its own end, aligned table columns, friendly dates with "Times are IST" once per tab, Start now as the primary button, one text scale, a recent-apps picker, clearer Settings. `dev` after the merge: 112 tests, clippy and fmt clean.
+
+Issues for round 3:
+
+1. Regression: the Duration tab is now only text, so Start now can only last N minutes. "Until restart" and "Ends at" for Start now are gone (they were in the Duration tab). Fix: the Start tab gets the same Ends row as a new schedule (Lasts, Ends at, Until restart); the Duration tab keeps the default length that fills both forms.
+2. "3 h 0 min left" should read "3 h left"; "Time OK" should read "Trusted time is OK".
+3. The Start summary says "IST" again under "Times are IST".
