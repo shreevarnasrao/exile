@@ -30,7 +30,8 @@ fail_step() {
   exit 1
 }
 
-# ---- work inside the branch checkout on the VM ----
+# ---- the inner: run on the VM through vm-run.sh (see the host part below) ----
+if [ "${1-}" = "--inner" ]; then
 set -e
 trap 'rc=$?; [ "$rc" -eq 0 ] || { echo "[check] cleaning the VM after a failure"; cleanup_vm; }; exit $rc' EXIT
 
@@ -168,8 +169,8 @@ else
 fi
 
 echo "PASS r49_packages_build"
-
-
+exit 0
+fi
 
 # ------------------------------------------------------------ host part ------
 # The convenience wrapper the inner's header promised: stage the Windows
