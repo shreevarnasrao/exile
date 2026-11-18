@@ -71,8 +71,12 @@ echo "[check] step: lockdownctl status"
 lockdownctl status >/dev/null 2>&1 || fail_step "lockdownctl status"
 
 # 5. the R22 core: with an active block, the removal must be refused and the
-# package must stay installed (dpkg keeps it when prerm exits 1).
-echo "[check] step: create-list + start-test 5 minutes (the block to stop the removal)"
+# package must stay installed (dpkg keeps it when prerm exits 1). The block
+# must be a REAL one: is_locked counts non-test schedules only (lock.rs, R31),
+# so a start-test block never arms the prerm's refusal. This check uses
+# start-now 1 (a real block of one minute) for the refusal, and still runs the
+# task's start-test + cancel-test pair as its own sanity step below.
+echo "[check] step: create-list + start-now 1 (a real one-minute block)"
 cp /bin/sleep /tmp/lockdown-check-sleep
 lockdownctl create-list r49-check block /tmp/lockdown-check-sleep >/dev/null 2>&1 ||
   fail_step "lockdownctl create-list"
@@ -84,30 +88,51 @@ for lst in d["status"]["state"]["lists"]:
         print(lst["id"])
         break')
 [ -n "$list_id" ] || fail_step "the r49-check list id did not come back from lockdownctl lists"
+uc=0
+lockdownctl uninstall-check >/dev/null 2>&1 || uc=$?
+[ "$uc" = 0 ] || fail_step "uninstall-check said $uc before any block started"
+lockdownctl start-now "$list_id" 1 >/dev/null 2>&1 || fail_step "lockdownctl start-now $list_id 1"
+
+echo "[check] step: the removal must fail while the real block is active (R22)"
+rmrc=0
+rmout=$(sudo env DEBIAN_FRONTEND=noninteractive apt-get remove -y lockdown 2>&1) || rmrc=$?
+[ "$rmrc" -ne 0 ] || fail_step "apt-get remove succeeded while a block was active (R22 broken)"
+printf '%s\n' "$rmout" | grep -qF "Lockdown cannot be removed until every block has ended." ||
+  fail_step "the prerm did not print the R22 message; remove said: $rmout"
+dpkg-query -W -f='${Status}\n' lockdown 2>/dev/null | grep -qx "install ok installed" ||
+  fail_step "the package did not stay installed after the refused removal (R22)"
+echo "[check] R22 verified: the removal was refused and the package stayed installed"
+
+# 6. the task's cancel-test step: a TEST-mode block (R31) shows up and
+# cancel-test clears it; the test block alone never arms the R22 refusal.
+echo "[check] step: start-test 5 + cancel-test"
 lockdownctl start-test "$list_id" 5 >/dev/null 2>&1 || fail_step "lockdownctl start-test $list_id 5"
 test_id=$(lockdownctl status 2>/dev/null | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-ids = d["status"]["enforcing_ids"]
-print(ids[0] if ids else "")')
-[ -n "$test_id" ] || fail_step "no enforcing block after start-test"
-
-echo "[check] step: apt-get remove must fail while the block is active (R22)"
-if sudo env DEBIAN_FRONTEND=noninteractive apt-get remove -y lockdown >/dev/null 2>&1; then
-  fail_step "apt-get remove succeeded while a block was active (R22 broken)"
-fi
-dpkg-query -W -f='${Status}\n' lockdown 2>/dev/null | grep -qx "install ok installed" ||
-  fail_step "the package did not stay installed after the refused removal (R22)"
-echo "[check] R22 verified: the package stayed installed"
-
-# 6. cancel the test block, so the removal may go ahead.
-echo "[check] step: lockdownctl cancel-test $test_id"
+for s in d["status"]["state"]["schedules"]:
+    if s["test_mode"] and not s.get("cancelled"):
+        print(s["id"])
+        break')
+[ -n "$test_id" ] || fail_step "no open test-mode schedule after start-test"
 lockdownctl cancel-test "$test_id" >/dev/null 2>&1 || fail_step "lockdownctl cancel-test $test_id"
 
-# 7. now the removal succeeds, and the service goes with the package.
-echo "[check] step: apt-get remove succeeds after the cancel-test; the service must be gone"
+# 7. once the real block's minute has run out, the removal succeeds and the
+# service goes with the package.
+echo "[check] step: waiting for the one-minute block to end (up to 100 s)"
+ended=0
+for i in $(seq 1 20); do
+  uc=0
+  lockdownctl uninstall-check >/dev/null 2>&1 || uc=$?
+  if [ "$uc" = 0 ]; then
+    ended=1
+    break
+  fi
+  sleep 5
+done
+[ "$ended" = 1 ] || fail_step "the real block never ended (uninstall-check stayed non-zero)"
 sudo env DEBIAN_FRONTEND=noninteractive apt-get remove -y lockdown ||
-  fail_step "apt-get remove after the cancel-test"
+  fail_step "apt-get remove after the block ended"
 if dpkg-query -W lockdown >/dev/null 2>&1; then
   fail_step "the package is still installed after the removal"
 fi
