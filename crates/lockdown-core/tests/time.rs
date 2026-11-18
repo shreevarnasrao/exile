@@ -187,3 +187,28 @@ fn r26_offline_does_not_end_early() {
     // Core part: with no anchor the core gives no trusted time, even with a floor.
     assert_eq!(now(None, 10_000, "b0", Some(12_345)), None);
 }
+
+#[test]
+fn r52_http_date_non_ascii_does_not_panic() {
+    // Regression (lead review): a 29-byte header with a multi-byte character gives None, not a panic.
+    assert_eq!(
+        lockdown_core::time::parse_http_date("Thu, 19 Nov 2026 12:00:0\u{e9}GMT"),
+        None
+    );
+    assert_eq!(
+        lockdown_core::time::parse_http_date("Th\u{e9}, 19 Nov 2026 12:00:00 GM"),
+        None
+    );
+}
+
+#[test]
+fn r52_ntp_era_rollover() {
+    // Regression (lead review): 2036-02-07T06:28:16Z is NTP second 0 of era 1.
+    let mut r = [0u8; 48];
+    r[0] = 0x24;
+    r[1] = 2;
+    r[32..36].copy_from_slice(&1u32.to_be_bytes());
+    r[40..44].copy_from_slice(&1u32.to_be_bytes());
+    let (utc, _) = lockdown_core::time::parse_ntp_reply(&r, 0, 0).expect("valid reply");
+    assert_eq!(utc, 2_085_978_496_000 + 1000);
+}

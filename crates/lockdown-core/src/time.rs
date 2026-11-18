@@ -125,7 +125,13 @@ fn read_ntp_ts(ts: &[u8]) -> Option<Millis> {
         return None;
     }
     let ms = (u64::from(frac) * 1000 + (1 << 31)) >> 32;
-    Some((i64::from(secs) - NTP_UNIX_OFFSET_S) * 1000 + ms as i64)
+    // NTP era 0 ends on 7 Feb 2036. Seconds below 2^31 are read as era 1 (after 2036).
+    let secs = if secs < 0x8000_0000 {
+        i64::from(secs) + (1i64 << 32)
+    } else {
+        i64::from(secs)
+    };
+    Some((secs - NTP_UNIX_OFFSET_S) * 1000 + ms as i64)
 }
 
 /// Parse one NTP server reply (48 bytes) into UTC ms, given the client's send and receive monotonic times
@@ -162,8 +168,8 @@ const MONTHS: [&str; 12] = [
 /// Parse an HTTP `Date` header (RFC 7231 IMF-fixdate) into UTC ms.
 pub fn parse_http_date(value: &str) -> Option<Millis> {
     let b = value.as_bytes();
-    // "ddd, dd mmm yyyy hh:mm:ss GMT" is 29 bytes.
-    if b.len() != 29 {
+    // "ddd, dd mmm yyyy hh:mm:ss GMT" is 29 bytes. Non-ASCII input would make the slices below panic.
+    if b.len() != 29 || !value.is_ascii() {
         return None;
     }
     // Shape: "ddd, dd mmm yyyy hh:mm:ss GMT".
