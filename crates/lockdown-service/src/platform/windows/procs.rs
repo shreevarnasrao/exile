@@ -326,7 +326,7 @@ fn pe_string(path: &str, field: &str) -> Option<String> {
         return None;
     }
     // u16 backing keeps the buffer 2-byte aligned for the version structs.
-    let mut data = vec![0u16; (size as usize + 1) / 2];
+    let mut data = vec![0u16; (size as usize).div_ceil(2)];
     if unsafe { GetFileVersionInfoW(wpath.as_ptr(), 0, size, data.as_mut_ptr().cast()) } == FALSE {
         return None;
     }
