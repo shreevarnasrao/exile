@@ -79,6 +79,7 @@ component Muted inherits Text {
 component FieldRow inherits HorizontalLayout {
     spacing: 8px;
     min-height: 32px;
+    vertical-stretch: 0;
     Text {
         text: label;
         width: 120px;
@@ -292,8 +293,11 @@ export component LockdownUI inherits Window {
                             spacing: 8px;
                             min-height: 32px;
                             Text { text: p; vertical-alignment: center; }
+                            // The spacer keeps the Remove button small (issue 6).
+                            Rectangle { }
                             Button {
                                 text: "Remove";
+                                vertical-stretch: 0;
                                 clicked => { root.remove-chrome(i); }
                             }
                         }
@@ -337,6 +341,9 @@ export component LockdownUI inherits Window {
                             checked <=> root.notify-block-end;
                             toggled => { root.save-settings(); }
                         }
+                        // The invisible filler soaks the pane's spare height, so the fields
+                        // keep their compact preferred heights and no gap opens between rows.
+                        Rectangle { vertical-stretch: 1; }
                     }
                 }
             }
@@ -381,6 +388,8 @@ export component LockdownUI inherits Window {
                                     }
                                     Muted { text: app.path; }
                                 }
+                                // The spacer soaks the row's spare width; the button stays small.
+                                Rectangle {}
                                 Button {
                                     text: "Remove";
                                     vertical-stretch: 0;
@@ -440,6 +449,9 @@ export component LockdownUI inherits Window {
                                 clicked => { root.do-new-list(root.new-list-name, root.new-list-kind); }
                             }
                         }
+                        // The invisible filler keeps the pane's content top-packed: no empty
+                        // gap opens between the rows (issue 6 of UX round 1).
+                        Rectangle { vertical-stretch: 1; }
                     }
                 }
             }
@@ -488,6 +500,7 @@ export component LockdownUI inherits Window {
                             color: Palette.alternate-foreground;
                             wrap: word-wrap;
                         }
+                        Rectangle { vertical-stretch: 1; }
                     }
                 }
             }
@@ -520,6 +533,7 @@ export component LockdownUI inherits Window {
                                 edited => { root.break-min-changed(self.text); }
                             }
                         }
+                        Rectangle { vertical-stretch: 1; }
                     }
                 }
             }
@@ -571,6 +585,7 @@ export component LockdownUI inherits Window {
                             color: Palette.alternate-foreground;
                             wrap: word-wrap;
                         }
+                        Rectangle { vertical-stretch: 1; }
                     }
                 }
             }
@@ -634,16 +649,21 @@ export component LockdownUI inherits Window {
                             label: "Starts (IST)";
                             LineEdit {
                                 text <=> root.sched-date;
+                                min-width: 150px;
+                                max-width: 190px;
                                 placeholder-text: "start date, YYYY-MM-DD";
                                 accepted => { root.sched-date-changed(self.text); }
                                 edited => { root.sched-date-changed(self.text); }
                             }
                             LineEdit {
                                 text <=> root.sched-time;
+                                min-width: 90px;
+                                max-width: 110px;
                                 placeholder-text: "start time, HH:MM";
                                 accepted => { root.sched-time-changed(self.text); }
                                 edited => { root.sched-time-changed(self.text); }
                             }
+                            Rectangle { }
                         }
                         FieldRow {
                             label: "Ends";
@@ -653,7 +673,10 @@ export component LockdownUI inherits Window {
                                 color: Palette.alternate-foreground;
                                 vertical-alignment: center;
                                 wrap: word-wrap;
+                                horizontal-stretch: 1;
                             }
+                            // The spacer keeps the link small and at the row's end.
+                            Rectangle { }
                             Button {
                                 text: "Change on the Duration tab";
                                 vertical-stretch: 0;
@@ -695,6 +718,7 @@ export component LockdownUI inherits Window {
                             spacing: 8px;
                             Button {
                                 text: "New schedule";
+                                horizontal-stretch: 0;
                                 clicked => { root.do-new-schedule(root.end-mode); }
                             }
                         }
@@ -704,6 +728,7 @@ export component LockdownUI inherits Window {
                             color: Palette.alternate-foreground;
                             wrap: word-wrap;
                         }
+                        Rectangle { vertical-stretch: 1; }
                     }
                 }
             }
@@ -843,6 +868,7 @@ export component LockdownUI inherits Window {
                             font-size: 14px;
                             color: Palette.alternate-foreground;
                         }
+                        Rectangle { vertical-stretch: 1; }
                     }
                 }
             }
