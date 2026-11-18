@@ -4,6 +4,7 @@
 //! after resume, and after a network change): refresh trusted time. Serve the pipe on its own thread.
 
 mod platform;
+mod timesrc;
 
 fn main() {
     platform::run();
