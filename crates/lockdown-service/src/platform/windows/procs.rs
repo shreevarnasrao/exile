@@ -598,7 +598,7 @@ mod zz_diag {
             let t = unsafe { std::slice::from_raw_parts(buf.cast::<u16>(), 2) };
             println!("lang={:04x} cp={:04x}", t[0], t[1]);
             let sub = wide_string(&format!("\\StringFileInfo\\{:04x}{:04x}\\OriginalFilename", t[0], t[1]));
-            let mut buf2: *mut u8 = data.as_ptr().cast_mut();
+            let mut buf2: *mut u8 = data.as_ptr().cast_mut().cast();
             let mut blen2: u32 = 0;
             let ok3 = unsafe {
                 VerQueryValueW(data.as_ptr().cast(), sub.as_ptr(), &mut buf2.cast(), &mut blen2)
