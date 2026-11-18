@@ -19,7 +19,7 @@ use crate::vm::{AppVM, CONFIRM_TEXT, EndChoice, Tab, end_choice_from, show_time,
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fake = std::env::args().nth(1).as_deref() == Some("--fake");
-    let backend: Box<dyn vm::Backend> = if fake {
+    let backend: Box<dyn Backend> = if fake {
         Box::new(FakeBackend::default())
     } else {
         Box::new(PipeBackend::connect()?)
@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-type App = Rc<RefCell<AppVM<Box<dyn vm::Backend>>>>;
+type App = Rc<RefCell<AppVM<Box<dyn Backend>>>>;
 
 fn now_millis() -> i64 {
     std::time::SystemTime::now()
@@ -102,6 +102,7 @@ fn action_from(i: i32) -> BlockAction {
 fn store(app: &App, ui: &LockdownUI) {
     let vm = app.borrow();
     let s = &vm.state;
+    let use_24h = s.use_24h;
 
     ui.set_tab_titles(ModelRc::from(Rc::new(VecModel::from(
         tab_titles().map(SharedString::from).to_vec(),
@@ -258,7 +259,7 @@ macro_rules! bind {
         {
             let app = $app.clone();
             let weak: slint::Weak<LockdownUI> = $weak;
-            let act: fn(&mut AppVM<Box<dyn vm::Backend>>, &LockdownUI $(, $ty)*) = $act;
+            let act: fn(&mut AppVM<Box<dyn Backend>>, &LockdownUI $(, $ty)*) = $act;
             $ui.$fn_(move |$($arg : $ty),*| {
                 let Some(ui) = weak.upgrade() else { return };
                 let Ok(mut vm) = app.try_borrow_mut() else { return };

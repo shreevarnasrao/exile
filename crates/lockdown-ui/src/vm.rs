@@ -15,8 +15,7 @@ use lockdown_core::{
     ist,
     lock::Change,
     model::{
-        AppEntry, AppList, Breaks, EndRule, ListKind, Millis, Repeat, Schedule,
-        Settings, State,
+        AppEntry, AppList, Breaks, EndRule, ListKind, Millis, Repeat, Schedule, Settings, State,
     },
 };
 
@@ -65,6 +64,17 @@ pub fn tab_titles() -> [&'static str; 7] {
 /// The tab the window opens on (R50): Start when a list exists, else Lists.
 pub fn initial_tab(state: &State) -> Tab {
     if state.lists.is_empty() { Tab::Lists } else { Tab::Start }
+}
+
+/// The end rule of the next block (R7, R8): Timer at a date and time, or Until restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndChoice {
+    Timer,
+    Restart,
+}
+
+pub fn end_choice_from(i: i32) -> EndChoice {
+    if i >= 1 { EndChoice::Restart } else { EndChoice::Timer }
 }
 
 fn now_millis() -> Millis {
@@ -120,9 +130,6 @@ pub fn repeat_text(r: Option<&Repeat>) -> String {
         }
     }
 }
-
-/// The v1 list file format: `{"format":"lockdown-list/1","list":AppList}` (R5, R6).
-const LIST_FORMAT: &str = "lockdown-list/1";
 
 /// One row of the app list: the app and whether it is on the current list.
 pub type AppRowData = (AppEntry, bool);
@@ -541,20 +548,6 @@ impl AppVM {
 
     pub fn set_break_min(&mut self, s: String) {
         self.break_min = s;
-    }
-
-    fn parse_breaks(&mut self) -> Option<Breaks> {
-        let work = parse_minutes(&self.work_min);
-        let brk = parse_minutes(&self.break_min);
-        let (Some(w), Some(b)) = (work, brk) else {
-            self.message = Some("Breaks needs the work and break minutes".to_string());
-            return None;
-        };
-        if b >= w {
-            self.message = Some("The break must be shorter than the work span".to_string());
-            return None;
-        }
-        Some(Breaks { work_min: w, break_min: b })
     }
 
     /// A new schedule from the picked list, with the end rule of the Duration tab and the breaks
