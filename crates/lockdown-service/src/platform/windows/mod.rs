@@ -7,8 +7,23 @@ mod service;
 pub mod pipe;
 pub mod procs;
 
+/// The lockdownd entry point: dispatch one subcommand and exit with its code (R33).
 pub fn run() {
-    todo!("T20B")
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = match parse_args(&args) {
+        Ok(Subcommand::Service) => service::run_service(),
+        Ok(Subcommand::Console) => service::run_console(),
+        Ok(Subcommand::Install) => install::install(),
+        Ok(Subcommand::Ensure) => install::ensure(),
+        Ok(Subcommand::Uninstall) => install::uninstall(),
+        Ok(Subcommand::UninstallCheck) => install::uninstall_check(),
+        Err(why) => {
+            eprintln!("lockdownd: {why}");
+            eprintln!("usage: lockdownd <service|console|install|ensure|uninstall|uninstall-check>");
+            2
+        }
+    };
+    std::process::exit(code);
 }
 
 /// One subcommand of `lockdownd` (R33).
