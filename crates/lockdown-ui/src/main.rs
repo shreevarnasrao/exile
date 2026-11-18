@@ -1,6 +1,7 @@
 //! lockdown: the Slint window of T16 (R34, R42, R50). It decides nothing: the view-model keeps the
 //! state, and the backend sends the `ipc::Request` values on the pipe. `--fake` picks the
-//! in-memory backend, for tests and screenshots. Every save that cannot be undone waits for the
+//! in-memory backend, for tests and screenshots; `--screenshot <dir>` saves one picture of each
+//! tab and stops (T16B 8). Every save that cannot be undone waits for the
 //! confirm dialog (R19). The tabs sit in the R42 order; Start now stays reachable in 3 clicks,
 //! and every control is reachable with Tab (R50).
 
@@ -10,10 +11,10 @@ mod vm;
 
 slint::include_modules!();
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use lockdown_core::model::{
-    AppEntry, AppList, BlockAction, EndRule, ListKind, Schedule, Settings, State,
+    AppEntry, AppList, Breaks, BlockAction, EndRule, ListKind, Repeat, Schedule, Settings, State,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -23,12 +24,23 @@ use crate::vm::{end_choice_from, show_time, tab_titles, AppVM, CONFIRM_TEXT};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut fake = false;
     let mut background = false;
-    for a in std::env::args().skip(1) {
+    let mut screenshot: Option<PathBuf> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
         match a.as_str() {
             "--fake" => fake = true,
             "--background" => background = true,
+            "--screenshot" => {
+                let Some(dir) = args.next() else {
+                    return Err("--screenshot needs a directory".into());
+                };
+                screenshot = Some(PathBuf::from(dir));
+            }
             _ => {}
         }
+    }
+    if let Some(dir) = screenshot {
+        return run_screenshots(&dir);
     }
     if background {
         return run_background(fake);
@@ -86,6 +98,86 @@ fn run_background(fake: bool) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
+/// `--fake --screenshot <dir>` (T16B 8): the demo data goes into the FakeBackend, then the run
+/// opens each of the seven tabs and saves `<dir>/<nn>-<tab>.png` from Slint's
+/// `Window::take_snapshot`, and the process ends at 0. The shots run as a one-shot timer inside
+/// the event loop, so the window of the test VM (xvfb-run) sits open by then; `take_snapshot`
+/// renders offscreen, so no paint event is waited for. Any failure ends the run with an error,
+/// never with a half-circle of "it worked".
+fn run_screenshots(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(dir)?;
+    let backend: Box<dyn Backend> = Box::new(FakeBackend {
+        time_ok: true,
+        ..Default::default()
+    });
+    // AppVM::new copies the demo state into the fake, so the poll answers with the demo data
+    // and the Status tab shows the running block, the schedule, and the frozen app.
+    let app: App = Rc::new(RefCell::new(AppVM::new(backend, demo_state())));
+    // The weekday checkboxes of the repeat picker sit open in the Schedules shot (R46).
+    app.borrow_mut().set_repeat_kind(2);
+    let ui = LockdownUI::new()?;
+    store(&app, &ui);
+    wire(&app, &ui);
+    app.borrow_mut().poll();
+    store(&app, &ui);
+    ui.show()?;
+    let timer = slint::Timer::default();
+    let failure: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    {
+        let app = app.clone();
+        let weak = ui.as_weak();
+        let failure = failure.clone();
+        let dir = dir.to_path_buf();
+        timer.start(
+            slint::TimerMode::SingleShot,
+            std::time::Duration::from_millis(120),
+            move || {
+                let Some(ui) = weak.upgrade() else { return };
+                for (i, (_, title)) in crate::vm::TABS.iter().enumerate() {
+                    {
+                        let mut vm = app.borrow_mut();
+                        vm.open_tab(i as i32);
+                    }
+                    store(&app, &ui);
+                    let shot = match ui.window().take_snapshot() {
+                        Ok(shot) => shot,
+                        Err(e) => {
+                            *failure.borrow_mut() = Some(format!("tab {title}: {e}"));
+                            break;
+                        }
+                    };
+                    let mut file = dir.clone();
+                    file.push(format!("{i:02}-{}.png", title.to_lowercase()));
+                    if let Err(e) = write_png(&file, &shot) {
+                        *failure.borrow_mut() = Some(format!("{}: {e}", file.display()));
+                        break;
+                    }
+                }
+                let _ = ui.hide();
+            },
+        );
+    }
+    ui.run()?;
+    if let Some(e) = failure.borrow_mut().take() {
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+/// One PNG out of a snapshot buffer: 8-bit RGBA, with the `png` crate (T16B 8).
+fn write_png(
+    path: &std::path::Path,
+    shot: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut out = png::Encoder::new(file, shot.width(), shot.height());
+    out.set_color(png::ColorType::Rgba);
+    out.set_depth(png::BitDepth::Eight);
+    let mut writer = out.write_header()?;
+    writer.write_image_data(shot.as_bytes())?;
+    Ok(())
+}
+
 fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -93,45 +185,83 @@ fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
-/// The demo state of `--fake`: one list, one schedule, and one recent app. The schedule ends at
-/// the next restart, so nothing calls `ist` here.
+/// The demo data of `--fake`, and of the screenshots (T16B 8): two lists, a running block, a
+/// repeating schedule, and a schedule with one break. The times sit around now, so every tab
+/// shows live rows; the tips of the trusted time come from `last_trusted`.
 fn demo_state() -> State {
     let now = now_millis();
+    const MIN: i64 = 60_000;
+    const DAY: i64 = 86_400_000;
+    let app = |name: &str| AppEntry {
+        path: format!("C:\\apps\\{name}"),
+        name: name.into(),
+        original_filename: None,
+        product_name: None,
+        sha256: None,
+    };
     State {
-        generation: 1,
-        settings: Settings::default(),
-        lists: vec![AppList {
-            id: "l1".into(),
-            name: "Focus".into(),
-            kind: ListKind::Block,
-            apps: vec![AppEntry {
-                path: "C:\\apps\\chrome.exe".into(),
-                name: "chrome.exe".into(),
-                original_filename: None,
-                product_name: None,
-                sha256: None,
-            }],
-        }],
-        schedules: vec![Schedule {
-            id: "demo".into(),
-            list_id: "l1".into(),
-            start: now,
-            end: EndRule::UntilRestart {
-                boot_id: String::new(),
+        generation: 3,
+        settings: Settings {
+            chrome_allowed: vec![app("chrome.exe")],
+            ..Settings::default()
+        },
+        lists: vec![
+            AppList {
+                id: "l-focus".into(),
+                name: "Focus".into(),
+                kind: ListKind::Block,
+                apps: vec![app("game.exe"), app("chrome.exe")],
             },
-            repeat: None,
-            breaks: None,
-            test_mode: false,
-            cancelled: false,
-        }],
-        recent: vec![AppEntry {
-            path: "C:\\apps\\code.exe".into(),
-            name: "code.exe".into(),
-            original_filename: None,
-            product_name: None,
-            sha256: None,
-        }],
-        ..State::default()
+            AppList {
+                id: "l-only".into(),
+                name: "Only these".into(),
+                kind: ListKind::Allow,
+                apps: vec![app("code.exe")],
+            },
+        ],
+        schedules: vec![
+            // The running block (R16): it started 15 minutes ago and ends 45 minutes from now.
+            Schedule {
+                id: "s-run".into(),
+                list_id: "l-focus".into(),
+                start: now - 15 * MIN,
+                end: EndRule::At { end: now + 45 * MIN },
+                repeat: None,
+                breaks: None,
+                test_mode: false,
+                cancelled: false,
+            },
+            // The repeating schedule (R46): every weekday until four weeks from today.
+            Schedule {
+                id: "s-week".into(),
+                list_id: "l-focus".into(),
+                start: now + 2 * 60 * MIN,
+                end: EndRule::At { end: now + 2 * 60 * MIN + 90 * MIN },
+                repeat: Some(Repeat::Weekdays {
+                    days: vec![0, 1, 2, 3, 4],
+                    until: now + 28 * DAY,
+                }),
+                breaks: None,
+                test_mode: false,
+                cancelled: false,
+            },
+            // One break (R9): the allow list runs with 25 minutes of work and 5 of break, so the
+            // Status tab shows the frozen app with its Restart button (R32).
+            Schedule {
+                id: "s-brk".into(),
+                list_id: "l-only".into(),
+                start: now - 5 * MIN,
+                end: EndRule::At {
+                    end: now + 3 * 60 * MIN,
+                },
+                repeat: None,
+                breaks: Some(Breaks { work_min: 25, break_min: 5 }),
+                test_mode: false,
+                cancelled: false,
+            },
+        ],
+        recent: vec![app("code.exe"), app("game.exe")],
+        last_trusted: Some(now),
     }
 }
 

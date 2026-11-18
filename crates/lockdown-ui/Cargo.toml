@@ -17,6 +17,8 @@ lockdown-client = { path = "../lockdown-client" }
 slint = "1.19"
 # R14: the OS notification. The service has no desktop; the UI shows the notices itself.
 notify-rust = "4"
+# `--fake --screenshot`: the window snapshots go out as PNG files (T16B 8).
+png = "0.17"
 
 [build-dependencies]
 slint-build = "1.19"
