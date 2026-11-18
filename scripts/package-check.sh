@@ -45,7 +45,7 @@ echo "[check] r49_packages_build: Lockdown $version"
 echo "[check] step: bash scripts/package-linux.sh --inner"
 bash scripts/package-linux.sh --inner || fail_step "package-linux --inner"
 deb=$(ls dist/lockdown_*_*.deb 2>/dev/null | head -1)
-appimage=$(ls dist/Lockdown-*_x86_64.AppImage 2>/dev/null | head -1)
+appimage=$(ls dist/Lockdown-*x86_64.AppImage 2>/dev/null | head -1)
 [ -n "$deb" ] || fail_step "package-linux --inner: no .deb in dist/"
 [ -n "$appimage" ] || fail_step "package-linux --inner: no AppImage in dist/"
 
