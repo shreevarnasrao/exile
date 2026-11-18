@@ -33,8 +33,6 @@ export component MainWindow inherits Window {
     title: "Lockdown";
     width: 780px;
     height: 560px;
-    min-width: 640px;
-    min-height: 480px;
     background: #14181d;
 
 
@@ -182,7 +180,7 @@ export component MainWindow inherits Window {
             spacing: 12px;
             Text { text: "Lists (one list is a named set of apps)"; font-size: 18px; }
             ComboBox {
-                model: root.lists;
+                model: root.list-names;
                 current-index <=> root.list-index;
                 selected => { root.list-picked(self.current-index); }
             }
