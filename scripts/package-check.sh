@@ -49,8 +49,12 @@ appimage=$(ls dist/Lockdown-*x86_64.AppImage 2>/dev/null | head -1)
 [ -n "$deb" ] || fail_step "package-linux --inner: no .deb in dist/"
 [ -n "$appimage" ] || fail_step "package-linux --inner: no AppImage in dist/"
 
-# 2-3. install the .deb; the service must be active right away.
+# 2-3. install the .deb; the service must be active right away. A leftover
+# state dir from an earlier run would carry old blocks into this install, so
+# the check starts from a clean state (a throwaway test VM; sudo is fine there).
 echo "[check] step: install $deb; the service must be active"
+sudo systemctl disable --now lockdownd >/dev/null 2>&1
+sudo rm -rf /var/lib/lockdown /run/lockdown
 sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall "./$deb" ||
   fail_step "apt-get install $deb"
 systemctl is-active lockdownd >/dev/null || fail_step "lockdownd is not active after the install"
@@ -64,7 +68,9 @@ for i in $(seq 1 20); do
     timed_ok=1
     break
   fi
-  sleep 3
+  # Not /bin/sleep: the r49-check list blocks a copy of /bin/sleep and the
+  # enforcer kills by sha256, so the check's own waits must not use that binary.
+  python3 -c 'import time; time.sleep(3)'
 done
 [ "$timed_ok" = 1 ] || fail_step "the trusted time never landed (time_ok stayed false)"
 echo "[check] step: lockdownctl status"
@@ -107,15 +113,17 @@ echo "[check] R22 verified: the removal was refused and the package stayed insta
 # cancel-test clears it; the test block alone never arms the R22 refusal.
 echo "[check] step: start-test 5 + cancel-test"
 lockdownctl start-test "$list_id" 5 >/dev/null 2>&1 || fail_step "lockdownctl start-test $list_id 5"
-test_id=$(lockdownctl status 2>/dev/null | python3 -c '
+test_ids=$(lockdownctl status 2>/dev/null | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
 for s in d["status"]["state"]["schedules"]:
     if s["test_mode"] and not s.get("cancelled"):
-        print(s["id"])
-        break')
-[ -n "$test_id" ] || fail_step "no open test-mode schedule after start-test"
-lockdownctl cancel-test "$test_id" >/dev/null 2>&1 || fail_step "lockdownctl cancel-test $test_id"
+        print(s["id"])')
+[ -n "$test_ids" ] || fail_step "no open test-mode schedule after start-test"
+for tid in $test_ids; do
+  lockdownctl cancel-test "$tid" >/dev/null 2>&1 || fail_step "lockdownctl cancel-test $tid"
+done
+echo "[check] start-test 5 + cancel-test ok (cancelled: $test_ids)"
 
 # 7. once the real block's minute has run out and the cancelled test block is
 # no longer enforcing either, the removal succeeds and the service goes with
@@ -134,7 +142,7 @@ print(len(d["status"]["enforcing_ids"]))' 2>/dev/null)
     ended=1
     break
   fi
-  sleep 4
+  python3 -c 'import time; time.sleep(4)'
 done
 [ "$ended" = 1 ] || fail_step "some block kept enforcing for over 120 s (n_enf=$n_enf, uninstall-check=$uc)"
 sudo env DEBIAN_FRONTEND=noninteractive apt-get remove -y lockdown ||
