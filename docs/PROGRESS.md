@@ -61,3 +61,9 @@ No product code yet. Workers have not started.
 - Decisions added: the UI shows notices; the Windows installer is built with NSIS on a VM.
 - T24 (packages) is written and starts after T20B and T21B are merged.
 - 18 merged worktrees removed.
+
+## 19 Nov 2026, T21B and T16 merged
+
+- T21B (Linux service) merged. Lead fix: cargo fmt. 51 service tests pass on the VM, including r37_enforce_without_ui and r22_locked_actions_fail. The branch builds on Windows.
+- T16 (UI shell) merged. Lead fix: the fake backend lacked the new `tampered` field. Workspace gate on `dev`: fmt, clippy and tests pass.
+- T16B started: repeat picker (R46), notices (R14), background mode, banners, restart app (R32), Chrome setting, screenshots.
