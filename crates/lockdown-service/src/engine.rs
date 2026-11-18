@@ -28,6 +28,12 @@ const JUMP_MS: Millis = 30_000;
 const SAVE_PERIOD_MS: Millis = 60_000;
 /// At most 50 recent apps are kept (R3).
 const MAX_RECENT: usize = 50;
+/// R38: while idle the process snapshot is taken at most every 5 s instead of every tick; the
+/// recent-apps list (R3) then follows the same 5 s rhythm.
+const IDLE_SNAPSHOT_MS: Millis = 5_000;
+/// R38: a schedule that starts within this horizon keeps the snapshot on every tick, so a block
+/// that starts is enforced on the first tick after it (R12: kill within 1 s).
+const START_LOOKAHEAD_MS: Millis = 2_000;
 
 /// One notification-worthy change. The runner shows a notice only when the matching notify flag
 /// is on (R14); the event is emitted either way.
@@ -62,6 +68,12 @@ pub struct Engine<P: Platform> {
     prev_break: BTreeSet<String>,
     /// Monotonic time of the last periodic save of `last_trusted`.
     last_saved_trusted: i64,
+    /// R38: the boot id, read once in `new`. A boot id cannot change while the process lives
+    /// (R8), so every later use in the engine reads this field, not the platform.
+    boot_id: String,
+    /// R38: monotonic time of the last process snapshot; -1 before the first. While idle the
+    /// snapshot waits until 5 s have passed; enforcing ticks always snapshot.
+    last_snapshot_mono: i64,
     /// R47: the dev-only fixture scope. From `dev_scope_from_env`, settable by tests.
     #[cfg(feature = "dev-escape")]
     scope: Option<String>,
@@ -77,6 +89,7 @@ impl<P: Platform> Engine<P> {
             LoadResult::Tampered => (State::default(), true),
         };
         let chrome_hashes = platform.chrome_hashes();
+        let boot_id = platform.boot_id();
         #[cfg(feature = "dev-escape")]
         let engine = Engine {
             platform,
@@ -91,6 +104,8 @@ impl<P: Platform> Engine<P> {
             prev_enforcing: BTreeSet::new(),
             prev_break: BTreeSet::new(),
             last_saved_trusted: 0,
+            boot_id,
+            last_snapshot_mono: -1,
             scope: dev_scope_from_env(),
         };
         #[cfg(not(feature = "dev-escape"))]
@@ -107,6 +122,8 @@ impl<P: Platform> Engine<P> {
             prev_enforcing: BTreeSet::new(),
             prev_break: BTreeSet::new(),
             last_saved_trusted: 0,
+            boot_id,
+            last_snapshot_mono: -1,
         };
         engine
     }
@@ -124,7 +141,7 @@ impl<P: Platform> Engine<P> {
         time::now(
             self.anchor.as_ref(),
             self.platform.mono_ms(),
-            &self.platform.boot_id(),
+            &self.boot_id,
             self.state.last_trusted,
         )
     }
@@ -164,7 +181,7 @@ impl<P: Platform> Engine<P> {
         let Some(anchor) = &self.anchor else {
             return true;
         };
-        if anchor.boot_id != self.platform.boot_id() {
+        if anchor.boot_id != self.boot_id {
             return true;
         }
         if mono - anchor.mono > REFRESH_MS {
@@ -191,31 +208,48 @@ impl<P: Platform> Engine<P> {
             events.push(Event::Tampered);
         }
 
-        let boot_id = self.platform.boot_id();
-        let os = self.platform.os();
+        let boot_id = self.boot_id.clone();
         let now = self.trusted_now();
-        let mut procs = self.platform.snapshot();
-        self.apply_scope(&mut procs);
 
-        let actions = {
-            let input = self.policy_input(now, &boot_id);
-            enforce::plan(&input, &procs)
+        // R38: while idle (nothing enforcing or in a break, and none starting within 2 s) the
+        // process snapshot waits until 5 s have passed; the recent-apps list (R3) follows. An
+        // enforcing or about-to-enforce tick snapshots every time (R1, R2, R12), so the tick
+        // that sees a block start acts at once.
+        let idle = self.idle_now(now);
+        let snapshot_due = !idle
+            || self.last_snapshot_mono < 0
+            || mono - self.last_snapshot_mono >= IDLE_SNAPSHOT_MS;
+        let procs: Vec<ProcessInfo> = if snapshot_due {
+            let mut procs = self.platform.snapshot();
+            self.apply_scope(&mut procs);
+            self.last_snapshot_mono = mono;
+            procs
+        } else {
+            Vec::new()
         };
-        for action in actions {
-            match action {
-                // R12: minimize a windowed app; when it has no window, close it.
-                Action::Minimize(pid) => {
-                    if !self.platform.minimize(pid) {
+
+        if snapshot_due {
+            let actions = {
+                let input = self.policy_input(now, &boot_id);
+                enforce::plan(&input, &procs)
+            };
+            for action in actions {
+                match action {
+                    // R12: minimize a windowed app; when it has no window, close it.
+                    Action::Minimize(pid) => {
+                        if !self.platform.minimize(pid) {
+                            self.platform.kill(pid);
+                        }
+                    }
+                    Action::Kill(pid) => {
                         self.platform.kill(pid);
                     }
                 }
-                Action::Kill(pid) => {
-                    self.platform.kill(pid);
-                }
             }
-        }
 
-        self.update_recent(&procs, os);
+            let os = self.platform.os();
+            self.update_recent(&procs, os);
+        }
 
         // Events fire on set transitions, flags or not; the runner checks the notify flags (R14).
         // A running break does not end the block (R9), so block events follow the occurrence.
@@ -242,14 +276,13 @@ impl<P: Platform> Engine<P> {
 
     /// The current status for the UI (R34): locked, enforcing and break ids, time health.
     pub fn status(&self) -> ipc::Status {
-        let boot_id = self.platform.boot_id();
         let now = self.trusted_now();
         ipc::Status {
             state: self.state.clone(),
             trusted_now: now,
-            locked: lock::is_locked(&self.state, now, &boot_id)
+            locked: lock::is_locked(&self.state, now, &self.boot_id)
                 || (self.tampered && !self.state.schedules.is_empty()),
-            enforcing_ids: self.active_ids(now, &boot_id).into_iter().collect(),
+            enforcing_ids: self.active_ids(now, &self.boot_id).into_iter().collect(),
             in_break_ids: self.break_ids(now).into_iter().collect(),
             time_ok: now.is_some(),
             tampered: self.tampered,
@@ -349,6 +382,23 @@ impl<P: Platform> Engine<P> {
         }
     }
 
+    /// R38: true when the process snapshot may wait for the 5 s idle cadence: no schedule is
+    /// enforcing or in a break now (an occurrence covers both), and none starts within the next
+    /// 2 s. With trusted time unknown the answer is fail closed (R26, R27): idle only when every
+    /// schedule has provably ended, the same test the policy enforces with.
+    fn idle_now(&self, now: Option<Millis>) -> bool {
+        match now {
+            Some(t) => self.state.schedules.iter().all(|s| {
+                !block_active(s, Some(t), &self.boot_id) && !starts_within(s, t, &self.boot_id)
+            }),
+            None => self
+                .state
+                .schedules
+                .iter()
+                .all(|s| !block_active(s, None, &self.boot_id)),
+        }
+    }
+
     /// About once a minute of monotonic time, save `last_trusted` — only ever upward (R27).
     fn periodic_save(&mut self, mono: i64, now: Option<Millis>) {
         if mono - self.last_saved_trusted < SAVE_PERIOD_MS {
@@ -387,6 +437,25 @@ fn block_active(s: &Schedule, now: Option<Millis>, boot_id: &str) -> bool {
                     EndRule::UntilRestart { boot_id: saved } => saved == boot_id,
                 }
         }
+    }
+}
+
+/// R38: true when `s` has an occurrence that starts strictly after `now` and within the 2 s
+/// lookahead (trusted time known, so a schedule that is running now was ruled out already). The
+/// occurrence starts come from `schedule::occurrences` (R7, R16). A cancelled schedule never
+/// starts; an `UntilRestart` schedule starts only on the boot it was saved for (R8).
+fn starts_within(s: &Schedule, now: Millis, boot_id: &str) -> bool {
+    if s.cancelled {
+        return false;
+    }
+    let horizon = now.saturating_add(START_LOOKAHEAD_MS);
+    match &s.end {
+        EndRule::UntilRestart { boot_id: saved } => {
+            *saved == boot_id && s.start > now && s.start <= horizon
+        }
+        EndRule::At { .. } => schedule::occurrences(s, now, horizon)
+            .iter()
+            .any(|&(start, _)| start > now),
     }
 }
 
@@ -430,7 +499,8 @@ pub(crate) mod testutil {
     pub(crate) const INSTALL: &str = "/usr/libexec/lockdown";
 
     /// A settable platform: the process list, the monotonic reading, the boot id, a PC clock the
-    /// engine must ignore, and logs of the minimize and kill calls.
+    /// engine must ignore, and logs of the minimize and kill calls. R38 tests also read the
+    /// counters: how many snapshots ran, and how often the boot id was read.
     pub(crate) struct FakePlatform {
         pub os: Os,
         pub procs: Vec<ProcessInfo>,
@@ -441,6 +511,10 @@ pub(crate) mod testutil {
         pub chrome: Vec<String>,
         pub minimized: Vec<u32>,
         pub killed: Vec<u32>,
+        /// R38: how many times `snapshot` ran.
+        pub snapshots: usize,
+        /// R38: how many times `boot_id` ran (a cell: the trait takes `&self`).
+        pub boot_reads: std::cell::Cell<usize>,
     }
 
     impl FakePlatform {
@@ -454,6 +528,8 @@ pub(crate) mod testutil {
                 chrome: Vec::new(),
                 minimized: Vec::new(),
                 killed: Vec::new(),
+                snapshots: 0,
+                boot_reads: std::cell::Cell::new(0),
             }
         }
     }
@@ -463,6 +539,7 @@ pub(crate) mod testutil {
             self.os
         }
         fn snapshot(&mut self) -> Vec<ProcessInfo> {
+            self.snapshots += 1;
             self.procs.clone()
         }
         fn minimize(&mut self, pid: u32) -> bool {
@@ -478,6 +555,7 @@ pub(crate) mod testutil {
             self.mono
         }
         fn boot_id(&self) -> String {
+            self.boot_reads.set(self.boot_reads.get() + 1);
             self.boot.clone()
         }
         fn chrome_hashes(&mut self) -> Vec<String> {
@@ -1004,5 +1082,121 @@ mod tests {
             boot_id: BOOT1.to_string(),
         });
         assert!(!e.needs_time());
+    }
+
+    /// R38: idle ticks (nothing enforcing or about to start) skip the process snapshot: 10 ticks
+    /// 500 ms apart take at most two snapshots, the first one and one 5 s later.
+    #[test]
+    fn r38_idle_tick_skips_snapshot() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let (store, load) = open_store(tmp.path());
+        assert!(matches!(load, LoadResult::Fresh));
+        let mut e = Engine::new(
+            linux_platform(BOOT1, vec![proc(1, "/opt/games/game")]),
+            store,
+            load,
+            INSTALL,
+        );
+        anchor_now(&mut e, T0);
+
+        for _ in 0..10 {
+            e.platform.mono += 500;
+            e.tick();
+        }
+
+        assert!(
+            e.platform.snapshots <= 2,
+            "10 idle ticks took {} snapshots",
+            e.platform.snapshots
+        );
+        // Idle means nothing enforces, so nothing is killed either.
+        assert!(e.platform.killed.is_empty());
+    }
+
+    /// R38: while a schedule enforces, every tick still snapshots (R1, R2, R12 timing unchanged).
+    #[test]
+    fn r38_enforcing_tick_snapshots_every_time() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
+            st.schedules
+                .push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
+            st.last_trusted = Some(T0);
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(3, "/opt/games/game")]);
+        anchor_now(&mut e, T0);
+
+        for _ in 0..10 {
+            e.platform.mono += 500;
+            e.tick();
+        }
+
+        assert_eq!(e.platform.snapshots, 10);
+        assert_eq!(e.platform.killed.len(), 10);
+    }
+
+    /// R38: a schedule that starts between two ticks gets a snapshot on the first tick after its
+    /// start — no 5 s delay after a block starts (R12: kill within 1 s). The ticks shortly
+    /// before the start snapshot too, because the start is within the 2 s lookahead.
+    #[test]
+    fn r38_block_start_snapshots_at_once() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
+            // The block starts 1.2 s after the anchor: between the second and the third tick.
+            st.schedules
+                .push(at_schedule("s1", "l1", T0 + 1_200, T0 + 30 * MIN));
+            st.last_trusted = Some(T0);
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(3, "/opt/games/game")]);
+        anchor_now(&mut e, T0);
+
+        // Tick at T0 + 0.5 s: before the start, but it starts within 2 s, so no idle skip.
+        e.platform.mono += 500;
+        e.tick();
+        // Tick at T0 + 1.0 s: still before the start, still within the lookahead.
+        e.platform.mono += 500;
+        e.tick();
+        // Tick at T0 + 1.5 s: the block started between the last two ticks; this tick must
+        // snapshot at once and kill.
+        e.platform.mono += 500;
+        let events = e.tick();
+
+        assert_eq!(
+            e.platform.snapshots, 3,
+            "every tick around a block start snapshots"
+        );
+        assert_eq!(
+            e.platform.killed,
+            vec![3],
+            "the block that started must kill on the first tick after it"
+        );
+        assert!(events.contains(&Event::BlockStarted {
+            id: "s1".to_string()
+        }));
+    }
+
+    /// R38: the boot id is read once, in `new`; the ticks never read it again (a boot id cannot
+    /// change while the process lives, R8 — a fake reboot builds a new engine).
+    #[test]
+    fn r38_boot_id_read_once() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let (store, load) = open_store(tmp.path());
+        assert!(matches!(load, LoadResult::Fresh));
+        let mut e = Engine::new(linux_platform(BOOT1, Vec::new()), store, load, INSTALL);
+        anchor_now(&mut e, T0);
+
+        for _ in 0..10 {
+            e.platform.mono += 500;
+            e.tick();
+        }
+
+        assert!(
+            e.platform.boot_reads.get() <= 1,
+            "boot_id was read {} times; it must be read once in new",
+            e.platform.boot_reads.get()
+        );
     }
 }
