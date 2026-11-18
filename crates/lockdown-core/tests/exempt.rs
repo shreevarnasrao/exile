@@ -192,7 +192,11 @@ fn r45_system_exempt() {
         LINUX_INSTALL
     ));
     assert!(is_system_exempt(
-        &make("/usr/lib/at-spi2-core/at-spi-bus-launcher", "at-spi-bus-launcher", 1),
+        &make(
+            "/usr/lib/at-spi2-core/at-spi-bus-launcher",
+            "at-spi-bus-launcher",
+            1
+        ),
         Os::Linux,
         LINUX_INSTALL
     ));
@@ -228,7 +232,11 @@ fn r45_system_exempt() {
         LINUX_INSTALL
     ));
     assert!(!is_system_exempt(
-        &make("/opt/lockdown-helper/lockdown-service", "lockdown-service", 1),
+        &make(
+            "/opt/lockdown-helper/lockdown-service",
+            "lockdown-service",
+            1
+        ),
         Os::Linux,
         LINUX_INSTALL
     ));
@@ -267,9 +275,18 @@ fn r10_block_task_manager() {
             "{name}"
         );
     }
-    for name in ["notepad.exe", "cmd.exe", "taskmgr64.exe", "procexp", "resmon2.exe"] {
+    for name in [
+        "notepad.exe",
+        "cmd.exe",
+        "taskmgr64.exe",
+        "procexp",
+        "resmon2.exe",
+    ] {
         assert!(
-            !is_task_manager(&make(&format!("C:\\Windows\\System32\\{name}"), name, 1), Os::Windows),
+            !is_task_manager(
+                &make(&format!("C:\\Windows\\System32\\{name}"), name, 1),
+                Os::Windows
+            ),
             "{name}"
         );
     }
@@ -297,11 +314,14 @@ fn r10_block_task_manager() {
             "{name}"
         );
     }
-    assert!(is_task_manager(
-        &make("/bin/busybox", "htop", 1),
-        Os::Linux
-    ));
-    for name in ["killall5", "mkill", "bottom", "Top", "gnome-system-monitor-fake"] {
+    assert!(is_task_manager(&make("/bin/busybox", "htop", 1), Os::Linux));
+    for name in [
+        "killall5",
+        "mkill",
+        "bottom",
+        "Top",
+        "gnome-system-monitor-fake",
+    ] {
         assert!(
             !is_task_manager(&make(&format!("/usr/bin/{name}"), name, 1), Os::Linux),
             "{name}"
@@ -330,9 +350,18 @@ fn r11_block_settings() {
         &make("C:\\Windows\\regedit.exe", "RegEdit.EXE", 1),
         Os::Windows
     ));
-    for name in ["notepad.exe", "controls.exe", "mmc64.exe", "regedi.exe", "control"] {
+    for name in [
+        "notepad.exe",
+        "controls.exe",
+        "mmc64.exe",
+        "regedi.exe",
+        "control",
+    ] {
         assert!(
-            !is_settings_app(&make(&format!("C:\\Windows\\System32\\{name}"), name, 1), Os::Windows),
+            !is_settings_app(
+                &make(&format!("C:\\Windows\\System32\\{name}"), name, 1),
+                Os::Windows
+            ),
             "{name}"
         );
     }
