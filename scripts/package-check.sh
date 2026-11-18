@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# package-check.sh: the r49_packages_build check of the release artifacts.
+# Work in the branch on the VM. No state files anywhere.
+set -u
+
+# Cleanup on any failure (the VMs are throwaway test machines; sudo is fine):
+# cancel every enforcing test block first, then stop and purge the package.
+cleanup_vm() {
+  set +e
+  for id in $(lockdownctl status 2>/dev/null | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    print(" ".join(d["status"]["enforcing_ids"]))
+except Exception:
+    pass'); do
+    echo "[check] cleanup: cancel-test $id"
+    lockdownctl cancel-test "$id" >/dev/null 2>&1
+  done
+  sudo systemctl disable --now lockdownd >/dev/null 2>&1
+  # A stopped service only holds the door when a state file exists; remove the dir.
+  sudo rm -rf /var/lib/lockdown /run/lockdown
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get purge -y lockdown >/dev/null 2>&1
+  sudo systemctl daemon-reload >/dev/null 2>&1
+  rm -f /tmp/lockdown-check-sleep
+}
+
+fail_step() {
+  echo "FAIL $*"
+  exit 1
+}
+
+# ---- work inside the branch checkout on the VM ----
+set -e
+trap 'rc=$?; [ "$rc" -eq 0 ] || { echo "[check] cleaning the VM after a failure"; cleanup_vm; }; exit $rc' EXIT
+
+if [ ! -f Cargo.toml ]; then
+  fail_step "r49_packages_build: run me in the branch checkout (vm-run.sh does)"
+fi
+version=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+echo "[check] r49_packages_build: Lockdown $version"
+
+# 1. rebuild the Linux artifacts the way package-linux does on the VM.
+echo "[check] step: bash scripts/package-linux.sh --inner"
+bash scripts/package-linux.sh --inner || fail_step "package-linux --inner"
+deb=$(ls dist/lockdown_*_*.deb 2>/dev/null | head -1)
+appimage=$(ls dist/Lockdown-*_x86_64.AppImage 2>/dev/null | head -1)
+[ -n "$deb" ] || fail_step "package-linux --inner: no .deb in dist/"
+[ -n "$appimage" ] || fail_step "package-linux --inner: no AppImage in dist/"
+
+# 2-3. install the .deb; the service must be active right away.
+echo "[check] step: install $deb; the service must be active"
+sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall "./$deb" ||
+  fail_step "apt-get install $deb"
+systemctl is-active lockdownd >/dev/null || fail_step "lockdownd is not active after the install"
+
+# 4. the ctl talks to the running service.
+echo "[check] step: lockdownctl status"
+lockdownctl status >/dev/null 2>&1 || fail_step "lockdownctl status"
+
+# 5. the R22 core: with an active block, the removal must be refused and the
+# package must stay installed (dpkg keeps it when prerm exits 1).
+echo "[check] step: create-list + start-test 5 minutes (the block to stop the removal)"
+cp /bin/sleep /tmp/lockdown-check-sleep
+lockdownctl create-list r49-check block /tmp/lockdown-check-sleep >/dev/null 2>&1 ||
+  fail_step "lockdownctl create-list"
+list_id=$(lockdownctl lists 2>/dev/null | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+for lst in d["status"]["state"]["lists"]:
+    if lst["name"] == "r49-check":
+        print(lst["id"])
+        break')
+[ -n "$list_id" ] || fail_step "the r49-check list id did not come back from lockdownctl lists"
+lockdownctl start-test "$list_id" 5 >/dev/null 2>&1 || fail_step "lockdownctl start-test $list_id 5"
+test_id=$(lockdownctl status 2>/dev/null | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+ids = d["status"]["enforcing_ids"]
+print(ids[0] if ids else "")')
+[ -n "$test_id" ] || fail_step "no enforcing block after start-test"
+
+echo "[check] step: apt-get remove must fail while the block is active (R22)"
+if sudo env DEBIAN_FRONTEND=noninteractive apt-get remove -y lockdown >/dev/null 2>&1; then
+  fail_step "apt-get remove succeeded while a block was active (R22 broken)"
+fi
+dpkg-query -W -f='${Status}\n' lockdown 2>/dev/null | grep -qx "install ok installed" ||
+  fail_step "the package did not stay installed after the refused removal (R22)"
+echo "[check] R22 verified: the package stayed installed"
+
+# 6. cancel the test block, so the removal may go ahead.
+echo "[check] step: lockdownctl cancel-test $test_id"
+lockdownctl cancel-test "$test_id" >/dev/null 2>&1 || fail_step "lockdownctl cancel-test $test_id"
+
+# 7. now the removal succeeds, and the service goes with the package.
+echo "[check] step: apt-get remove succeeds after the cancel-test; the service must be gone"
+sudo env DEBIAN_FRONTEND=noninteractive apt-get remove -y lockdown ||
+  fail_step "apt-get remove after the cancel-test"
+if dpkg-query -W lockdown >/dev/null 2>&1; then
+  fail_step "the package is still installed after the removal"
+fi
+if systemctl is-active lockdownd >/dev/null 2>&1; then
+  fail_step "lockdownd is still active after the removal"
+fi
+[ ! -e /lib/systemd/system/lockdownd.service ] ||
+  fail_step "the unit file survived the removal"
+rm -f /tmp/lockdown-check-sleep
+
+# 8. the AppImage under APPIMAGE_EXTRACT_AND_RUN=1 (VMs without FUSE run too).
+echo "[check] step: the AppImage answers --ctl --help"
+arc=0
+apphelp=$(APPIMAGE_EXTRACT_AND_RUN=1 "./$appimage" --ctl --help 2>&1) || arc=$?
+[ "$arc" -eq 2 ] || fail_step "the AppImage --ctl --help exited $arc, wanted 2 (usage exit)"
+printf '%s\n' "$apphelp" | grep -qi "usage" || fail_step "the AppImage --ctl printed no usage: $apphelp"
+
+# 9. the Windows outputs, as package-windows.sh put them into dist/ (the same
+# artifacts the Windows test machine checks): makensis exits 0 on the same nsi,
+# and `file` reports PE32+ for the Setup exe and for every exe in the zip.
+winstage="$HOME/lockdown-pkg/$(basename "$PWD")"
+[ -f "$winstage/packaging/windows/lockdown.nsi" ] ||
+  fail_step "no lockdown.nsi in $winstage (run scripts/package-windows.sh first)"
+[ -f "$winstage/dist/win/lockdownd.exe" ] ||
+  fail_step "no exes in $winstage/dist/win (run scripts/package-windows.sh first)"
+echo "[check] step: makensis on the staged packaging"
+command -v makensis >/dev/null 2>&1 ||
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nsis >/dev/null 2>&1
+(cd "$winstage" &&
+  makensis -V2 -DVERSION="$version" -DEXES_SRC="$PWD/dist/win" \
+    -DOUTPUT_FILE="$PWD/dist/Lockdown-Setup-$version-unsigned.exe" \
+    packaging/windows/lockdown.nsi >/dev/null) || fail_step "makensis"
+setup_exe="$winstage/dist/Lockdown-Setup-$version-unsigned.exe"
+if file "$setup_exe" | grep -qi "PE32+"; then
+  echo "[check] step: the Setup exe is PE32+"
+else
+  fail_step "$setup_exe is not PE32+: $(file "$setup_exe")"
+fi
+zippath=${LOCKDOWN_ZIP:-}
+if [ -n "$zippath" ] && [ -f "$zippath" ]; then
+  echo "[check] step: the exes inside the portable zip are PE32+"
+  python3 - "$zippath" <<'PYEOF' || fail_step "no PE32+ exe inside the portable zip"
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    members = [n for n in zf.namelist() if n.endswith(".exe")]
+stats = []
+for member in members:
+    with tempfile.NamedTemporaryFile(suffix=".exe") as tf:
+        tf.write(zf.read(member))
+        tf.flush()
+        out = subprocess.run(["file", "-b", tf.name], capture_output=True, text=True).stdout
+    good = "PE32+" in out
+    stats.append(f"{member}: {'PE32+ ok' if good else out.strip()}")
+    if not good:
+        stats.append(f"FAIL the exes inside the portable zip: {member} is not PE32+")
+print("\n".join(stats))
+sys.exit(1 if any("FAIL" in s for s in stats) else 0)
+PYEOF
+else
+  fail_step "no portable zip on the VM (LOCKDOWN_ZIP=$zippath; copy dist/*.zip first)"
+fi
+
+echo "PASS r49_packages_build"
+
+
