@@ -556,10 +556,13 @@ export component LockdownUI inherits Window {
                                 edited => { root.start-minutes-changed(self.text); }
                             }
                         }
+                        // UX round 2, issue 4: Start now is the main action; Test mode is a
+                        // plain button next to it.
                         HorizontalLayout {
                             spacing: 8px;
                             Button {
                                 text: "Start now";
+                                primary: true;
                                 clicked => { root.start-now(); }
                             }
                             Button {
@@ -764,6 +767,7 @@ export component LockdownUI inherits Window {
                             spacing: 8px;
                             Button {
                                 text: "New schedule";
+                                primary: true;
                                 horizontal-stretch: 0;
                                 clicked => { root.do-new-schedule(); }
                             }
