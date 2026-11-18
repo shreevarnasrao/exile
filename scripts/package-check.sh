@@ -207,10 +207,12 @@ import zipfile
 
 with zipfile.ZipFile(sys.argv[1]) as zf:
     members = [n for n in zf.namelist() if n.endswith(".exe")]
+    contents = {n: zf.read(n) for n in members}
+assert members, f"no .exe members in {sys.argv[1]}"
 stats = []
 for member in members:
     with tempfile.NamedTemporaryFile(suffix=".exe") as tf:
-        tf.write(zf.read(member))
+        tf.write(contents[member])
         tf.flush()
         out = subprocess.run(["file", "-b", tf.name], capture_output=True, text=True).stdout
     good = "PE32+" in out
