@@ -21,6 +21,10 @@ Merged into `dev`: T03 lists, T11 state, T18 ci-linux. The lead formatted the sk
 
 Merged next: T10 time (plus two lead regression fixes: non-ASCII `Date` header, NTP era 2036), T04 matching, T05 chrome, T06 exempt, T07 schedule. At `cd7cf04` on a VM: fmt ok, clippy ok, 24 core tests pass, 0 fail. Wave 2 started: T08 policy, T09 lock, T12 timesrc.
 
+Merged next: T14 Linux processes (lead fix: never signal pid 0, 1, or a negative pid), T09 lock (lead fix: stricter-only list edits compare whole entries, not only paths), T13 Windows processes (lead fix: an unknown session counted as session 0, which is exempt: fail open; now counts as a user session), T12 time sources, T08 policy (lead added the missing r26 test). At this point: 42 core tests pass on the VM; clippy is clean on the VM (Rust 1.99) and on the laptop (Rust 1.100).
+
+Wave 3 started: T19 engine, T20A Windows pipe, T21A Linux socket, T22 ci-windows.
+
 Restarts: T05, T06, and T14 ended after about 20 seconds with no work (a Vibe provider stop, not a test failure). They were restarted; this does not count as an attempt.
 
 ## Step 2 of 6 done: the spec is frozen
