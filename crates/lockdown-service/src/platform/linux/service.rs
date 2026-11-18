@@ -304,11 +304,12 @@ extern "C" fn on_signal(_signal: libc::c_int) {
 
 /// Flag SIGTERM and SIGINT. The handler itself stores one atomic, nothing else.
 fn install_signal_stop() {
+    // `as *const ()` first: a direct cast of the function item into an integer warns.
     // SAFETY: signal installs a handler that only stores to a static AtomicBool, which is
     // async-signal-safe.
     unsafe {
-        libc::signal(libc::SIGTERM, on_signal as libc::sighandler_t);
-        libc::signal(libc::SIGINT, on_signal as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
     }
 }
 

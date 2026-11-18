@@ -348,6 +348,10 @@ impl FixtureGuard {
         fs::create_dir_all(&path).expect("the fixture dir is creatable");
         FixtureGuard { path }
     }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
 }
 
 impl Drop for FixtureGuard {
