@@ -77,3 +77,23 @@ The laptop has no installer tool, and nothing may be installed on it. NSIS (`mak
 ## 19 Nov 2026: a test build of the service acts only inside the fixture folder
 
 A `dev-escape` build of `lockdownd` (Windows and Linux) always sets its scope to the fixture folder (`C:\lockdown-test\fixtures\` or `/var/lib/lockdown-test/fixtures/`). It does not depend on an environment variable. A Windows service gets no test environment from the SCM, so before this change a test service could enforce on every process of the laptop (R41). Admins and users may also start the service now: starting the enforcer only adds protection, and the uninstaller needs it to ask whether a block runs.
+
+## 19 Nov 2026: an allowed app in a folder the user can write must match its hash
+
+Red-team pass 1 (RT1-01, RT1-04, RT1-11) showed that an allow list could be beaten by putting any exe next to an allowed app in a folder the user owns, or by swapping the allowed file in place. Now:
+
+- An allow entry for a file the user can write (the file, or its folder) matches only when the file's SHA-256 equals the stored one. On Windows the PE names must also match.
+- Helpers (R30) are grouped only when the helper file is in a place the user cannot write (for example `Program Files` or `/usr`).
+- The hash cache cannot be fooled by restoring a file's time: Linux keys it by the change time and inode; Windows hashes each new process of a user-writable exe.
+
+Cost: an app installed per user (in the user profile) that updates itself during a block is closed until the block ends, because its hash changed. Re-add it after the block. Rigid wins.
+
+## 19 Nov 2026: a script is blocked through its host, never allowed through it
+
+A blocked script (`.sh`, `.bat`, `.ps1`, `.py` and so on) runs inside its host (`dash`, `cmd.exe`, `python`). The block side reads the script path from the host's command line. The allow side never trusts a command line, because the user can set it to anything.
+
+## 19 Nov 2026: known limits after red-team pass 1
+
+- A changed copy of a blocked app (one byte patched, renamed) is a different program. A block list cannot catch it on Linux, and on Windows only when it keeps its PE names. Allow lists are the strong mode; the user guide says so.
+- On a computer with several local users, another user can read the status, and while no block is active or scheduled can change settings. While locked, every user can only make things stricter. Lockdown is built for one-person computers.
+- An admin or root user can stop or remove anything (unchanged).
