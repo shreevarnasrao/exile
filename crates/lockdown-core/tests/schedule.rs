@@ -1,0 +1,334 @@
+//! Core tests for schedules and the IST calendar: R7, R8, R9, R13, R16, R25, R31, R46.
+
+use lockdown_core::ist;
+use lockdown_core::model::{Breaks, EndRule, Millis, Repeat, Schedule};
+use lockdown_core::schedule::{self, ScheduleError};
+
+const MIN: Millis = 60_000;
+const HOUR: Millis = 60 * MIN;
+const DAY: Millis = 86_400_000;
+
+fn block(id: &str, start: Millis, end: Millis) -> Schedule {
+    Schedule {
+        id: id.to_string(),
+        list_id: "lists".to_string(),
+        start,
+        end: EndRule::At { end },
+        repeat: None,
+        breaks: None,
+        test_mode: false,
+        cancelled: false,
+    }
+}
+
+/// 23 Nov 2026 is a Monday (weekday 0); 20 Nov 2026 a Friday, 19 Nov a Thursday.
+#[test]
+fn r13_clock_format() {
+    assert_eq!(ist::from_ist(2026, 1, 1, 0, 0), 1_767_205_800_000);
+    assert_eq!(ist::from_ist(2026, 11, 19, 18, 5), 1_795_091_700_000);
+    assert_eq!(ist::from_ist(2026, 11, 23, 9, 0), 1_795_404_600_000);
+    assert_eq!(
+        ist::ist_parts(ist::from_ist(2026, 1, 1, 0, 0)),
+        (2026, 1, 1, 3, 0)
+    );
+    assert_eq!(
+        ist::ist_parts(ist::from_ist(2026, 11, 23, 9, 0)),
+        (2026, 11, 23, 0, 9 * HOUR)
+    );
+    let t = ist::from_ist(2026, 11, 19, 18, 5);
+    assert_eq!(ist::format_ist(t, true), "2026-11-19 18:05");
+    assert_eq!(ist::format_ist(t, false), "2026-11-19 6:05 PM");
+    let five_past_midnight = ist::from_ist(2026, 11, 19, 0, 5);
+    assert_eq!(
+        ist::format_ist(five_past_midnight, true),
+        "2026-11-19 00:05"
+    );
+    assert_eq!(
+        ist::format_ist(five_past_midnight, false),
+        "2026-11-19 12:05 AM"
+    );
+    let five_past_noon = ist::from_ist(2026, 11, 19, 12, 5);
+    assert_eq!(ist::format_ist(five_past_noon, true), "2026-11-19 12:05");
+    assert_eq!(
+        ist::format_ist(five_past_noon, false),
+        "2026-11-19 12:05 PM"
+    );
+    // A negative instant (before 1970) and a leap year.
+    let neg = ist::from_ist(1969, 12, 31, 23, 59);
+    assert!(neg < 0);
+    assert_eq!(ist::ist_parts(neg), (1969, 12, 31, 2, 23 * HOUR + 59 * MIN));
+    assert_eq!(ist::format_ist(neg, true), "1969-12-31 23:59");
+    let leap = ist::from_ist(2024, 2, 29, 12, 0);
+    assert_eq!(ist::ist_parts(leap), (2024, 2, 29, 3, 12 * HOUR));
+    assert_eq!(ist::format_ist(leap, true), "2024-02-29 12:00");
+    // Epoch midnight in UTC is 05:30 IST of the same civil day.
+    assert_eq!(ist::ist_parts(0), (1970, 1, 1, 3, 5 * HOUR + 30 * MIN));
+    // Parts round-trip back to the same instant.
+    for &(y, mo, d, h, mi) in &[
+        (2026, 1, 1, 0, 0),
+        (2026, 11, 19, 18, 5),
+        (2024, 2, 29, 23, 59),
+        (1969, 12, 31, 23, 59),
+        (1970, 1, 1, 5, 30),
+    ] {
+        let t = ist::from_ist(y, mo, d, h, mi);
+        let p = ist::ist_parts(t);
+        let tod = i64::from(h) * HOUR + i64::from(mi) * MIN;
+        assert_eq!((p.0, p.1, p.2, p.4), (y, mo, d, tod));
+    }
+}
+
+#[test]
+fn r07_timer_ends_at_chosen_time() {
+    let start = ist::from_ist(2026, 11, 20, 10, 0);
+    let end = start + HOUR;
+    let s = block("t7", start, end);
+    assert_eq!(schedule::validate(&s, true), Ok(()));
+    assert!(!schedule::is_enforcing(&s, start - 1, "b"));
+    assert!(schedule::is_enforcing(&s, start, "b"));
+    assert!(schedule::is_enforcing(&s, end - 1, "b"));
+    assert!(!schedule::is_enforcing(&s, end, "b"));
+    assert!(!schedule::has_ended(&s, end - 1, "b"));
+    assert!(schedule::has_ended(&s, end, "b"));
+    assert!(schedule::is_in_occurrence(&s, start, "b"));
+    assert!(!schedule::is_in_occurrence(&s, end, "b"));
+    assert_eq!(schedule::occurrences(&s, start, end), vec![(start, end)]);
+    assert!(schedule::occurrences(&s, end, end + DAY).is_empty());
+}
+
+#[test]
+fn r08_until_restart() {
+    let start = ist::from_ist(2026, 11, 20, 10, 0);
+    let s = Schedule {
+        end: EndRule::UntilRestart {
+            boot_id: "boot-a".to_string(),
+        },
+        ..block("t8", start, start)
+    };
+    assert_eq!(schedule::validate(&s, true), Ok(()));
+    // Sleep is not a restart: still enforcing 60 days later on the same boot id.
+    let later = start + 60 * DAY;
+    assert!(schedule::is_enforcing(&s, later, "boot-a"));
+    assert!(!schedule::has_ended(&s, later, "boot-a"));
+    // A restart (a different boot id) ends it.
+    assert!(!schedule::is_enforcing(&s, later, "boot-b"));
+    assert!(schedule::has_ended(&s, later, "boot-b"));
+    // Not enforcing before the start.
+    assert!(!schedule::is_enforcing(&s, start - 1, "boot-a"));
+    // A repeat on an UntilRestart rule is rejected.
+    let mut r = s.clone();
+    r.repeat = Some(Repeat::Daily { until: start + DAY });
+    assert_eq!(
+        schedule::validate(&r, true),
+        Err(ScheduleError::RepeatNeedsEnd)
+    );
+}
+
+#[test]
+fn r09_break_pauses_enforcement() {
+    let start = ist::from_ist(2026, 11, 20, 9, 0);
+    let end = start + 60 * MIN;
+    let mut s = block("t9", start, end);
+    s.breaks = Some(Breaks {
+        work_min: 25,
+        break_min: 5,
+    });
+    // Work first, then break, then work again; the break never moves the end.
+    assert!(!schedule::in_break(&s, start));
+    assert!(schedule::is_enforcing(&s, start + 10 * MIN, "b"));
+    assert!(schedule::is_in_occurrence(&s, start + 27 * MIN, "b"));
+    assert!(schedule::in_break(&s, start + 27 * MIN));
+    assert!(!schedule::is_enforcing(&s, start + 27 * MIN, "b"));
+    // Back to work when the break ends.
+    assert!(!schedule::in_break(&s, start + 31 * MIN));
+    assert!(schedule::is_enforcing(&s, start + 31 * MIN, "b"));
+    assert!(schedule::in_break(&s, start + 57 * MIN));
+    assert!(!schedule::is_enforcing(&s, start + 57 * MIN, "b"));
+    // At exactly +60 the occurrence is over: a break cannot push it out.
+    assert!(!schedule::is_in_occurrence(&s, start + 60 * MIN, "b"));
+    assert!(!schedule::in_break(&s, start + 60 * MIN));
+    assert!(!schedule::is_enforcing(&s, start + 60 * MIN, "b"));
+    assert!(schedule::has_ended(&s, start + 60 * MIN, "b"));
+    assert_eq!(schedule::occurrences(&s, start, end), vec![(start, end)]);
+}
+
+#[test]
+fn r16_schedule_fields() {
+    let start = ist::from_ist(2026, 11, 20, 9, 0);
+    let s = block("t16", start, start + HOUR);
+    assert_eq!(
+        schedule::validate(&s, false),
+        Err(ScheduleError::NoSuchList)
+    );
+    assert_eq!(
+        schedule::validate(&block("t16", start, start), true),
+        Err(ScheduleError::EndBeforeStart)
+    );
+    let mut short = block("t16", start, start + 4 * MIN);
+    short.test_mode = true;
+    assert_eq!(
+        schedule::validate(&short, true),
+        Err(ScheduleError::BadTestLength)
+    );
+    let mut noend = block("t16", start, start + HOUR);
+    noend.repeat = Some(Repeat::Daily { until: start });
+    assert_eq!(
+        schedule::validate(&noend, true),
+        Err(ScheduleError::RepeatNeedsEnd)
+    );
+    let mut nowd = block("t16", start, start + HOUR);
+    nowd.repeat = Some(Repeat::Weekdays {
+        days: vec![],
+        until: start + 7 * DAY,
+    });
+    assert_eq!(
+        schedule::validate(&nowd, true),
+        Err(ScheduleError::NoWeekdays)
+    );
+    let mut long_occ = block("t16", start, start + 25 * HOUR);
+    long_occ.repeat = Some(Repeat::Daily {
+        until: start + 10 * DAY,
+    });
+    assert_eq!(
+        schedule::validate(&long_occ, true),
+        Err(ScheduleError::OccurrenceTooLong)
+    );
+    // The length may be months: a 90-day block enforces at +45 days and ends at +90.
+    let months = block("t16", start, start + 90 * DAY);
+    assert!(schedule::is_enforcing(&months, start + 45 * DAY, "b"));
+    assert!(!schedule::has_ended(&months, start + 45 * DAY, "b"));
+    assert!(!schedule::is_enforcing(&months, start + 90 * DAY, "b"));
+    assert!(schedule::has_ended(&months, start + 90 * DAY, "b"));
+}
+
+#[test]
+fn r46_repeat_needs_end() {
+    // Mon and Wed 09:00 to 12:00 IST from Mon 23 Nov 2026 until 7 Dec 2026 00:00 IST.
+    let start = ist::from_ist(2026, 11, 23, 9, 0);
+    let until = ist::from_ist(2026, 12, 7, 0, 0);
+    let mut mw = block("t46", start, start + 3 * HOUR);
+    mw.repeat = Some(Repeat::Weekdays {
+        days: vec![0, 2],
+        until,
+    });
+    let occ = schedule::occurrences(&mw, start - DAY, until + DAY);
+    let dates: Vec<(u32, u32)> = occ
+        .iter()
+        .map(|(st, _)| {
+            let p = ist::ist_parts(*st);
+            (p.1, p.2)
+        })
+        .collect();
+    assert_eq!(dates, vec![(11, 23), (11, 25), (11, 30), (12, 2)]);
+    for (st, en) in &occ {
+        assert_eq!(*en - *st, 3 * HOUR);
+        assert!(matches!(ist::ist_parts(*st).3, 0 | 2));
+    }
+    // The last occurrence ends on Wed 2 Dec at 12:00 IST.
+    assert!(!schedule::has_ended(
+        &mw,
+        ist::from_ist(2026, 12, 2, 11, 59),
+        "b"
+    ));
+    assert!(schedule::has_ended(
+        &mw,
+        ist::from_ist(2026, 12, 2, 12, 0),
+        "b"
+    ));
+
+    // Daily 22:00 to 01:00 IST from 20 Nov 2026 until 23 Nov 2026 00:00 IST: 3 occurrences.
+    let dstart = ist::from_ist(2026, 11, 20, 22, 0);
+    let mut daily = block("t46", dstart, dstart + 3 * HOUR);
+    daily.repeat = Some(Repeat::Daily {
+        until: ist::from_ist(2026, 11, 23, 0, 0),
+    });
+    let docc = schedule::occurrences(&daily, dstart - DAY, until + DAY);
+    assert_eq!(docc.len(), 3);
+    for pair in docc.windows(2) {
+        assert_eq!(pair[1].0 - pair[0].0, DAY);
+    }
+    // Enforcing in the tail past midnight: 22 Nov 00:30 sits in the 21 Nov occurrence.
+    assert!(schedule::is_enforcing(
+        &daily,
+        ist::from_ist(2026, 11, 22, 0, 30),
+        "b"
+    ));
+    assert!(schedule::has_ended(
+        &daily,
+        ist::from_ist(2026, 11, 23, 1, 0),
+        "b"
+    ));
+    assert!(!schedule::is_enforcing(
+        &daily,
+        ist::from_ist(2026, 11, 23, 2, 0),
+        "b"
+    ));
+
+    // A repeat with until <= start is rejected.
+    let mut early = block("t46", dstart, dstart + HOUR);
+    early.repeat = Some(Repeat::Daily { until: dstart });
+    assert_eq!(
+        schedule::validate(&early, true),
+        Err(ScheduleError::RepeatNeedsEnd)
+    );
+    // A repeating occurrence longer than 24 hours is rejected.
+    let mut long = block("t46", dstart, dstart + 25 * HOUR);
+    long.repeat = Some(Repeat::Daily {
+        until: dstart + 5 * DAY,
+    });
+    assert_eq!(
+        schedule::validate(&long, true),
+        Err(ScheduleError::OccurrenceTooLong)
+    );
+}
+
+#[test]
+fn r25_clock_change_ignored() {
+    // The core never reads the PC time zone (R25): set one and the IST answers must not move.
+    std::env::set_var("TZ", "America/New_York");
+    let t = ist::from_ist(2026, 11, 19, 18, 5);
+    assert_eq!(ist::format_ist(t, true), "2026-11-19 18:05");
+    assert_eq!(ist::format_ist(t, false), "2026-11-19 6:05 PM");
+    let start = ist::from_ist(2026, 11, 23, 9, 0);
+    let mut daily = block("t25", start, start + 3 * HOUR);
+    daily.repeat = Some(Repeat::Daily {
+        until: ist::from_ist(2026, 11, 25, 0, 0),
+    });
+    let occ = schedule::occurrences(&daily, start - DAY, ist::from_ist(2026, 11, 26, 0, 0));
+    let dates: Vec<(i32, u32, u32)> = occ
+        .iter()
+        .map(|(st, _)| {
+            let p = ist::ist_parts(*st);
+            (p.0, p.1, p.2)
+        })
+        .collect();
+    assert_eq!(dates, vec![(2026, 11, 23), (2026, 11, 24)]);
+}
+
+#[test]
+fn r31_test_mode_cancel() {
+    let start = ist::from_ist(2026, 11, 20, 10, 0);
+    let mk = |mins: Millis| Schedule {
+        test_mode: true,
+        ..block("t31", start, start + mins * MIN)
+    };
+    assert_eq!(
+        schedule::validate(&mk(4), true),
+        Err(ScheduleError::BadTestLength)
+    );
+    assert_eq!(
+        schedule::validate(&mk(11), true),
+        Err(ScheduleError::BadTestLength)
+    );
+    assert_eq!(schedule::validate(&mk(5), true), Ok(()));
+    assert_eq!(schedule::validate(&mk(10), true), Ok(()));
+    // An uncancelled test block enforces and ends at its deadline.
+    assert!(schedule::is_enforcing(&mk(5), start + MIN, "b"));
+    assert!(!schedule::is_enforcing(&mk(5), start + 5 * MIN, "b"));
+    // A cancelled test block never enforces and has ended.
+    let mut cancelled = mk(5);
+    cancelled.cancelled = true;
+    assert!(!schedule::is_enforcing(&cancelled, start + MIN, "b"));
+    assert!(schedule::has_ended(&cancelled, start, "b"));
+    assert!(schedule::has_ended(&cancelled, start + 3 * MIN, "b"));
+}
