@@ -333,7 +333,7 @@ fn pe_string(path: &str, field: &str) -> Option<String> {
         VerQueryValueW(
             data.as_ptr().cast(),
             query.as_ptr(),
-            &mut buf.cast(),
+            std::ptr::addr_of_mut!(buf).cast(),
             &mut blen,
         )
     } != FALSE;
@@ -351,7 +351,7 @@ fn pe_string(path: &str, field: &str) -> Option<String> {
         VerQueryValueW(
             data.as_ptr().cast(),
             sub.as_ptr(),
-            &mut buf.cast(),
+            std::ptr::addr_of_mut!(buf).cast(),
             &mut blen,
         )
     } != FALSE;
@@ -573,77 +573,3 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-mod zz_diag {
-    use super::*;
-
-    #[test]
-    fn diag_pe_steps() {
-        let path = "C:\\Windows\\System32\\cmd.exe";
-        let wpath = wide_string(path);
-        let mut handle: u32 = 0;
-        let size = unsafe { GetFileVersionInfoSizeW(wpath.as_ptr(), &mut handle) };
-        println!("size={size} gle={}", unsafe { GetLastError() });
-        let mut data = vec![0u16; (size as usize + 1) / 2];
-        let ok = unsafe { GetFileVersionInfoW(wpath.as_ptr(), 0, size, data.as_mut_ptr().cast()) };
-        println!("getinfo ok={ok}");
-        {
-            let bytes = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), 64) };
-            println!("head={:02x?}", bytes);
-        }
-        let q = wide_string("\\VarFileInfo\\Translation");
-        let mut buf: *mut u8 = data.as_ptr().cast_mut().cast();
-        let mut blen: u32 = 0;
-        let ok2 = unsafe {
-            VerQueryValueW(data.as_ptr().cast(), q.as_ptr(), &mut buf.cast(), &mut blen)
-        };
-        println!("trans ok={ok2} blen={blen}");
-        if ok2 != 0 {
-            let t = unsafe { std::slice::from_raw_parts(buf.cast::<u16>(), 2) };
-            println!("lang={:04x} cp={:04x}", t[0], t[1]);
-            let bytes = unsafe { std::slice::from_raw_parts(buf, 4) };
-            println!("raw={:02x?}", bytes);
-            for pair in ["{:04x}{:04x}", "{:04x}{:04x}", "{:02x}{:02x}{:02x}{:02x}"] {
-                let _ = pair;
-            }
-            let cands: Vec<String> = vec![
-                format!("\\StringFileInfo\\{:04x}{:04x}\\OriginalFilename", t[0], t[1]),
-                format!("\\StringFileInfo\\{:08x}\\OriginalFilename", unsafe { (buf as *const u32).read_unaligned() }),
-                "\\StringFileInfo\\040904b0\\OriginalFilename".into(),
-                "\\StringFileInfo\\040904e4\\OriginalFilename".into(),
-            ];
-            for sub in cands {
-                let subw = wide_string(&sub);
-                let mut buf2: *mut u8 = data.as_ptr().cast_mut().cast();
-                let mut blen2: u32 = 0;
-                let ok3 = unsafe {
-                    VerQueryValueW(data.as_ptr().cast(), subw.as_ptr(), &mut buf2.cast(), &mut blen2)
-                };
-                println!("sub {sub:?} ok={ok3} blen={blen2}");
-                if ok3 != 0 {
-                    let mut len = 0usize;
-                    unsafe { while *(buf2.cast::<u16>().add(len)) != 0 { len += 1; } }
-                    let s = unsafe { std::slice::from_raw_parts(buf2.cast::<u16>(), len) };
-                    println!("  value={:?}", OsString::from_wide(s));
-                }
-            }
-            // enum roots: \StringFileInfo and \VarFileInfo
-            for root in ["\\StringFileInfo", "\\VarFileInfo"] {
-                let rw = wide_string(root);
-                let mut buf3: *mut u8 = data.as_ptr().cast_mut().cast();
-                let mut blen3: u32 = 0;
-                let okr = unsafe {
-                    VerQueryValueW(data.as_ptr().cast(), rw.as_ptr(), &mut buf3.cast(), &mut blen3)
-                };
-                println!("root {root:?} ok={okr} blen={blen3}");
-                if okr != 0 {
-                    let raw = unsafe { std::slice::from_raw_parts(buf3, (blen3 as usize).min(120)) };
-                    println!("  raw={:02x?}", raw);
-                }
-            }
-        }
-        println!("path_of_self={:?}", process_path(std::process::id()));
-        println!("session_of_self={}", process_session(std::process::id()));
-        println!("pe_for_cmd_path={:?}", pe_string(path, "OriginalFilename"));
-    }
-}
