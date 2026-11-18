@@ -81,12 +81,12 @@ fn window(title: &str) {
 mod win {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
-        BeginPaint, EndPaint, GetStockObject, PAINTSTRUCT, WHITE_BRUSH,
+        BeginPaint, EndPaint, GetStockObject, UpdateWindow, PAINTSTRUCT, WHITE_BRUSH,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostQuitMessage,
-        RegisterClassW, SetTimer, ShowWindow, TranslateMessage, UpdateWindow, CW_USEDEFAULT, MSG,
+        RegisterClassW, SetTimer, ShowWindow, TranslateMessage, CW_USEDEFAULT, MSG,
         SW_SHOW, WM_DESTROY, WM_PAINT, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
     };
 
