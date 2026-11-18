@@ -133,10 +133,11 @@ if [ "$SCEN" = ipc ]; then
   exit 0
 fi
 
-die "unknown scenario $SCEN"
 
 if [ "$SCEN" = deleted ]; then
   start_child_daemon
   python3 redteam/rtscen.py "$RUN" deleted
   exit 0
 fi
+
+die "unknown scenario $SCEN"
