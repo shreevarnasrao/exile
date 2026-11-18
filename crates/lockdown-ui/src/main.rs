@@ -11,7 +11,7 @@ slint::include_modules!();
 
 use std::{cell::RefCell, rc::Rc};
 
-use lockdown_core::model::{AppEntry, AppList, BlockAction, EndRule, ListKind, Schedule, Settings};
+use lockdown_core::model::{AppEntry, AppList, BlockAction, EndRule, ListKind, Schedule, Settings, State};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::backend::{Backend, FakeBackend, PipeBackend, list_row, sched_row};
@@ -102,7 +102,7 @@ fn action_from(i: i32) -> BlockAction {
 fn store(app: &App, ui: &LockdownUI) {
     let vm = app.borrow();
     let s = &vm.state;
-    let use_24h = s.use_24h;
+    let use_24h = s.settings.use_24h;
 
     ui.set_tab_titles(ModelRc::from(Rc::new(VecModel::from(
         tab_titles().map(SharedString::from).to_vec(),
@@ -113,11 +113,11 @@ fn store(app: &App, ui: &LockdownUI) {
     ui.set_message(vm.message.clone().unwrap_or_default().into());
 
     // Settings tab: the switches of model::Settings, and the action box (R10 to R14).
-    ui.set_use_24h(s.use_24h);
-    ui.set_block_task_manager(s.block_task_manager);
-    ui.set_block_settings(s.block_settings);
-    ui.set_protection_on(s.protection_on);
-    ui.set_action_index(match s.action {
+    ui.set_use_24h(s.settings.use_24h);
+    ui.set_block_task_manager(s.settings.block_task_manager);
+    ui.set_block_settings(s.settings.block_settings);
+    ui.set_protection_on(s.settings.protection_on);
+    ui.set_action_index(match s.settings.action {
         BlockAction::Minimize => 0,
         BlockAction::Close => 1,
     });
@@ -125,10 +125,10 @@ fn store(app: &App, ui: &LockdownUI) {
         SharedString::from("Minimize"),
         SharedString::from("Close"),
     ]))));
-    ui.set_notify_block_start(s.notify_block_start);
-    ui.set_notify_break_start(s.notify_break_start);
-    ui.set_notify_break_end(s.notify_break_end);
-    ui.set_notify_block_end(s.notify_block_end);
+    ui.set_notify_block_start(s.settings.notify_block_start);
+    ui.set_notify_break_start(s.settings.notify_break_start);
+    ui.set_notify_break_end(s.settings.notify_break_end);
+    ui.set_notify_block_end(s.settings.notify_block_end);
 
     // Lists tab: the lists, the apps as checkbox rows, and the recent apps (R15, R3).
     ui.set_lists(ModelRc::from(Rc::new(VecModel::from(
@@ -196,7 +196,7 @@ fn store(app: &App, ui: &LockdownUI) {
         s.schedules
             .iter()
             .map(|sc| {
-                let (list, span, repeat) = sched_row(sc, s, &show_time, use_24h);
+                let (list, span, repeat) = sched_row(sc, &s.lists, &show_time, s.settings.use_24h);
                 SchedRow {
                     list: list.into(),
                     span: span.into(),
@@ -222,7 +222,7 @@ fn store(app: &App, ui: &LockdownUI) {
             "unknown yet".to_string(),
         ),
     };
-    ui.set_status(StatusRow {
+    ui.set_status_row(StatusRow {
         locked,
         trusted: trusted.into(),
         time_ok,
@@ -254,31 +254,77 @@ fn store(app: &App, ui: &LockdownUI) {
 // ---- the callback binders ----
 
 /// One callback: one borrow of the view-model runs the action, then the store runs again.
-macro_rules! bind {
-    ($fn_:ident, ($($arg:ident : $ty:ty),*), $app:expr, $weak:expr, $act:expr) => {
-        {
-            let app = $app.clone();
-            let weak: slint::Weak<LockdownUI> = $weak;
-            let act: fn(&mut AppVM, &LockdownUI $(, $ty)*) = $act;
-            $ui.$fn_(move |$($arg : $ty),*| {
-                let Some(ui) = weak.upgrade() else { return };
-                let Ok(mut vm) = app.try_borrow_mut() else { return };
-                act(&mut vm, &ui $(, $arg)*);
-                drop(vm);
-                store(&app, &ui);
-            });
-        }
-    };
+fn on0<F: Fn(&mut AppVM, &LockdownUI) + 'static>(
+    app: App,
+    ui: &LockdownUI,
+    act: F,
+) -> Box<dyn Fn() + 'static> {
+    let weak = ui.as_weak();
+    Box::new(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let Ok(mut vm) = app.try_borrow_mut() else { return };
+        act(&mut vm, &ui);
+        drop(vm);
+        store(&app, &ui);
+    })
+}
+
+/// One callback with one int argument. The usize conversions run inside the actions.
+fn on1_i32<F: Fn(&mut AppVM, &LockdownUI, i32) + 'static>(
+    app: App,
+    ui: &LockdownUI,
+    act: F,
+) -> Box<dyn Fn(i32) + 'static> {
+    let weak = ui.as_weak();
+    Box::new(move |i| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Ok(mut vm) = app.try_borrow_mut() else { return };
+        act(&mut vm, &ui, i);
+        drop(vm);
+        store(&app, &ui);
+    })
+}
+
+/// One callback with one text argument: the paths, the names, and the minutes.
+fn on1_str<F: Fn(&mut AppVM, &LockdownUI, SharedString) + 'static>(
+    app: App,
+    ui: &LockdownUI,
+    act: F,
+) -> Box<dyn Fn(SharedString) + 'static> {
+    let weak = ui.as_weak();
+    Box::new(move |p| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Ok(mut vm) = app.try_borrow_mut() else { return };
+        act(&mut vm, &ui, p);
+        drop(vm);
+        store(&app, &ui);
+    })
+}
+
+/// One callback with an index and a bool: one checkbox row changed (R3).
+fn on2<F: Fn(&mut AppVM, &LockdownUI, i32, bool) + 'static>(
+    app: App,
+    ui: &LockdownUI,
+    act: F,
+) -> Box<dyn Fn(i32, bool) + 'static> {
+    let weak = ui.as_weak();
+    Box::new(move |i, on| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Ok(mut vm) = app.try_borrow_mut() else { return };
+        act(&mut vm, &ui, i, on);
+        drop(vm);
+        store(&app, &ui);
+    })
 }
 
 /// The callbacks: one click becomes one `ipc::Request` through the view-model (R34, R42).
 fn wire(app: &App, ui: &LockdownUI) {
     // Tabs (R42, R50): the bar picks a pane; the window opened on Start when a list existed.
-    bind!(on_tab_picked, (i: i32), app, ui.as_weak(), |vm, ui, i| vm.open_tab(i));
+    ui.on_tab_picked(on1_i32(app, ui, |vm, _ui, i| vm.open_tab(i)));
 
     // Settings: the switches ride one UpdateSettings at the Save settings click (R10 to R14);
     // the service judges the loosening (R22).
-    bind!(on_save_settings, (), app, ui.as_weak(), |vm, ui| {
+    ui.on_save_settings(on0(app, ui, |vm, ui| {
         let mut s = vm.state.settings.clone();
         s.use_24h = ui.get_use_24h();
         s.block_task_manager = ui.get_block_task_manager();
@@ -290,37 +336,37 @@ fn wire(app: &App, ui: &LockdownUI) {
         s.notify_break_end = ui.get_notify_break_end();
         s.notify_block_end = ui.get_notify_block_end();
         vm.save_settings(s);
-    });
+    }));
 
-    // The text fields of Duration, Breaks, and Start; and the picks (R7, R8, R21).
-    bind!(on_timer_date_changed, (s: SharedString), app, ui.as_weak(), |vm, ui, s| vm.set_timer_date(s.to_string()));
-    bind!(on_timer_time_changed, (s: SharedString), app, ui.as_weak(), |vm, ui, s| vm.set_timer_time(s.to_string()));
-    bind!(on_work_min_changed, (s: SharedString), app, ui.as_weak(), |vm, ui, s| vm.set_breaks(s.to_string(), vm.break_min.clone()));
-    bind!(on_break_min_changed, (s: SharedString), app, ui.as_weak(), |vm, ui, s| vm.set_breaks(vm.work_min.clone(), s.to_string()));
-    bind!(on_start_minutes_changed, (s: SharedString), app, ui.as_weak(), |vm, ui, s| vm.set_minutes(s.to_string()));
-    bind!(on_end_picked, (i: i32), app, ui.as_weak(), |vm, ui, i| vm.set_end_timer(i == 0));
-    bind!(on_list_picked, (i: i32), app, ui.as_weak(), |vm, ui, i| vm.pick_list(i));
-    bind!(on_start_picked, (i: i32), app, ui.as_weak(), |vm, ui, i| vm.set_start_list(i));
+    // The text fields of Duration, Breaks, and Start; and the picks (R7 to R9, R21).
+    ui.on_timer_date_changed(on1_str(app, ui, |vm, _ui, s| vm.set_timer_date(s.to_string())));
+    ui.on_timer_time_changed(on1_str(app, ui, |vm, _ui, s| vm.set_timer_time(s.to_string())));
+    ui.on_work_min_changed(on1_str(app, ui, |vm, _ui, s| vm.set_breaks(s.to_string(), vm.break_min.clone())));
+    ui.on_break_min_changed(on1_str(app, ui, |vm, _ui, s| vm.set_breaks(vm.work_min.clone(), s.to_string())));
+    ui.on_start_minutes_changed(on1_str(app, ui, |vm, _ui, s| vm.set_minutes(s.to_string())));
+    ui.on_end_picked(on1_i32(app, ui, |vm, _ui, i| vm.set_end_timer(i == 0)));
+    ui.on_list_picked(on1_i32(app, ui, |vm, _ui, i| vm.pick_list(i)));
+    ui.on_start_picked(on1_i32(app, ui, |vm, _ui, i| vm.set_start_list(i)));
 
-    // Lists: the adds, the checkbox row, and New list (R3 to R6, R15). The service judges R20.
-    bind!(on_app_toggled, (i: i32, on: bool), app, ui.as_weak(), |vm, ui, i, on| vm.toggle_app(i, on));
-    bind!(on_add_recent_app, (), app, ui.as_weak(), |vm, ui| vm.add_recent_app());
-    bind!(on_add_exe, (p: SharedString), app, ui.as_weak(), |vm, ui, p| vm.add_exe_path(&p));
-    bind!(on_do_import, (p: SharedString), app, ui.as_weak(), |vm, ui, p| vm.import_from(&p));
-    bind!(on_do_export, (p: SharedString), app, ui.as_weak(), |vm, ui, p| vm.export_to(&p));
-    bind!(on_do_new_list, (n: SharedString), app, ui.as_weak(), |vm, ui, n| {
+    // Lists: the adds, the checkbox row, and New list (R3 to R6, R15); the service judges R20.
+    ui.on_app_toggled(on2(app, ui, |vm, _ui, i, on| vm.toggle_app(i as usize, on)));
+    ui.on_add_recent_app(on0(app, ui, |vm, _ui| vm.add_recent_app()));
+    ui.on_add_exe(on1_str(app, ui, |vm, _ui, p| vm.add_exe_path(&p)));
+    ui.on_do_import(on1_str(app, ui, |vm, _ui, p| vm.import_from(&p)));
+    ui.on_do_export(on1_str(app, ui, |vm, _ui, p| vm.export_to(&p)));
+    ui.on_do_new_list(on1_str(app, ui, |vm, _ui, n| {
         vm.set_new_list_kind(ui.get_new_list_kind());
         vm.new_list(&n);
-    });
+    }));
 
-    // Start and schedules: a save that cannot be undone went through the dialog (R19, R21, R31).
-    bind!(on_start_now, (), app, ui.as_weak(), |vm, ui| vm.start_now());
-    bind!(on_start_test, (), app, ui.as_weak(), |vm, ui| vm.start_test());
-    bind!(on_do_new_schedule, (), app, ui.as_weak(), |vm, ui| {
+    // Start and schedules: a save that cannot be undone waits for the dialog (R19, R21, R31).
+    ui.on_start_now(on0(app, ui, |vm, _ui| vm.start_now()));
+    ui.on_start_test(on0(app, ui, |vm, _ui| vm.start_test()));
+    ui.on_do_new_schedule(on0(app, ui, |vm, _ui| {
         vm.add_schedule(end_choice_from(ui.get_end_mode()));
-    });
+    }));
 
     // The confirm dialog (R19): Yes sends the waiting save, Cancel none.
-    bind!(on_confirm, (), app, ui.as_weak(), |vm, ui| vm.confirm());
-    bind!(on_cancel, (), app, ui.as_weak(), |vm, ui| vm.cancel());
+    ui.on_confirm(on0(app, ui, |vm, _ui| vm.confirm()));
+    ui.on_cancel(on0(app, ui, |vm, _ui| vm.cancel()));
 }
