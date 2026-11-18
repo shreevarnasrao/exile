@@ -40,7 +40,7 @@ The lead writes `docs/linux-port.md`, `docs/REDTEAM.md`, `docs/UX-SCORES.md`, an
 
 ## Takeover rule
 
-A task that fails its acceptance tests after 2 worker attempts (the second with the lead's written feedback), or a worker stuck for more than 30 minutes, goes to the lead. Each takeover is logged in `docs/PROGRESS.md` with the reason. A provider stop with no work done is restarted and does not count as an attempt.
+Owner rule (19 Nov 2026): a task goes to GLM-5.3 Flash. After 2 failed Flash attempts (the second with the lead's written feedback), it goes to GLM-5.3. If GLM-5.3 also fails, or a worker is stuck for more than 30 minutes, the lead takes it over. Each takeover is logged in `docs/PROGRESS.md` with the reason. A provider stop with no work done is restarted and does not count as an attempt.
 
 ## Review checklist (lead, every diff)
 
