@@ -5,7 +5,7 @@
 fn main() {
     slint_build::compile_with_config(
         "ui/lockdown.slint",
-        slint_build::CompilerConfiguration::new().style("fluent"),
+        slint_build::CompilerConfiguration::new().with_style("fluent"),
     )
     .expect("ui/lockdown.slint compiles");
 }
