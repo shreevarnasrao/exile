@@ -75,6 +75,21 @@ component Muted inherits Text {
     vertical-stretch: 0;
 }
 
+// One column of the schedules table (issue 2 of UX round 2): the column starts at a fixed
+// percent of the table width (List, Starts, Ends, Repeats 22% each; State 12%), so the
+// header and every row line up; the text elides with "..." when too long.
+component SchedCell inherits Text {
+    in property <float> column;
+    in property <float> column-width;
+    in property <bool> first: false;
+    font-size: 14px;
+    vertical-alignment: center;
+    overflow: elide;
+    color: Palette.foreground;
+    x: parent.width * column + (first ? 8px : 5px);
+    width: parent.width * column-width - 12px;
+}
+
 // One label with a field beside it: rows 32 px, 8 px spacing (issue 6 of UX round 1).
 component FieldRow inherits HorizontalLayout {
     spacing: 8px;
@@ -578,25 +593,18 @@ export component LockdownUI inherits Window {
                         PageHeading { text: "Schedules"; }
                         // The tab's one IST note (issue 3): the table and the form share it.
                         Muted { text: "Times are IST."; }
-                        // The saved schedules as a table (issue 5): one header row, one row per
-                        // schedule, with its state.
-                        HorizontalLayout {
-                            spacing: 8px;
+                        // The saved schedules as a table (issue 2 of UX round 2): one header
+                        // row, one row per schedule, each column at its fixed percent width,
+                        // long text elided (R16, R18, R46).
+                        Rectangle {
                             height: 32px;
-                            Rectangle {
-                                background: Palette.alternate-background;
-                                border-radius: 4px;
-                                HorizontalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 8px;
-                                    spacing: 8px;
-                                    Text { text: "List"; width: 90px; font-size: 14px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; }
-                                    Text { text: "Starts"; horizontal-stretch: 2; font-size: 14px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; }
-                                    Text { text: "Ends"; horizontal-stretch: 2; font-size: 14px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; }
-                                    Text { text: "Repeats"; horizontal-stretch: 2; font-size: 14px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; }
-                                    Text { text: "State"; width: 70px; font-size: 14px; font-weight: 600; color: Palette.foreground; vertical-alignment: center; }
-                                }
-                            }
+                            background: Palette.alternate-background;
+                            border-radius: 4px;
+                            SchedCell { text: "List"; column: 0; column-width: 0.22; first: true; font-weight: 600; }
+                            SchedCell { text: "Starts"; column: 0.22; column-width: 0.22; font-weight: 600; }
+                            SchedCell { text: "Ends"; column: 0.44; column-width: 0.22; font-weight: 600; }
+                            SchedCell { text: "Repeats"; column: 0.66; column-width: 0.22; font-weight: 600; }
+                            SchedCell { text: "State"; column: 0.88; column-width: 0.12; font-weight: 600; }
                         }
                         if root.sched-model.length == 0: Text {
                             text: "No schedule is saved yet.";
@@ -605,14 +613,13 @@ export component LockdownUI inherits Window {
                         }
                         for s in root.sched-model: VerticalLayout {
                             spacing: 0px;
-                            HorizontalLayout {
-                                spacing: 8px;
-                                min-height: 32px;
-                                Text { text: s.list; width: 90px; font-size: 14px; color: Palette.foreground; vertical-alignment: center; overflow: elide; }
-                                Text { text: s.starts; horizontal-stretch: 2; font-size: 12px; color: Palette.alternate-foreground; vertical-alignment: center; overflow: elide; }
-                                Text { text: s.ends; horizontal-stretch: 2; font-size: 12px; color: Palette.alternate-foreground; vertical-alignment: center; overflow: elide; }
-                                Text { text: s.repeats; horizontal-stretch: 2; font-size: 12px; color: Palette.alternate-foreground; vertical-alignment: center; overflow: elide; }
-                                Text { text: s.state; width: 70px; font-size: 12px; color: Palette.foreground; vertical-alignment: center; }
+                            Rectangle {
+                                height: 32px;
+                                SchedCell { text: s.list; column: 0; column-width: 0.22; first: true; }
+                                SchedCell { text: s.starts; column: 0.22; column-width: 0.22; color: Palette.alternate-foreground; }
+                                SchedCell { text: s.ends; column: 0.44; column-width: 0.22; color: Palette.alternate-foreground; }
+                                SchedCell { text: s.repeats; column: 0.66; column-width: 0.22; color: Palette.alternate-foreground; }
+                                SchedCell { text: s.state; column: 0.88; column-width: 0.12; }
                             }
                             Rectangle {
                                 background: Palette.alternate-background;
