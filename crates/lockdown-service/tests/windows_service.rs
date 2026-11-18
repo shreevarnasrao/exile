@@ -265,7 +265,10 @@ fn reconnect(limit: Duration) -> PipeClient {
                 return client;
             }
         }
-        assert!(Instant::now() < deadline, "the restarted service never answered");
+        assert!(
+            Instant::now() < deadline,
+            "the restarted service never answered"
+        );
         std::thread::sleep(Duration::from_millis(500));
     }
 }
@@ -365,7 +368,10 @@ fn assert_fixture_stays_alive() {
     let alive = child.try_wait().expect("try_wait works").is_none();
     let _ = child.kill();
     let _ = child.wait();
-    assert!(alive, "the fixture app exited by itself with no block running");
+    assert!(
+        alive,
+        "the fixture app exited by itself with no block running"
+    );
 }
 
 /// Start the blocked app without a window and watch the service kill it (R33, R47).
