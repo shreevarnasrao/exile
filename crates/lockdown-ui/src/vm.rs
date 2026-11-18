@@ -57,6 +57,11 @@ impl Tab {
     pub fn from_index(i: i32) -> Tab {
         TABS[i.clamp(0, 6) as usize]
     }
+
+    /// The bar picks a pane from the index (R42).
+    pub fn open_tab(&mut self, i: i32) {
+        self.tab = self.from_index(i);
+    }
 }
 
 /// The tab titles in order (R42), read from the view-model.
@@ -536,10 +541,12 @@ impl AppVM {
         };
         let minutes = minutes.clamp(5, 10);
         let start = now_millis();
-        self.send(Change::StartTest {
-            list_id: list.id,
-            minutes,
-            id: format!("test-{start}"),
+        self.send(Request::Change {
+            change: Change::StartTest {
+                list_id: list.id,
+                minutes,
+                id: format!("test-{start}"),
+            },
         });
     }
 
@@ -551,6 +558,12 @@ impl AppVM {
 
     pub fn set_break_min(&mut self, s: String) {
         self.break_min = s;
+    }
+
+    /// A new schedule from the picked list, with the end rule of the Duration tab and the breaks
+    /// of the Breaks tab. R18: once saved it is fixed, so the save waits for the confirm (R19).
+    pub fn add_schedule(&mut self, end: EndChoice) {
+        self.new_schedule(end);
     }
 
     /// A new schedule from the picked list, with the end rule of the Duration tab and the breaks
