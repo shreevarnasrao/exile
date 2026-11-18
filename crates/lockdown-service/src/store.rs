@@ -73,7 +73,11 @@ impl Store {
     /// leaves either the old or the new file, never a torn one (R35).
     pub fn save(&self, state: &State) -> io::Result<()> {
         let text = state::seal(state, &self.key);
-        write_copy(&self.dir.join("state.lds"), &self.dir.join("state.tmp"), &text)?;
+        write_copy(
+            &self.dir.join("state.lds"),
+            &self.dir.join("state.tmp"),
+            &text,
+        )?;
         write_copy(
             &self.dir.join("state.bak.lds"),
             &self.dir.join("state.bak.tmp"),
@@ -138,7 +142,8 @@ mod tests {
         let pos = bytes
             .iter()
             .position(|&b| b == b'\n')
-            .expect("the state file has a header line") + 1;
+            .expect("the state file has a header line")
+            + 1;
         bytes[pos] ^= 0x01;
         fs::write(path, &bytes).expect("write the corrupted file");
     }

@@ -212,17 +212,13 @@ impl<P: Platform> Engine<P> {
         let active = self.active_ids(now, &boot_id);
         let in_break = self.break_ids(now);
         for id in active.difference(&self.prev_enforcing) {
-            events.push(Event::BlockStarted {
-                id: id.clone(),
-            });
+            events.push(Event::BlockStarted { id: id.clone() });
         }
         for id in self.prev_enforcing.difference(&active) {
             events.push(Event::BlockEnded { id: id.clone() });
         }
         for id in in_break.difference(&self.prev_break) {
-            events.push(Event::BreakStarted {
-                id: id.clone(),
-            });
+            events.push(Event::BreakStarted { id: id.clone() });
         }
         for id in self.prev_break.difference(&in_break) {
             events.push(Event::BreakEnded { id: id.clone() });
@@ -250,7 +246,11 @@ impl<P: Platform> Engine<P> {
         }
     }
 
-    pub(crate) fn policy_input<'a>(&'a self, now: Option<Millis>, boot_id: &'a str) -> PolicyInput<'a> {
+    pub(crate) fn policy_input<'a>(
+        &'a self,
+        now: Option<Millis>,
+        boot_id: &'a str,
+    ) -> PolicyInput<'a> {
         PolicyInput {
             state: &self.state,
             now,
@@ -552,7 +552,10 @@ pub(crate) mod testutil {
         break_min: u32,
     ) -> Schedule {
         let mut s = at_schedule(id, list_id, start, end);
-        s.breaks = Some(Breaks { work_min, break_min });
+        s.breaks = Some(Breaks {
+            work_min,
+            break_min,
+        });
         s
     }
 
@@ -613,7 +616,11 @@ mod tests {
     use crate::engine::testutil::*;
     use lockdown_core::model::BlockAction;
 
-    fn engine_with(dir: &std::path::Path, boot: &str, procs: Vec<ProcessInfo>) -> Engine<FakePlatform> {
+    fn engine_with(
+        dir: &std::path::Path,
+        boot: &str,
+        procs: Vec<ProcessInfo>,
+    ) -> Engine<FakePlatform> {
         let (store, load) = open_store(dir);
         assert!(matches!(load, LoadResult::Loaded(_)));
         Engine::new(linux_platform(boot, procs), store, load, INSTALL)
@@ -626,7 +633,8 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
             st.lists.push(allow_list("l1", &["/home/u/ide"]));
-            st.schedules.push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
+            st.schedules
+                .push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
             st.last_trusted = Some(T0);
         });
         let mut e = engine_with(&dir, BOOT1, vec![proc(3, "/opt/games/game")]);
@@ -649,14 +657,18 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
             st.lists.push(allow_list("l1", &["/home/u/ide"]));
-            st.schedules.push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
+            st.schedules
+                .push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
             st.settings.action = BlockAction::Minimize;
             st.last_trusted = Some(T0);
         });
         let mut e = engine_with(
             &dir,
             BOOT1,
-            vec![proc(1, "/opt/games/game"), windowless(proc(2, "/opt/games/ghost"))],
+            vec![
+                proc(1, "/opt/games/game"),
+                windowless(proc(2, "/opt/games/ghost")),
+            ],
         );
         anchor_now(&mut e, T0);
 
@@ -672,12 +684,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("temp dir");
         let (store, load) = open_store(tmp.path());
         assert!(matches!(load, LoadResult::Fresh));
-        let mut e = Engine::new(
-            linux_platform(BOOT1, Vec::new()),
-            store,
-            load,
-            INSTALL,
-        );
+        let mut e = Engine::new(linux_platform(BOOT1, Vec::new()), store, load, INSTALL);
         e.set_anchor(Anchor {
             utc: T0,
             mono: 1_000,
@@ -701,14 +708,18 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
             st.lists.push(allow_list("l1", &["/home/u/ide"]));
-            st.schedules.push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
+            st.schedules
+                .push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
             st.last_trusted = Some(T0);
         });
         let mut e = engine_with(&dir, BOOT1, vec![proc(5, "/opt/games/game")]);
         anchor_now(&mut e, T0);
-        assert_eq!(e.tick(), vec![Event::BlockStarted {
-            id: "s1".to_string()
-        }]);
+        assert_eq!(
+            e.tick(),
+            vec![Event::BlockStarted {
+                id: "s1".to_string()
+            }]
+        );
         assert_eq!(e.status().trusted_now, Some(T0));
 
         // +1 year on the PC clock; monotonic time moves one normal minute.
@@ -759,7 +770,8 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
             st.lists.push(allow_list("l1", &["/home/u/ide"]));
-            st.schedules.push(at_schedule("s30", "l1", T0, T0 + 30 * MIN));
+            st.schedules
+                .push(at_schedule("s30", "l1", T0, T0 + 30 * MIN));
         });
         let mut plat = linux_platform(BOOT1, vec![proc(7, "/opt/games/game")]);
         plat.mono = 1_000;
@@ -843,9 +855,8 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
             st.lists.push(allow_list("l1", &["/home/u/ide"]));
-            st.schedules.push(at_breaks_schedule(
-                "s9", "l1", T0, T0 + 10 * MIN, 1, 1,
-            ));
+            st.schedules
+                .push(at_breaks_schedule("s9", "l1", T0, T0 + 10 * MIN, 1, 1));
             st.last_trusted = Some(T0);
         });
         let mut e = engine_with(&dir, BOOT1, vec![proc(11, "/opt/games/game")]);
@@ -887,14 +898,17 @@ mod tests {
             st.recent.push(app("/home/u/apps/old-app"));
         });
         let mut procs = vec![
-            proc(11, "/opt/games/game"),        // newest windowed app
-            proc(12, "/opt/games/game"),        // second window, same path
-            proc(13, "/usr/bin/gnome-shell"),     // system exempt
+            proc(11, "/opt/games/game"),      // newest windowed app
+            proc(12, "/opt/games/game"),      // second window, same path
+            proc(13, "/usr/bin/gnome-shell"), // system exempt
             session0(proc(14, "/home/u/apps/hidden")),
             windowless(proc(15, "/home/u/apps/headless")),
         ];
         for i in 0..55 {
-            procs.push(proc(100 + u32::try_from(i).expect("pid fits"), &format!("/home/u/apps/app-{i:02}")));
+            procs.push(proc(
+                100 + u32::try_from(i).expect("pid fits"),
+                &format!("/home/u/apps/app-{i:02}"),
+            ));
         }
         let mut e = engine_with(&dir, BOOT1, procs);
 
@@ -915,9 +929,7 @@ mod tests {
         e.tick();
         let recent = &e.state.recent;
         assert_eq!(recent[0], app("/opt/games/game"));
-        assert!(recent
-            .iter()
-            .any(|a| a.path == "/home/u/apps/app-48"));
+        assert!(recent.iter().any(|a| a.path == "/home/u/apps/app-48"));
     }
 
     /// R47 (lead addendum): with the dev scope set, a session-0 process under the scope is
@@ -932,7 +944,8 @@ mod tests {
                 "l1",
                 &["/var/lib/lockdown-test/fixtures/allowed/ide"],
             ));
-            st.schedules.push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
+            st.schedules
+                .push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
             st.last_trusted = Some(T0);
         });
         let mut e = engine_with(

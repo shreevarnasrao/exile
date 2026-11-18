@@ -5,12 +5,12 @@
 
 #![allow(dead_code)] // used by the transport and the runner loop (T20, T23)
 
-use lockdown_core::ipc::{PROTOCOL, Request, Response};
+use lockdown_core::ipc::{Request, Response, PROTOCOL};
 use lockdown_core::lock::{self, Change};
 use lockdown_core::model::{AppEntry, ProcessInfo};
-use lockdown_core::policy::{decide, Verdict};
 #[cfg(feature = "dev-escape")]
 use lockdown_core::model::{EndRule, Millis};
+use lockdown_core::policy::{decide, Verdict};
 
 use crate::engine::Engine;
 use crate::platform::api::Platform;
@@ -180,8 +180,8 @@ fn tokens_equal(provided: &str, expected: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{Event, testutil};
     use crate::engine::testutil::*;
+    use crate::engine::{testutil, Event};
     use crate::store::LoadResult;
 
     fn corrupted(path: &std::path::Path) {
@@ -207,7 +207,12 @@ mod tests {
         assert!(!check_hello(&hello(PROTOCOL, "tok-2"), "tok-1"));
         assert!(!check_hello(&hello(PROTOCOL + 1, "tok-1"), "tok-1"));
         assert!(!check_hello(&Request::GetStatus, "tok-1"));
-        assert!(!check_hello(&Request::Change { change: Change::Quit }, "tok-1"));
+        assert!(!check_hello(
+            &Request::Change {
+                change: Change::Quit
+            },
+            "tok-1"
+        ));
         // handle answers a Hello with Ok (the transport gates the token).
         let tmp = tempfile::tempdir().expect("temp dir");
         save_seed(tmp.path(), |_| {});
@@ -262,7 +267,8 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
             st.lists.push(allow_list("l1", &["/home/u/ide"]));
-            st.schedules.push(at_schedule("s1", "l1", T0, T0 + 20 * MIN));
+            st.schedules
+                .push(at_schedule("s1", "l1", T0, T0 + 20 * MIN));
             st.last_trusted = Some(T0);
         });
         let mut e = engine_with(&dir, BOOT1, vec![]);
@@ -364,7 +370,8 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
             st.lists.push(allow_list("l1", &["/home/u/ide"]));
-            st.schedules.push(at_schedule("s1", "l1", T0, T0 + 10 * MIN));
+            st.schedules
+                .push(at_schedule("s1", "l1", T0, T0 + 10 * MIN));
             st.last_trusted = Some(T0);
         });
         let mut e = engine_with(&dir, BOOT1, vec![proc(55, "/opt/games/game")]);
