@@ -1,0 +1,53 @@
+#!/bin/sh
+# prerm for the lockdown .deb: ask the running service first (R22).
+#
+# Steps:
+#   1. /usr/lib/lockdown/lockdownd uninstall-check
+#        exit 0: nothing enforced, the removal may go ahead.
+#        exit 3: a block is active or scheduled. Print the R22 message, and
+#                exit 1 so dpkg refuses the removal (dpkg then keeps the package).
+#        exit 4: the service does not answer. Allowed only when the state dir
+#                /var/lib/lockdown has no saved state file; otherwise exit 1.
+#   2. systemctl disable --now lockdownd
+set -e
+
+LOCKDOWN=/usr/lib/lockdown/lockdownd
+STATE_DIR=/var/lib/lockdown
+R22="A block is active or scheduled. Lockdown cannot be removed until every block has ended."
+
+rc=0
+if [ -x "$LOCKDOWN" ]; then
+  "$LOCKDOWN" uninstall-check || rc=$?
+else
+  # No service binary left on disk: treat as not running (exit 4 path).
+  rc=4
+fi
+
+case "$rc" in
+  0)
+    ;;
+  3)
+    echo "$R22" >&2
+    echo "$R22"
+    exit 1
+    ;;
+  4)
+    # The service does not answer. This opens the door only when nothing is
+    # saved: with a signed state file the removal stays refused.
+    if [ -d "$STATE_DIR" ] && ! ls "$STATE_DIR"/state.lds >/dev/null 2>&1 \
+       && ! ls "$STATE_DIR"/state.bak.lds >/dev/null 2>&1; then
+      :
+    else
+      echo "The Lockdown service does not answer and a saved state file exists in $STATE_DIR." >&2
+      echo "$R22" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "lockdownd uninstall-check failed with exit code $rc." >&2
+    exit 1
+    ;;
+esac
+
+systemctl disable --now lockdownd || true
+exit 0

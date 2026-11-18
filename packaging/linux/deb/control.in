@@ -1,0 +1,12 @@
+Package: lockdown
+Version: @VERSION@
+Section: utils
+Priority: optional
+Architecture: @ARCH@
+Depends: @DEPENDS@
+Maintainer: shree <shree@local>
+Description: Lockdown: a desktop app blocker (Windows and Linux)
+ Lockdown blocks apps you choose on a schedule you choose. lockdownd is the
+ enforcement service; lockdown is the Slint settings app, which hides in the
+ tray area with --background; lockdownctl scripts the service. R22: while a
+ block is active or scheduled, nothing stops enforcement except the schedule.
