@@ -37,58 +37,58 @@ export component LockdownUI inherits Window {
 
 
     // R42: the tab titles in order, for the view-model test.
-    property <[string]> tab-titles;
-    property <int> tab-index;
+    in property <[string]> tab-titles;
+    in property <int> tab-index;
     // R19: the confirm dialog with the exact text and the two buttons.
-    property <bool> confirm-shown;
-    property <string> confirm-text;
+    in property <bool> confirm-shown;
+    in property <string> confirm-text;
     // The one-line message under the panes.
-    property <string> message;
+    in property <string> message;
 
     // Settings (R10 to R14): the switches of model::Settings.
-    property <bool> use-24h;
-    property <bool> block-task-manager;
-    property <bool> block-settings;
-    property <bool> protection-on;
-    property <int> action-index;
-    property <[string]> action-list;
-    property <bool> notify-block-start;
-    property <bool> notify-break-start;
-    property <bool> notify-break-end;
-    property <bool> notify-block-end;
+    in property <bool> use-24h;
+    in property <bool> block-task-manager;
+    in property <bool> block-settings;
+    in property <bool> protection-on;
+    in property <int> action-index;
+    in property <[string]> action-list;
+    in property <bool> notify-block-start;
+    in property <bool> notify-break-start;
+    in property <bool> notify-break-end;
+    in property <bool> notify-block-end;
 
     // Lists (R15, R3 to R6): the saved lists, and their apps as checkbox rows.
-    property <[ListRow]> lists;
-    property <[string]> list-names;
-    property <int> list-index;
-    property <[AppRow]> app-model;
-    property <string> exe-path;
-    property <string> io-path;
-    property <string> new-list-name;
+    in property <[ListRow]> lists;
+    in property <[string]> list-names;
+    in property <int> list-index;
+    in property <[AppRow]> app-model;
+    in property <string> exe-path;
+    in property <string> io-path;
+    in property <string> new-list-name;
     // The kind of the next New list (R15): 0 = allow, 1 = block.
-    property <[string]> list-kinds;
-    property <int> new-list-kind;
+    in property <[string]> list-kinds;
+    in property <int> new-list-kind;
 
     // Duration (R7, R8): Timer at an IST date and time, or Until restart.
-    property <int> end-mode;
-    property <string> timer-date;
-    property <string> timer-time;
+    in property <int> end-mode;
+    in property <string> timer-date;
+    in property <string> timer-time;
 
     // Breaks (R9): the work and break minutes.
-    property <string> work-min;
-    property <string> break-min;
+    in property <string> work-min;
+    in property <string> break-min;
 
     // Start (R21, R31): the list picker, the minutes, and the two buttons.
-    property <[ListRow]> start-lists;
-    property <[string]> start-names;
-    property <int> start-index;
-    property <string> start-minutes;
+    in property <[ListRow]> start-lists;
+    in property <[string]> start-names;
+    in property <int> start-index;
+    in property <string> start-minutes;
 
     // Schedules (R16, R18): the saved schedules with their start, end, and repeat.
-    property <[SchedRow]> sched-model;
+    in property <[SchedRow]> sched-model;
 
     // Status (R42): what is active now, what is scheduled, and the trusted time.
-    property <StatusRow> status-row;
+    in property <StatusRow> status-row;
 
     callback tab-picked(int);
     callback list-picked(int);
