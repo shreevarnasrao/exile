@@ -381,10 +381,12 @@ fn assert_service_kills_it() {
         if child.try_wait().expect("try_wait works").is_some() {
             return; // the service stopped it
         }
-        assert!(
-            Instant::now() < deadline,
-            "the service did not kill the blocked app within 3 s"
-        );
+        if Instant::now() >= deadline {
+            // Leave nothing running behind a failed test.
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the service did not kill the blocked app within 3 s");
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
 }
