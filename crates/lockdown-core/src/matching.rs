@@ -103,9 +103,16 @@ fn helper_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
 /// True when an allowlist entry allows this process (R43; R30 helpers in a private folder).
 pub fn allow_entry_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
     if path_eq(&entry.path, &p.path, os) {
+        // RT1-11: when the running file is user-writable, the stored SHA-256 must equal the
+        // process's SHA-256 on both systems. A missing hash on either side means no match
+        // (fail closed); `sha_eq` is false unless both sides hold one.
+        if p.file_user_writable && !sha_eq(&entry.sha256, &p.sha256) {
+            return false;
+        }
+        // Not user-writable keeps today's rule: PE names on Windows, the path alone on Linux.
         return match os {
             Os::Windows => entry_pe_names_match(entry, p),
-            Os::Linux => !p.file_user_writable || sha_eq(&entry.sha256, &p.sha256),
+            Os::Linux => true,
         };
     }
     helper_matches(entry, p, os)

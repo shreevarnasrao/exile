@@ -295,6 +295,105 @@ fn r43_app_matching() {
     }
 }
 
+/// RT1-11, RT1-04: a user-writable allowed file needs the stored SHA-256 on both systems.
+#[test]
+fn r43_user_writable_allow_needs_sha() {
+    // Linux: the running file is user-writable, so the hashes must be present and equal.
+    let e = sha(entry("/home/u/apps/mytool"), "aa11");
+    assert!(allow_entry_matches(
+        &e,
+        &with_sha(writable(proc("/home/u/apps/mytool")), "AA11"),
+        LIN
+    ));
+    // Fail closed: the process has no hash.
+    assert!(!allow_entry_matches(
+        &e,
+        &writable(proc("/home/u/apps/mytool")),
+        LIN
+    ));
+    // Fail closed: the entry has no hash while the process has one.
+    assert!(!allow_entry_matches(
+        &entry("/home/u/apps/mytool"),
+        &with_sha(writable(proc("/home/u/apps/mytool")), "aa11"),
+        LIN
+    ));
+    // Fail closed: both hashes stored, but the file was swapped in place.
+    assert!(!allow_entry_matches(
+        &e,
+        &with_sha(writable(proc("/home/u/apps/mytool")), "bb22"),
+        LIN
+    ));
+
+    // Windows: the same SHA rule on top of the PE name pair (RT1-11).
+    let e = pe(
+        sha(entry("C:\\Users\\bob\\Tools\\edit.exe"), "aa11"),
+        "EditPro.exe",
+        "EditPro",
+    );
+    let p = writable(with(
+        proc("c:/users/bob/tools/edit.exe"),
+        Some("EditPro.exe"),
+        Some("EditPro"),
+    ));
+    assert!(allow_entry_matches(&e, &with_sha(p.clone(), "aa11"), WIN));
+    // Fail closed: the process has no hash.
+    assert!(!allow_entry_matches(&e, &p, WIN));
+    // Fail closed: the hashes differ.
+    assert!(!allow_entry_matches(
+        &e,
+        &with_sha(p.clone(), "bb22"),
+        WIN
+    ));
+    // A PE name mismatch still fails even with an equal hash.
+    assert!(!allow_entry_matches(
+        &e,
+        &with_sha(
+            with(
+                proc("c:/users/bob/tools/edit.exe"),
+                Some("EditPro.exe"),
+                Some("Other")
+            ),
+            "aa11"
+        ),
+        WIN
+    ));
+}
+
+/// RT1-11: when the file is not user-writable, today's rule stands (PE names on Windows,
+/// the path alone on Linux; no hash needed).
+#[test]
+fn r43_protected_allow_keeps_path_rule() {
+    // Linux: the path rules, no hash required.
+    let e = entry("/usr/games/gl");
+    assert!(allow_entry_matches(&e, &proc("/usr/games/gl"), LIN));
+    // The path must still be exact.
+    assert!(!allow_entry_matches(&e, &proc("/usr/games/gl2"), LIN));
+    // Writable and hashless, a lookalike path never allows.
+    assert!(!allow_entry_matches(
+        &e,
+        &writable(proc("/usr/games/gl")),
+        LIN
+    ));
+
+    // Windows: path plus PE names, no hash needed.
+    let e = pe(
+        entry("C:\\Program Files\\MyApp\\app.exe"),
+        "App.exe",
+        "MyApp",
+    );
+    let p = with(
+        proc("c:/program files/myapp/APP.EXE"),
+        Some("app.exe"),
+        Some("myapp"),
+    );
+    assert!(allow_entry_matches(&e, &p, WIN));
+    assert!(!allow_entry_matches(
+        &e,
+        &with(p.clone(), Some("Other.exe"), Some("MyApp")),
+        WIN
+    ));
+}
+
 #[test]
 fn r30_multiprocess_and_no_window() {
     // A helper of VS Code, deep in the install folder, is the same app (R30).
