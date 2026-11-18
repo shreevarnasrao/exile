@@ -19,7 +19,9 @@ pub fn run() {
         Ok(Subcommand::UninstallCheck) => install::uninstall_check(),
         Err(why) => {
             eprintln!("lockdownd: {why}");
-            eprintln!("usage: lockdownd <service|console|install|ensure|uninstall|uninstall-check>");
+            eprintln!(
+                "usage: lockdownd <service|console|install|ensure|uninstall|uninstall-check>"
+            );
             2
         }
     };
@@ -76,10 +78,7 @@ mod tests {
         assert_eq!(parse_args(&args(&["console"])), Ok(Subcommand::Console));
         assert_eq!(parse_args(&args(&["install"])), Ok(Subcommand::Install));
         assert_eq!(parse_args(&args(&["ensure"])), Ok(Subcommand::Ensure));
-        assert_eq!(
-            parse_args(&args(&["uninstall"])),
-            Ok(Subcommand::Uninstall)
-        );
+        assert_eq!(parse_args(&args(&["uninstall"])), Ok(Subcommand::Uninstall));
         assert_eq!(
             parse_args(&args(&["uninstall-check"])),
             Ok(Subcommand::UninstallCheck)

@@ -22,11 +22,12 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lockdown_core::ipc;
-use lockdown_core::lock;
+use lockdown_core::ipc::{self, Request, Response};
+use lockdown_core::lock::{self, Change};
 use lockdown_core::model::EndRule;
 use lockdown_core::schedule;
 
+use windows_service::define_windows_service;
 use windows_service::service::{
     ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType,
 };
@@ -34,7 +35,6 @@ use windows_service::service_control_handler::{
     self, ServiceControlHandlerResult, ServiceStatusHandle,
 };
 use windows_service::service_dispatcher;
-use windows_service::define_windows_service;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_SERVICE_CANNOT_ACCEPT_CTRL, FALSE, HANDLE,
@@ -45,13 +45,13 @@ use windows_sys::Win32::System::Threading::{
     CreateProcessAsUserW, PROCESS_INFORMATION, STARTUPINFOW,
 };
 
+use super::super::api::Platform;
+use super::install::set_dir_acl;
+use super::procs::WinPlatform;
 use crate::engine::{Engine, Event};
 use crate::server;
 use crate::store::Store;
 use crate::timesrc;
-use super::super::api::Platform;
-use super::install::set_dir_acl;
-use super::procs::WinPlatform;
 
 define_windows_service!(ffi_service_main, service_main);
 
@@ -195,12 +195,27 @@ fn run_as_service() -> Result<(), Box<dyn Error>> {
     } else {
         ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
     };
-    report(&status_handle, ServiceState::Running, controls, RUN_WAIT_HINT)?;
+    report(
+        &status_handle,
+        ServiceState::Running,
+        controls,
+        RUN_WAIT_HINT,
+    )?;
 
-    let left = spawn_workers(engine, Arc::clone(&stop), Some(status_handle), install, token);
+    let left = spawn_workers(
+        engine,
+        Arc::clone(&stop),
+        Some(status_handle),
+        install,
+        token,
+    );
 
-    // Wait for the stop or shutdown signal from the control handler.
+    // Wait for the stop or shutdown signal from the control handler, or the flag set on
+    // the pipe path (a Quit or an allowed Uninstall through the UI pipe, R22).
     loop {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
         match stop_rx.recv_timeout(Duration::from_millis(200)) {
             Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -231,14 +246,9 @@ fn build_engine() -> Result<(EngineRef, PathBuf), String> {
     let dir = data_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     set_dir_acl(&dir).map_err(|e| format!("cannot set the ACL of {}: {e}", dir.display()))?;
-    let (store, load) =
-        Store::open(&dir).map_err(|e| format!("cannot open the store in {}: {e}", dir.display()))?;
-    let engine = Engine::new(
-        WinPlatform::new(),
-        store,
-        load,
-        &install.to_string_lossy(),
-    );
+    let (store, load) = Store::open(&dir)
+        .map_err(|e| format!("cannot open the store in {}: {e}", dir.display()))?;
+    let engine = Engine::new(WinPlatform::new(), store, load, &install.to_string_lossy());
     Ok((Arc::new(Mutex::new(engine)), install))
 }
 
@@ -266,7 +276,9 @@ fn spawn_workers(
         let stop = Arc::clone(&stop);
         move || pipe_loop(engine, stop, token)
     });
-    spawn_worker(Arc::clone(&left), move || watchdog_loop(engine, stop, install));
+    spawn_worker(Arc::clone(&left), move || {
+        watchdog_loop(engine, stop, install)
+    });
     left
 }
 
@@ -342,9 +354,25 @@ fn time_loop(engine: EngineRef, stop: Arc<AtomicBool>) {
 
 /// The UI pipe loop (R34): one shared engine behind the handler.
 fn pipe_loop(engine: EngineRef, stop: Arc<AtomicBool>, token: String) {
+    let handler_stop = Arc::clone(&stop);
     let handler: super::pipe::Handler = Arc::new(move |request| {
-        let mut guard = lock_engine(&engine);
-        server::handle(&mut guard, request)
+        let response = {
+            let mut guard = lock_engine(&engine);
+            server::handle(&mut guard, request.clone())
+        };
+        // A quit or an allowed uninstall stops the service through this same pipe (R22):
+        // the service refuses an SCM stop while locked, and the pipe asks the same question
+        // first. The service stops itself cleanly through the normal shutdown path.
+        let lets_go = matches!(
+            request,
+            Request::Change {
+                change: Change::Quit | Change::Uninstall
+            }
+        );
+        if lets_go && response == Response::Ok {
+            handler_stop.store(true, Ordering::SeqCst);
+        }
+        response
     });
     if let Err(err) = super::pipe::serve(ipc::WINDOWS_PIPE, token, handler, stop) {
         // The pipe stays off; enforcement continues, and a reboot gives the UI its pipe
@@ -538,7 +566,10 @@ mod tests {
         let tmp = tempfile::tempdir().expect("temp dir");
         let (store, load) = open_store(tmp.path());
         let mut e = Engine::new(linux_platform(BOOT1, Vec::new()), store, load, INSTALL);
-        assert!(!any_schedule_alive(&e), "no schedules: nothing to keep alive");
+        assert!(
+            !any_schedule_alive(&e),
+            "no schedules: nothing to keep alive"
+        );
 
         // A block that has not ended keeps the watchdog busy.
         e.state
@@ -562,7 +593,10 @@ mod tests {
         e.state
             .schedules
             .push(at_schedule("s", "l", T0, T0 + 10 * MIN));
-        assert!(any_schedule_alive(&e), "no trusted time: an At block stays alive");
+        assert!(
+            any_schedule_alive(&e),
+            "no trusted time: an At block stays alive"
+        );
 
         // An UntilRestart block from an older boot is provably over.
         e.state.schedules.clear();

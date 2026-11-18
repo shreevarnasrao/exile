@@ -22,36 +22,39 @@ use lockdown_core::ipc::{self, Request, Response};
 use lockdown_core::lock::Change;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY, ERROR_SERVICE_ALREADY_RUNNING,
-    ERROR_SERVICE_EXISTS, ERROR_SERVICE_NOT_ACTIVE, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE,
-    INVALID_HANDLE_VALUE, LocalFree,
+    CloseHandle, GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_NOT_ALL_ASSIGNED,
+    ERROR_PIPE_BUSY, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_EXISTS, ERROR_SERVICE_NOT_ACTIVE,
+    ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, LUID,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SDDL_REVISION_1,
     SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PSECURITY_DESCRIPTOR,
-    PROTECTED_DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES,
+    AdjustTokenPrivileges, GetSecurityDescriptorDacl, LookupPrivilegeValueW,
+    DACL_SECURITY_INFORMATION, LUID_AND_ATTRIBUTES, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+    SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, DELETE, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
+    CreateFileW, DELETE, OPEN_EXISTING, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Pipes::{SetNamedPipeHandleState, PIPE_READMODE_BYTE};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
-    RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE,
+    KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows_sys::Win32::System::Services::{
     ChangeServiceConfig2W, CloseServiceHandle, ControlService, CreateServiceW, DeleteService,
     OpenSCManagerW, OpenServiceW, QueryServiceStatus, SetServiceObjectSecurity, StartServiceW,
-    SERVICE_ALL_ACCESS, SC_ACTION, SC_ACTION_RESTART, SC_HANDLE, SC_MANAGER_CONNECT,
-    SC_MANAGER_CREATE_SERVICE, SERVICE_AUTO_START, SERVICE_CONFIG_FAILURE_ACTIONS,
+    SC_ACTION, SC_ACTION_RESTART, SC_HANDLE, SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE,
+    SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_FAILURE_ACTIONS,
     SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, SERVICE_CONTROL_STOP, SERVICE_ERROR_NORMAL,
     SERVICE_FAILURE_ACTIONSW, SERVICE_FAILURE_ACTIONS_FLAG, SERVICE_QUERY_STATUS, SERVICE_RUNNING,
     SERVICE_START, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STOP, SERVICE_STOPPED,
     SERVICE_WIN32_OWN_PROCESS,
 };
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use super::service::{data_dir, token_path, SERVICE_NAME};
 
@@ -63,6 +66,9 @@ const SDDL_SERVICE: &str =
 const SDDL_DATA_DIR: &str = "D:P(A;OICI;GA;;;SY)(A;OICI;GRGX;;;BA)(A;OICI;GRGX;;;BU)";
 /// The store key file DACL (R35): SYSTEM only.
 const SDDL_KEY: &str = "D:P(A;;GA;;;SY)";
+/// The data directory DACL during an uninstall: the administrator takes the folder back so
+/// it and its files can be removed (the installer is the folder's owner).
+const SDDL_UNINSTALL_DIR: &str = "D:P(A;OICI;GA;;;BA)(A;OICI;GA;;;SY)";
 
 /// The failure actions delay: restart after 1 s, three times, counted fresh after 60 s.
 const FAILURE_DELAY_MS: u32 = 1000;
@@ -78,16 +84,17 @@ pub fn install() -> i32 {
         }
     };
 
-    // The data directory and its ACL come first; nothing is registered yet, so a failure
-    // here leaves nothing behind.
+    // The data directory comes first, but its key file must exist BEFORE the directory ACL
+    // is applied: after that only SYSTEM may create files in it (R35), and the installer is
+    // not SYSTEM.
     let dir = data_dir();
-    if let Err(err) = std::fs::create_dir_all(&dir).and_then(|()| set_dir_acl(&dir)) {
-        eprintln!("lockdownd install: cannot prepare {}: {err}", dir.display());
+    if let Err(err) = std::fs::create_dir_all(&dir) {
+        eprintln!("lockdownd install: cannot create {}: {err}", dir.display());
         return 1;
     }
     let key = dir.join("key");
-    if let Err(err) = prepare_key_file(&key) {
-        eprintln!("lockdownd install: cannot prepare {}: {err}", key.display());
+    if let Err(err) = prepare_key_file(&key).and_then(|()| set_dir_acl(&dir)) {
+        eprintln!("lockdownd install: cannot prepare {}: {err}", dir.display());
         return 1;
     }
 
@@ -183,31 +190,25 @@ pub fn ensure() -> i32 {
 /// `lockdownd uninstall` (R22): refuse while locked through the pipe, then remove everything.
 pub fn uninstall() -> i32 {
     // R22 goes through the pipe first: a locked machine refuses here, with exit 3.
-    let token = match read_token() {
-        Ok(token) => token,
-        Err(err) => {
-            eprintln!("lockdownd uninstall: {err}");
-            return 3;
-        }
+    // An unreachable service is not a locked one: the service runs blocks only while
+    // it answers, so fall through and remove the install.
+    let refused = match read_token() {
+        Ok(token) => match PipeClient::connect(&token) {
+            Ok(mut client) => match client.call(&Request::Change {
+                change: Change::Uninstall,
+            }) {
+                Ok(Response::Ok) => false,
+                Ok(answer) => {
+                    eprintln!("lockdownd uninstall: the service refused: {answer:?}");
+                    true
+                }
+                Err(_) => false,
+            },
+            Err(_) => false,
+        },
+        Err(_) => false,
     };
-    let mut client = match PipeClient::connect(&token) {
-        Ok(client) => client,
-        Err(err) => {
-            eprintln!("lockdownd uninstall: cannot reach the service: {err}");
-            return 3;
-        }
-    };
-    let answer = match client.call(&Request::Change {
-        change: Change::Uninstall,
-    }) {
-        Ok(answer) => answer,
-        Err(err) => {
-            eprintln!("lockdownd uninstall: cannot reach the service: {err}");
-            return 3;
-        }
-    };
-    if answer != Response::Ok {
-        eprintln!("lockdownd uninstall: the service refused: {answer:?}");
+    if refused {
         return 3;
     }
     remove_install(&data_dir());
@@ -259,9 +260,21 @@ fn remove_install(dir: &Path) {
     delete_watchdog_tasks();
     delete_safe_mode_keys();
     stop_and_delete_service();
+    // The data directory's DACL (R35) allows nobody but SYSTEM to change or delete it. The
+    // uninstaller created that folder, so it is its owner and may rewrite the DACL first;
+    // the files inside then go through the parent's delete-child right.
+    let unlocked = set_path_acl(dir, SDDL_UNINSTALL_DIR);
     if let Err(err) = std::fs::remove_dir_all(dir) {
         if err.kind() != io::ErrorKind::NotFound {
-            eprintln!("lockdownd uninstall: cannot remove {}: {err}", dir.display());
+            let note = match unlocked {
+                Ok(()) => String::new(),
+                Err(e) => format!(" (the folder's DACL could not be opened either: {e})"),
+            };
+            eprintln!(
+                "lockdownd uninstall: cannot remove {}: {err}{}",
+                dir.display(),
+                note
+            );
         }
     }
 }
@@ -430,7 +443,9 @@ fn delete_safe_mode_keys() {
         let rc = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, path.as_ptr()) };
         if rc != ERROR_SUCCESS && rc != 2 {
             // 2 = ERROR_FILE_NOT_FOUND: already gone.
-            eprintln!("lockdownd: cannot delete the SafeBoot\\{profile}\\{SERVICE_NAME} key ({rc})");
+            eprintln!(
+                "lockdownd: cannot delete the SafeBoot\\{profile}\\{SERVICE_NAME} key ({rc})"
+            );
         }
     }
 }
@@ -465,7 +480,10 @@ fn create_task(task: &str, schedule: &[&str], run: &str) -> io::Result<()> {
 }
 
 fn delete_watchdog_tasks() {
-    for task in [format!("{SERVICE_NAME} Watchdog"), format!("{SERVICE_NAME} Boot")] {
+    for task in [
+        format!("{SERVICE_NAME} Watchdog"),
+        format!("{SERVICE_NAME} Boot"),
+    ] {
         let _ = std::process::Command::new("schtasks.exe")
             .args(["/Delete", "/F", "/TN", &task])
             .output();
@@ -520,27 +538,122 @@ fn stop_and_delete_service() {
 }
 
 fn open_for_removal(scm: SC_HANDLE, name: &[u16]) -> SC_HANDLE {
-    unsafe { OpenServiceW(scm, name.as_ptr(), SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE) }
+    unsafe {
+        OpenServiceW(
+            scm,
+            name.as_ptr(),
+            SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE,
+        )
+    }
 }
 
-/// Give administrators back full rights on the service for the uninstall. Only the object's
-/// owner (an admin) may rewrite a DACL that grants nobody the delete right.
+/// Give administrators full rights on the service for the uninstall. The installed DACL
+/// (R33) grants nobody the stop or delete right, so the uninstaller, an administrator,
+/// takes the object over: it enables SeTakeOwnershipPrivilege, becomes the owner, and then
+/// rewrites the DACL. Nothing else can undo the protection, which is the point of the DACL.
 fn relax_service_dacl(scm: SC_HANDLE, name: &[u16]) -> bool {
-    let svc = unsafe { OpenServiceW(scm, name.as_ptr(), WRITE_DAC | READ_CONTROL) };
-    if svc.is_null() {
+    if enable_privilege("SeTakeOwnershipPrivilege").is_err() {
+        eprintln!("lockdownd uninstall: cannot enable SeTakeOwnershipPrivilege");
         return false;
     }
+    // Step 1: become the owner (the privilege stands in for the missing WRITE_OWNER right).
+    let sd = match sddl_to_sd("O:BAD:(A;;GA;;;BA)(A;;GA;;;SY)") {
+        Ok(sd) => sd,
+        Err(_) => return false,
+    };
+    let _keep = SdDrop(sd);
+    let svc = unsafe { OpenServiceW(scm, name.as_ptr(), WRITE_OWNER) };
+    if svc.is_null() {
+        eprintln!(
+            "lockdownd uninstall: cannot open the service for the ownership change: {}",
+            io::Error::last_os_error()
+        );
+        return false;
+    }
+    let ok = unsafe { SetServiceObjectSecurity(svc, OWNER_SECURITY_INFORMATION, sd) };
+    if ok == 0 {
+        eprintln!(
+            "lockdownd uninstall: cannot take the service's ownership: {}",
+            io::Error::last_os_error()
+        );
+    }
+    unsafe { CloseServiceHandle(svc) };
+    if ok == 0 {
+        return false;
+    }
+    // Step 2: the owner may now rewrite the DACL.
     let relaxed = match sddl_to_sd("D:(A;;GA;;;BA)(A;;GA;;;SY)") {
         Ok(sd) => sd,
-        Err(_) => {
-            unsafe { CloseServiceHandle(svc) };
-            return false;
-        }
+        Err(_) => return false,
     };
     let _keep = SdDrop(relaxed);
+    let svc = unsafe { OpenServiceW(scm, name.as_ptr(), WRITE_DAC | READ_CONTROL) };
+    if svc.is_null() {
+        eprintln!(
+            "lockdownd uninstall: cannot open the owned service for the DACL change: {}",
+            io::Error::last_os_error()
+        );
+        return false;
+    }
     let ok = unsafe { SetServiceObjectSecurity(svc, DACL_SECURITY_INFORMATION, relaxed) };
+    if ok == 0 {
+        eprintln!(
+            "lockdownd uninstall: cannot open the service's DACL: {}",
+            io::Error::last_os_error()
+        );
+    }
     unsafe { CloseServiceHandle(svc) };
     ok != 0
+}
+
+/// Enable one privilege on this process's token; the uninstaller needs
+/// SeTakeOwnershipPrivilege to take the locked-down service object over.
+fn enable_privilege(name: &str) -> io::Result<()> {
+    let mut token: windows_sys::Win32::Foundation::HANDLE = null_mut();
+    if unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let close = HandleClose(token);
+    let name_w = wide(name);
+    let mut luid = LUID {
+        LowPart: 0,
+        HighPart: 0,
+    };
+    if unsafe { LookupPrivilegeValueW(null(), name_w.as_ptr(), &mut luid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let state = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        Privileges: [LUID_AND_ATTRIBUTES {
+            Luid: luid,
+            Attributes: SE_PRIVILEGE_ENABLED,
+        }],
+    };
+    if unsafe { AdjustTokenPrivileges(token, 0, &state, 0, null_mut(), null_mut()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // AdjustTokenPrivileges succeeds even when the privilege was not assigned; the follow-up
+    // error tells the truth.
+    if unsafe { GetLastError() } == ERROR_NOT_ALL_ASSIGNED {
+        return Err(io::Error::other(format!("the token does not have {name}")));
+    }
+    drop(close);
+    Ok(())
+}
+
+struct HandleClose(windows_sys::Win32::Foundation::HANDLE);
+
+impl Drop for HandleClose {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
 }
 
 fn wait_service_stopped(svc: SC_HANDLE) {
@@ -675,7 +788,10 @@ impl PipeClient {
             file.try_clone()
                 .map_err(|e| format!("cannot use the pipe for reading: {e}"))?,
         );
-        let mut client = PipeClient { write: file, reader };
+        let mut client = PipeClient {
+            write: file,
+            reader,
+        };
         let hello = ipc::encode(&Request::Hello {
             protocol: ipc::PROTOCOL,
             token: token.to_string(),
@@ -772,13 +888,19 @@ mod tests {
 
     #[test]
     fn r35_data_dir_key_sddl_convert() {
-        assert!(sddl_to_sd(SDDL_DATA_DIR).is_ok(), "the data dir SDDL converts");
+        assert!(
+            sddl_to_sd(SDDL_DATA_DIR).is_ok(),
+            "the data dir SDDL converts"
+        );
         assert!(sddl_to_sd(SDDL_KEY).is_ok(), "the key file SDDL converts");
     }
 
     #[test]
     fn r33_service_sddl_convert() {
-        assert!(sddl_to_sd(SDDL_SERVICE).is_ok(), "the service SDDL converts");
+        assert!(
+            sddl_to_sd(SDDL_SERVICE).is_ok(),
+            "the service SDDL converts"
+        );
     }
 
     #[test]
