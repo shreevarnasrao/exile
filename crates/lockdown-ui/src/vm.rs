@@ -24,6 +24,9 @@ use crate::backend::Backend;
 /// The exact dialog text of every save that cannot be undone (R19).
 pub const CONFIRM_TEXT: &str = "This cannot be undone.";
 
+/// The v1 list file format: `{"format":"lockdown-list/1","list":AppList}` (R5, R6).
+pub const LIST_FORMAT: &str = "lockdown-list/1";
+
 /// The tabs in order, with their titles (R42).
 pub const TABS: [Tab; 7] = [
     Tab::Settings,
@@ -445,7 +448,7 @@ impl AppVM {
 
     /// The end rule from the Duration fields: Timer ends at the chosen IST date and time, or
     /// Until restart with an empty boot id. Bad text stands back to Until restart, with a note.
-    fn end_rule(&self, choice: EndChoice) -> EndRule {
+    fn end_rule(&mut self, choice: EndChoice) -> EndRule {
         if choice == EndChoice::Restart {
             return EndRule::UntilRestart {
                 boot_id: String::new(),
@@ -615,7 +618,7 @@ mod tests {
         assert_eq!(vm.confirm_text(), Some(CONFIRM_TEXT));
         assert!(vm.confirm_needed());
         {
-            let Some(fake) = vm.backend.downcast_ref::<FakeBackend>() else {
+            let Some(fake) = vm.backend.as_any().downcast_ref::<FakeBackend>() else {
                 panic!("not the fake backend");
             };
             assert!(fake.sent.is_empty());
@@ -623,13 +626,13 @@ mod tests {
         vm.cancel();
         assert!(vm.confirm_text().is_none());
         {
-            let fake = vm.backend.downcast_ref::<FakeBackend>().unwrap();
+            let fake = vm.backend.as_any().downcast_ref::<FakeBackend>().unwrap();
             assert!(fake.sent.is_empty());
         }
         vm.start_now();
         vm.confirm();
         {
-            let fake = vm.backend.downcast_ref::<FakeBackend>().unwrap();
+            let fake = vm.backend.as_any().downcast_ref::<FakeBackend>().unwrap();
             assert_eq!(fake.sent.len(), 1);
         }
         vm.refresh();

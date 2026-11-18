@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-type App = Rc<RefCell<AppVM<Box<dyn Backend>>>>;
+type App = Rc<RefCell<AppVM>>;
 
 fn now_millis() -> i64 {
     std::time::SystemTime::now()
@@ -259,7 +259,7 @@ macro_rules! bind {
         {
             let app = $app.clone();
             let weak: slint::Weak<LockdownUI> = $weak;
-            let act: fn(&mut AppVM<Box<dyn Backend>>, &LockdownUI $(, $ty)*) = $act;
+            let act: fn(&mut AppVM, &LockdownUI $(, $ty)*) = $act;
             $ui.$fn_(move |$($arg : $ty),*| {
                 let Some(ui) = weak.upgrade() else { return };
                 let Ok(mut vm) = app.try_borrow_mut() else { return };

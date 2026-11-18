@@ -51,6 +51,8 @@ pub type BackendCall = Result<Response, BackendError>;
 
 pub trait Backend: std::any::Any {
     fn call(&mut self, req: Request) -> BackendCall;
+    /// The downcast for the tests: both backends hold themselves (Any).
+    fn as_any(&self) -> &dyn std::any::Any;
 }
 
 fn now_millis() -> Millis {
@@ -77,6 +79,10 @@ impl Backend for PipeBackend {
         self.client
             .call(req)
             .map_err(|e| BackendError::Pipe(e.to_string()))
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
     }
 }
 
@@ -192,6 +198,10 @@ impl Backend for FakeBackend {
             _ => Response::Ok,
         };
         Ok(res)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
     }
 }
 
