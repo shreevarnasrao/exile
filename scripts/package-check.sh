@@ -134,7 +134,12 @@ if file "$setup_exe" | grep -qi "PE32+"; then
 else
   fail_step "$setup_exe is not PE32+: $(file "$setup_exe")"
 fi
-zippath=${LOCKDOWN_ZIP:-}
+# The Setup exe package-windows shipped (in winout) is the same artifact; when
+# it is present, check it too, because it is the file that reaches the user.
+shipped_setup="$winstage/winout/Lockdown-Setup-$version-unsigned.exe"
+[ -f "$shipped_setup" ] || fail_step "no shipped Setup exe in $winstage/winout (run package-windows first)"
+file "$shipped_setup" | grep -qi "PE32+" || fail_step "$(file "$shipped_setup")"
+zippath="$winstage/winout/Lockdown-$version-portable-unsigned.zip"
 if [ -n "$zippath" ] && [ -f "$zippath" ]; then
   echo "[check] step: the exes inside the portable zip are PE32+"
   python3 - "$zippath" <<'PYEOF' || fail_step "no PE32+ exe inside the portable zip"
@@ -159,9 +164,50 @@ print("\n".join(stats))
 sys.exit(1 if any("FAIL" in s for s in stats) else 0)
 PYEOF
 else
-  fail_step "no portable zip on the VM (LOCKDOWN_ZIP=$zippath; copy dist/*.zip first)"
+  fail_step "no portable zip on the VM at $zippath (run scripts/package-windows.sh first)"
 fi
 
 echo "PASS r49_packages_build"
 
 
+
+# ------------------------------------------------------------ host part ------
+# The convenience wrapper the inner's header promised: stage the Windows
+# outputs on the check VM (the same one vm-run.sh picks), then run the inner.
+branch=${1:?usage: scripts/package-check.sh <branch>}
+repo=$(cd "$(dirname "$0")/.." && pwd)
+cd "$repo"
+safe=$(printf '%s' "$branch" | tr -c 'A-Za-z0-9._-' '_')
+version=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+git show-ref --verify -q "refs/heads/$branch" || {
+  echo "package-check.sh: commit the branch $branch first" >&2
+  exit 2
+}
+
+# The same host loop vm-run.sh uses; the checks must land on the VM that also
+# has the Windows staging (~/lockdown-pkg/<safe>/) from package-windows.sh.
+read -r -a vms <<<"${LOCKDOWN_VMS:-instabox2 instabox3 instabox4 instabox5 instabox6 instabox7}"
+vopts=(-o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=30)
+n=${#vms[@]}
+start=$(( $(printf '%s' "$branch" | cksum | cut -d' ' -f1) % n ))
+vmhost=
+for i in $(seq 0 $(( n - 1 ))); do
+  h=${vms[$(( (start + i) % n ))]}
+  if timeout 15 ssh "${vopts[@]}" "$h" true >/dev/null 2>&1; then vmhost=$h; break; fi
+done
+[ -n "$vmhost" ] || {
+  echo "package-check.sh: no test VM answers (tried: ${vms[*]})" >&2
+  exit 75
+}
+
+# The check runs on the VM that holds the Windows staging: package-windows.sh
+# copied dist/win and packaging/ there (~/lockdown-pkg/$safe/), so send the
+# portable zip and the Setup exe to its winout dir before the inner runs.
+ssh "${vopts[@]}" "$vmhost" "mkdir -p ~/lockdown-pkg/$safe/winout" || exit 70
+scp -q "${vopts[@]}" "$repo/dist/Lockdown-$version-portable-unsigned.zip" \
+  "$vmhost:~/lockdown-pkg/$safe/winout/" || exit 70
+scp -q "${vopts[@]}" "$repo/dist/Lockdown-Setup-$version-unsigned.exe" \
+  "$vmhost:~/lockdown-pkg/$safe/winout/" || exit 70
+
+echo "package-check.sh: running the r49_packages_build check on $vmhost"
+scripts/vm-run.sh "$branch" bash scripts/package-check.sh --inner
