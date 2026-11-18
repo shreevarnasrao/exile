@@ -67,3 +67,22 @@ No product code yet. Workers have not started.
 - T21B (Linux service) merged. Lead fix: cargo fmt. 51 service tests pass on the VM, including r37_enforce_without_ui and r22_locked_actions_fail. The branch builds on Windows.
 - T16 (UI shell) merged. Lead fix: the fake backend lacked the new `tampered` field. Workspace gate on `dev`: fmt, clippy and tests pass.
 - T16B started: repeat picker (R46), notices (R14), background mode, banners, restart app (R32), Chrome setting, screenshots.
+
+## UX round 0 (19 Nov 2026, after T16B): 4 of 10
+
+These scores move to `docs/UX-SCORES.md` when that file can be made. The markdown guard blocks new files until the owner says "markdown" again. Screenshots: `docs/screens/round-0/`.
+
+What works: every feature is there. Start now takes 3 clicks (pick a list, Start now, Yes). The repeat picker has a last date. The dialog text is exact.
+
+Issues, most important first:
+
+1. Text is near-black on a near-black background. Most labels cannot be read.
+2. User text shows requirement ids, for example "Start (R21)" and "(R3, R4)".
+3. The tab buttons grow to a third of the window on some tabs. The selected tab does not look selected.
+4. The Start tab has a minutes field with no label. It says the end and the breaks come from other tabs, so a user cannot see what Start now will do.
+5. A new schedule takes its start, end and breaks from the Duration and Breaks tabs, so its own tab shows only the repeat.
+6. Rows are 80 px tall with empty space. The Lists tab has a large empty area.
+7. The Lists tab does not say whether the chosen list is an allow list or a block list. The checkboxes do not say what they mean.
+8. The Status tab repeats names ("Focus, Focus, Only these") and shows no end time or time left.
+9. "Apps frozen by an allow list" is unclear.
+10. The Settings tab is cut off at the bottom (no scroll).
