@@ -24,7 +24,7 @@ function Invoke-Cargo {
   if ($null -eq $out) { $out = '' }
   $p = 0; $f = 0
   foreach ($line in ($out -split "`r?`n")) {
-    if ($line -match '^test result:\s+(\d+) passed;\s+(\d+) failed;') {
+    if ($line -match '^test result: \w+\. (\d+) passed; (\d+) failed;') {
       $p += [int]$Matches[1]
       $f += [int]$Matches[2]
     }
@@ -40,27 +40,15 @@ function Invoke-Cargo {
 }
 
 function Find-BytePattern {
-  # Find-BytePattern <file> <pattern> -> $true when the byte pattern is in the file.
-  # Searches ASCII and UTF-16LE encodings of <pattern>.
+  # Find-BytePattern <file> <pattern> -> $true when the pattern is in the file as ASCII or
+  # UTF-16LE bytes. Latin-1 maps each byte to one char, so a string search is a byte search.
   param([string]$Path, [string]$Pattern)
   if (-not (Test-Path -LiteralPath $Path)) { return $false }
-  $bytes = [IO.File]::ReadAllBytes($Path)
+  $latin1 = [Text.Encoding]::GetEncoding(28591)
+  $hay = $latin1.GetString([IO.File]::ReadAllBytes($Path))
   foreach ($enc in @([Text.Encoding]::ASCII, [Text.Encoding]::Unicode)) {
-    $needle = $enc.GetBytes($Pattern)
-    if (Find-ByteArray -Haystack $bytes -Needle $needle) { return $true }
-  }
-  return $false
-}
-
-function Find-ByteArray {
-  # Find-ByteArray -Haystack <byte[]> -Needle <byte[]>: plain byte search.
-  param([byte[]]$Haystack, [byte[]]$Needle)
-  if ($Haystack.Length -lt $Needle.Length) { return $false }
-  for ($i = 0; $i -le $Haystack.Length - $Needle.Length; $i++) {
-    for ($j = 0; $j -lt $Needle.Length; $j++) {
-      if ($Haystack[$i + $j] -ne $Needle[$j]) { break }
-    }
-    if ($j -eq $Needle.Length) { return $true }
+    $needle = $latin1.GetString($enc.GetBytes($Pattern))
+    if ($hay.IndexOf($needle, [StringComparison]::Ordinal) -ge 0) { return $true }
   }
   return $false
 }
@@ -105,7 +93,8 @@ function Restore-CleanState {
 Invoke-Cargo fmt fmt --all --check
 
 # Step 2: cargo clippy --workspace --all-targets -- -D warnings
-Invoke-Cargo clippy clippy --workspace --all-targets -- -D warnings
+# The '--' is quoted: PowerShell drops a bare -- when it calls a function.
+Invoke-Cargo clippy clippy --workspace --all-targets '--' -D warnings
 
 # Step 3: cargo test --workspace --no-fail-fast (counted)
 Invoke-Cargo test test --workspace --no-fail-fast
