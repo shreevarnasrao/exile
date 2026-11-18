@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/lockdown-core",
+  "crates/lockdown-service",
+  "crates/lockdown-ui",
+  "crates/lockdown-ctl",
+  "crates/ld-fixture",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+rand = "0.8"
+lockdown-core = { path = "crates/lockdown-core" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

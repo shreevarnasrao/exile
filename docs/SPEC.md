@@ -278,8 +278,81 @@ Tests do not start a long block on the `shreevarna` account. A block used in a t
 
 Test: `r41_no_long_lock_on_owner_account`.
 
+## Added on 19 Nov 2026
+
+These lines come from the owner's prompt and were missing from the first freeze. They add rules. They do not remove one.
+
+### R42 Five tabs
+
+The window has the tabs Settings, Lists, Duration, Breaks, and Start, in that order, as in Micromanager. A Status tab shows what is active now and what is scheduled. A Schedules tab lists saved schedules.
+
+Test: `r42_ui_tabs`.
+
+### R43 App matching
+
+An app entry stores the exe path, the file name, and on Windows the PE `OriginalFilename` and `ProductName`, and a SHA-256 of the file.
+
+- An allowlist entry matches a process when the path is equal (case-insensitive on Windows) and the stored PE names are equal. On Linux the path is equal and the file is not writable by the user, or the SHA-256 is equal.
+- A blocklist entry matches when any of these is equal: the path, the SHA-256, the pair `OriginalFilename` plus `ProductName`, or the file name.
+
+Test: `r43_app_matching`.
+
+### R44 Chrome detection
+
+A process is Chrome when any of these is true: the PE `ProductName` is `Google Chrome`; the PE `OriginalFilename` is `chrome.exe`; the file name is `chrome.exe`, `chrome`, or starts with `google-chrome`; the SHA-256 equals an installed Chrome binary that the service found. Any Chrome profile (`--profile-directory`, `--user-data-dir`) is the same app. Blocking is per process. Other apps keep running.
+
+Test: `r44_chrome_detection`.
+
+### R45 System exemption
+
+A fixed set of system processes is never blocked (see `docs/DECISIONS.md`). On Windows, processes in session 0 are not enforced. Admin and kill tools are not in the set.
+
+Test: `r45_system_exempt`.
+
+### R46 Repeat end
+
+A repeat has a last date. One occurrence lasts at most 24 hours. Repeats are computed on IST days.
+
+Test: `r46_repeat_needs_end`.
+
+### R47 Test scope
+
+A debug build can limit enforcement to a fixture folder. The release build does not contain the scope. A debug block lasts at most 5 minutes.
+
+Test: `r47_test_scope_debug_only`.
+
+### R48 CI
+
+`scripts/ci-windows.ps1` runs on `shreevarna`. `scripts/ci-linux.sh` runs on the InstaBox VMs. Each prints one line `PASS` or `FAIL` with counts, and exits non-zero on any failure. Neither runs on Omen or on GitHub Actions. The Windows script returns the laptop to a clean state at the end.
+
+Test: `r48_ci_scripts`.
+
+### R49 Packages
+
+The build makes `Lockdown-Setup.exe` (signed, or labelled unsigned in its name and its first page), a portable zip, a `.deb`, and an AppImage. Each is built from `dev`.
+
+Test: `r49_packages_build`.
+
+### R50 UX targets
+
+Start now takes 3 clicks or fewer from the open window. Creating a schedule takes under 30 seconds with UI automation. Each tab works with the keyboard alone.
+
+Test: `r50_ux_targets`.
+
+### R51 Documents
+
+`docs/linux-port.md`, `docs/PLAN.md`, `docs/REDTEAM.md`, `docs/UX-SCORES.md`, and `docs/USER-GUIDE.md` exist. The user guide covers lists, schedules, Start now, test mode, and what cannot be undone.
+
+Test: `r51_docs_present`.
+
+### R52 Regression tests
+
+Every bug that is found gets a test that fails before the fix.
+
+Test: the review checklist in `docs/PLAN.md`. A commit that fixes a bug names its regression test.
+
 ## Out of scope for the first code drop
 
 - A kernel driver.
 - A block that survives booting another operating system.
-- Copying files onto `shreevarna`. See `docs/DECISIONS.md`.
+- A long block on the owner's real account. See `docs/DECISIONS.md`.

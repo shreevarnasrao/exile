@@ -1,0 +1,159 @@
+//! Plain data shared by every crate. Field names are part of the state and IPC format: do not rename.
+
+use serde::{Deserialize, Serialize};
+
+/// Unix milliseconds, UTC.
+pub type Millis = i64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Os {
+    Windows,
+    Linux,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListKind {
+    Allow,
+    Block,
+}
+
+/// One app on a list (R43).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppEntry {
+    /// Full exe path as seen when added.
+    pub path: String,
+    /// File name, for example `code.exe`.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_filename: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_name: Option<String>,
+    /// Lower-case hex SHA-256 of the file when added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppList {
+    pub id: String,
+    pub name: String,
+    pub kind: ListKind,
+    pub apps: Vec<AppEntry>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockAction {
+    Minimize,
+    Close,
+}
+
+/// Global settings (R10 to R14). Loosening is refused while locked (R22).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settings {
+    pub use_24h: bool,
+    pub block_task_manager: bool,
+    pub block_settings: bool,
+    pub action: BlockAction,
+    pub notify_block_start: bool,
+    pub notify_break_start: bool,
+    pub notify_break_end: bool,
+    pub notify_block_end: bool,
+    /// Chrome installs the owner allowed in the settings window (R28). Exact paths.
+    pub chrome_allowed: Vec<AppEntry>,
+    /// When false, Lockdown does not enforce. It can only be set false while not locked.
+    pub protection_on: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            use_24h: false,
+            block_task_manager: true,
+            block_settings: true,
+            action: BlockAction::Close,
+            notify_block_start: true,
+            notify_break_start: true,
+            notify_break_end: true,
+            notify_block_end: true,
+            chrome_allowed: Vec::new(),
+            protection_on: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum Repeat {
+    Daily { until: Millis },
+    /// Weekdays on IST days. 0 = Monday ... 6 = Sunday.
+    Weekdays { days: Vec<u8>, until: Millis },
+}
+
+/// Pomodoro breaks (R9): `work_min` of enforcement, then `break_min` without, from the occurrence start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Breaks {
+    pub work_min: u32,
+    pub break_min: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum EndRule {
+    /// Ends at `end` trusted time (R7, R16).
+    At { end: Millis },
+    /// Ends when the boot id differs from `boot_id` (R8). Sleep keeps the boot id.
+    UntilRestart { boot_id: String },
+}
+
+/// A saved block (R16, R21, R31). Saved schedules are fixed (R18).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedule {
+    pub id: String,
+    pub list_id: String,
+    pub start: Millis,
+    pub end: EndRule,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<Repeat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breaks: Option<Breaks>,
+    /// Test mode (R31): 5 to 10 minutes, can be cancelled, does not lock settings.
+    #[serde(default)]
+    pub test_mode: bool,
+    /// Set when a test-mode block is cancelled.
+    #[serde(default)]
+    pub cancelled: bool,
+}
+
+/// Everything the service persists (R35). `generation` grows by one on every save.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct State {
+    pub generation: u64,
+    pub settings: Settings,
+    pub lists: Vec<AppList>,
+    pub schedules: Vec<Schedule>,
+    /// Apps seen in the last session, newest first, at most 50 (R3).
+    pub recent: Vec<AppEntry>,
+    /// Last trusted instant seen, so a reboot never moves time back (R27).
+    pub last_trusted: Option<Millis>,
+}
+
+/// One running process, as the platform layer reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub ppid: u32,
+    pub path: String,
+    pub name: String,
+    pub original_filename: Option<String>,
+    pub product_name: Option<String>,
+    pub sha256: Option<String>,
+    /// Windows session id, or 1 on Linux for a process of a human user (uid >= 1000), 0 otherwise.
+    pub session: u32,
+    pub has_window: bool,
+    /// Linux: true when the user who runs the process cannot write the file. Windows: unused.
+    pub file_user_writable: bool,
+    pub cmdline: Vec<String>,
+}

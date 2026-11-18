@@ -1,0 +1,50 @@
+//! UI <-> service protocol (R34). One JSON object per line, both ways.
+
+use crate::lock::Change;
+use crate::model::{AppEntry, Millis, State};
+use serde::{Deserialize, Serialize};
+
+pub const PROTOCOL: u32 = 1;
+pub const WINDOWS_PIPE: &str = r"\\.\pipe\lockdown";
+pub const LINUX_SOCKET: &str = "/run/lockdown/lockdown.sock";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "req")]
+pub enum Request {
+    Hello { protocol: u32, token: String },
+    GetStatus,
+    Change { change: Change },
+    /// R32: start an allowed app again. Refused if the app is not allowed now.
+    RestartApp { entry: AppEntry },
+    /// R3: apps seen in this session.
+    Recent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub state: State,
+    pub trusted_now: Option<Millis>,
+    pub locked: bool,
+    pub enforcing_ids: Vec<String>,
+    pub in_break_ids: Vec<String>,
+    pub time_ok: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "res")]
+pub enum Response {
+    Ok,
+    Status { status: Status },
+    Recent { apps: Vec<AppEntry> },
+    Error { message: String },
+}
+
+pub fn encode<T: Serialize>(v: &T) -> String {
+    let mut s = serde_json::to_string(v).expect("serializable");
+    s.push('\n');
+    s
+}
+
+pub fn decode<'a, T: Deserialize<'a>>(line: &'a str) -> Result<T, serde_json::Error> {
+    serde_json::from_str(line.trim_end())
+}

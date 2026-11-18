@@ -6,7 +6,7 @@ Micromanager binaries and the web UI stay in `/tmp/mm-rea` on the server. The re
 
 Reason: the new program is written from our spec. Cold Turkey's files are evidence, not source.
 
-## 17 Nov 2026: do not copy files onto shreevarna
+## 17 Nov 2026: do not copy files onto shreevarna (replaced on 19 Nov 2026)
 
 The owner said not to download or copy anything onto the Windows laptop `shreevarna`.
 
@@ -15,3 +15,53 @@ What we do: edit and build on the server. Do not `scp` to that PC. Do not run an
 What changes if we ignore it: the laptop disk and the live account get Lockdown files before the owner asked.
 
 Windows tests that need a real session wait for another machine, or for a later yes. R41 still forbids a long block on that account.
+
+## 19 Nov 2026: the laptop is the Windows test machine (replaces the 17 Nov rule)
+
+The owner said: use the laptop `shreevarna` on Tailscale for Windows builds, CI and tests. Use the provided Linux VMs for Linux. Do not use GitHub Actions. Do not use Omen.
+
+What we do:
+
+- Windows: `scripts/ci-windows.ps1` runs on `shreevarna` as `shree`, in `C:\lockdown-ci\`. SSH uses the server key `win_build`. That session has an elevated admin token, so no UAC click is needed.
+- Linux: `scripts/ci-linux.sh` runs on the InstaBox VMs `instabox2` to `instabox7`. `instabox1` is Omen's standby VM, so it is the last choice.
+- Omen only edits files and runs git. It does not build or test.
+
+Lock tests on the laptop still follow R41. See the next decision.
+
+## 19 Nov 2026: lock tests on the laptop are scoped to fixture folders
+
+The laptop has one real user, `shree`. That is the owner's account. A block from a release build would block the owner's own apps.
+
+What we do: a debug build has a test scope. When the scope is set, the service enforces only processes whose image path is under `C:\lockdown-test\fixtures\` (Linux: `/var/lib/lockdown-test/fixtures/`). Every test block lasts at most 5 minutes. The scope and the developer escape are compiled out of the release build (R40, R49). The CI script removes the test service and the fixture folder at the end, so the laptop goes back to a clean state.
+
+Chrome tests copy the installed Chrome folder into the fixture folder, then rename or move it there. The owner's own Chrome is never touched.
+
+What changes if we ignore it: a test could close the owner's apps for minutes, or lock the account.
+
+A release build is not run on the laptop's real account. Release enforcement on Windows is tested in a test user or in Windows Sandbox later, when the owner says yes to enabling either one.
+
+## 19 Nov 2026: a stricter edit to an active list is allowed
+
+R20 says a user may add blocking. R22 says editing an active list fails. We read R22 as "a loosening edit fails". Removing an app from an active allowlist, or adding an app to an active blocklist, is allowed. The other direction fails.
+
+Reason: the owner's feature 5 says "You can only make things stricter."
+
+## 19 Nov 2026: a repeating schedule needs a last date
+
+A repeat without a last date would lock the machine for ever, because a saved schedule cannot be deleted. So a repeat must have `repeat_until`. The UI suggests 4 weeks. One occurrence of a repeating schedule lasts at most 24 hours.
+
+## 19 Nov 2026: helpers share an app only inside a private folder
+
+R30 groups helper processes by install path. A shared folder (`C:\Windows`, `System32`, `SysWOW64`, `Program Files` itself, a drive root, `Downloads`, `Desktop`, `/usr/bin`, `/bin`, `/usr/local/bin`, `/opt` itself) does not group. In those folders only the exact exe matches.
+
+Reason: allowing `notepad.exe` must not allow `cmd.exe` from the same folder. Rigidity wins over convenience.
+
+## 19 Nov 2026: child processes are not allowed because of their parent
+
+A process started by an allowed app is judged by its own path. It is not allowed only because its parent is allowed.
+
+Reason: an allowed chat app that opens a link would otherwise start a browser that is not on the list. The cost: a coding list must list `git`, `node`, or a shell itself.
+
+## 19 Nov 2026: a short list of system processes is never blocked
+
+Allowlist mode blocks every other app, but it must not close the Windows shell or the Linux desktop. The exempt set is a fixed list of exact paths (for example `C:\Windows\explorer.exe`, `dwm.exe`, `csrss.exe`, `sihost.exe`, `ctfmon.exe`, and Lockdown's own files). Processes in session 0 are not enforced on Windows, because they cannot show a window to the user. Admin tools (`cmd`, `powershell`, `regedit`, `mmc`, `taskkill`, `sc`, `wmic`, `control`) are not exempt. The list is in `crates/lockdown-core/src/exempt.rs` and in `docs/linux-port.md`.

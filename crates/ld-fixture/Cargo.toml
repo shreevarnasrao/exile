@@ -1,0 +1,9 @@
+[package]
+name = "ld-fixture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# A test app. `ld-fixture window` opens a small window; `ld-fixture nowindow` runs without one;
+# `ld-fixture spawn N` starts N children of itself (R30). Copied and renamed under the fixture folder.
+[dependencies]
