@@ -988,14 +988,24 @@ fn r52_in_use_list_edit_compares_whole_entries() {
     let mut allow = state.lists[1].clone();
     allow.apps[0].product_name = None;
     assert_eq!(
-        lock::apply(&mut state, Change::UpdateList { list: allow }, Some(T + 60_000), BOOT),
+        lock::apply(
+            &mut state,
+            Change::UpdateList { list: allow },
+            Some(T + 60_000),
+            BOOT
+        ),
         Err(LockError::Locked)
     );
 
     let mut block = state.lists[0].clone();
     block.apps[0].sha256 = None;
     assert_eq!(
-        lock::apply(&mut state, Change::UpdateList { list: block }, Some(T + 60_000), BOOT),
+        lock::apply(
+            &mut state,
+            Change::UpdateList { list: block },
+            Some(T + 60_000),
+            BOOT
+        ),
         Err(LockError::Locked)
     );
     assert_eq!(state, before);
