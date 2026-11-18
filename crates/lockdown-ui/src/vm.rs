@@ -652,7 +652,9 @@ mod tests {
         }
         vm.refresh();
         assert_eq!(vm.state.schedules.len(), 1);
-        // A new schedule also cannot be undone, so it waits for the same dialog (R19).
+        // A new schedule also cannot be undone, so it waits for the same dialog (R19). The
+        // Breaks tab set its minutes first, as a user would.
+        vm.set_breaks("25".to_string(), "5".to_string());
         vm.add_schedule(EndChoice::Restart);
         assert_eq!(vm.confirm_text(), Some(CONFIRM_TEXT));
     }
