@@ -834,12 +834,18 @@ impl Drop for DirGuard {
 /// created through sudo and owned by the test user. The drop always removes the fixture dir
 /// and the scope folder (the task's cleanup rule); the tests run one after another, so no
 /// other test is hurt.
+/// The fixture root is shared by every test in this file, and each guard removes it on drop,
+/// so the tests run one at a time (R52, P1 finding: parallel runs broke each other).
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct FixtureGuard {
     path: PathBuf,
+    _serial: std::sync::MutexGuard<'static, ()>,
 }
 
 impl FixtureGuard {
     fn new(tag: &str) -> FixtureGuard {
+        let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let status = Command::new("sudo")
             .args(["install", "-d", "-o", &user_name(), FIXTURE_ROOT])
             .status()
@@ -850,7 +856,10 @@ impl FixtureGuard {
         );
         let path = PathBuf::from(FIXTURE_ROOT).join(tag);
         fs::create_dir_all(&path).expect("the fixture dir is creatable");
-        FixtureGuard { path }
+        FixtureGuard {
+            path,
+            _serial: serial,
+        }
     }
 }
 

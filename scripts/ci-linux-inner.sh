@@ -68,6 +68,8 @@ fi
 run_step fmt cargo fmt --all --check
 run_step clippy cargo clippy --workspace --all-targets -- -D warnings
 run_step test cargo test --workspace --no-fail-fast
+# The dev-escape service tests: the real lockdownd against fixtures in the test scope (R47).
+run_step test-dev-escape cargo test -p lockdown-service --features dev-escape --no-fail-fast
 run_step build-release cargo build --release --workspace
 
 # R40: the release lockdownd binary must not contain the dev escape strings.
