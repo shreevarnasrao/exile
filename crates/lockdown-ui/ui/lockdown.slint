@@ -108,8 +108,11 @@ export component LockdownUI inherits Window {
     // lines of the polls show here (R14).
     in-out property <StatusRow> status-row;
     in-out property <string> notice-text;
+    // The apps of the enforcing allow lists, with one Restart button each (R32).
+    in-out property <[string]> enforcing-apps;
 
     callback tab-picked(int);
+    callback restart-app(int);
     callback list-picked(int);
     callback app-toggled(int, bool);
     callback add-recent-app();
@@ -449,6 +452,22 @@ export component LockdownUI inherits Window {
             Text { text: "Active blocks: " + root.status-row.active; wrap: word-wrap; }
             Text { text: "Scheduled: " + root.status-row.scheduled; wrap: word-wrap; }
             Text { text: "In break: " + root.status-row.in-break; wrap: word-wrap; }
+            // A frozen app of an enforcing allow list restarts here (R32).
+            Text { text: "Apps frozen by an allow list"; font-size: 16px; }
+            for a[i] in root.enforcing-apps: HorizontalLayout {
+                spacing: 8px;
+                Text { text: a; vertical-alignment: center; }
+                Button {
+                    text: "Restart";
+                    clicked => { root.restart-app(i); }
+                }
+            }
+            Text {
+                text: "No allow list enforces now.";
+                visible: root.enforcing-apps.length == 0;
+                font-size: 13px;
+                color: #9aa4b2;
+            }
             Text { text: "Notices"; font-size: 16px; }
             Text {
                 text: root.notice-text;

@@ -283,6 +283,13 @@ fn store(app: &App, ui: &LockdownUI) {
 
     // Status tab: the banners (R35, R22), the active and scheduled blocks, the trusted time.
     ui.set_notice_text(vm.notice_lines.join("\n").into());
+    // The apps the enforcing allow lists froze, each with a Restart button (R32).
+    ui.set_enforcing_apps(ModelRc::from(Rc::new(VecModel::from(
+        vm.enforcing_apps
+            .iter()
+            .map(|(label, _)| SharedString::from(label.clone()))
+            .collect::<Vec<SharedString>>(),
+    ))));
     let (locked, time_ok, in_break, trusted, tampered) = match &vm.status {
         Some(st) => (
             st.locked,
@@ -428,6 +435,9 @@ fn on2<F: Fn(&mut AppVM, &LockdownUI, i32, bool) + 'static>(
 fn wire(app: &App, ui: &LockdownUI) {
     // Tabs (R42, R50): the bar picks a pane; the window opened on Start when a list existed.
     ui.on_tab_picked(on1_i32(app, ui, |vm, _ui, i| vm.open_tab(i)));
+
+    // Status: one Restart row of the enforcing allow lists (R32).
+    ui.on_restart_app(on1_i32(app, ui, |vm, _ui, i| vm.restart_app(i.clamp(0, 1000) as usize)));
 
     // Settings: the switches ride one UpdateSettings at the Save settings click (R10 to R14);
     // the service judges the loosening (R22).

@@ -171,6 +171,8 @@ pub struct AppVM {
     pub notice_lines: Vec<String>,
     /// True when the last backend call failed (R37): the window keeps working and shows it.
     pub service_down: bool,
+    /// The apps of the enforcing allow lists (R32): label and entry, in status order.
+    pub enforcing_apps: Vec<(String, AppEntry)>,
     pub message: Option<String>,
     pending: Option<Request>,
 }
@@ -212,6 +214,7 @@ impl AppVM {
             repeat_until: default_repeat_until(now_millis()),
             notice_lines: Vec::new(),
             service_down: false,
+            enforcing_apps: Vec::new(),
             message: None,
             pending: None,
         }
@@ -289,6 +292,24 @@ impl AppVM {
         if let Some(status) = &self.status {
             self.state = status.state.clone();
         }
+        // The restart rows (R32): the apps of the enforcing allow lists.
+        self.enforcing_apps.clear();
+        let Some(st) = &self.status else { return };
+        for id in &st.enforcing_ids {
+            let Some(sc) = st.state.schedules.iter().find(|s| s.id == *id) else {
+                continue;
+            };
+            let Some(list) = st.state.lists.iter().find(|l| l.id == sc.list_id) else {
+                continue;
+            };
+            if list.kind != ListKind::Allow {
+                continue;
+            }
+            for a in &list.apps {
+                self.enforcing_apps
+                    .push((format!("{} ({})", a.name, list.name), a.clone()));
+            }
+        }
         if self.list_index >= self.state.lists.len() {
             self.list_index = self.state.lists.len().saturating_sub(1);
         }
@@ -333,6 +354,19 @@ impl AppVM {
         match &self.status {
             Some(st) if st.time_ok => "Time OK",
             _ => "Waiting for trusted time",
+        }
+    }
+
+    /// R32: start a frozen allowed app again, from one Status tab row. The reply shows in
+    /// words: the refusal of the service stays plain text (R34, R32).
+    pub fn restart_app(&mut self, i: usize) {
+        let Some((_, entry)) = self.enforcing_apps.get(i).cloned() else {
+            return;
+        };
+        match self.call(Request::RestartApp { entry: entry.clone() }) {
+            Some(Response::Ok) => self.message = Some(format!("Restarted {}", entry.name)),
+            Some(Response::Error { message }) => self.message = Some(message),
+            _ => {}
         }
     }
 
@@ -1003,6 +1037,53 @@ mod tests {
             .alive = false;
         vm.refresh();
         assert_eq!(vm.service_message(), Some(SERVICE_DOWN_TEXT));
+    }
+
+    #[test]
+    fn r32_restart_sends_entry() {
+        // The allow list enforces; its apps freeze (the other apps cannot run, R32).
+        let state = State {
+            lists: vec![AppList {
+                id: "l1".into(),
+                name: "Coding".into(),
+                kind: ListKind::Allow,
+                apps: vec![AppEntry {
+                    path: "C:\\apps\\code.exe".into(),
+                    name: "code.exe".into(),
+                    original_filename: None,
+                    product_name: None,
+                    sha256: None,
+                }],
+            }],
+            ..State::default()
+        };
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state);
+        vm.refresh();
+        assert!(
+            vm.enforcing_apps.is_empty(),
+            "no allow list enforces before a block"
+        );
+        vm.start_now();
+        vm.confirm();
+        vm.refresh();
+        assert_eq!(vm.enforcing_apps.len(), 1, "the enforcing allow list lists its apps");
+        assert_eq!(vm.enforcing_apps[0].0, "code.exe (Coding)");
+        // The Restart button sends the exact entry (R32) and shows the reply in words.
+        vm.restart_app(0);
+        let fake = vm
+            .backend
+            .as_any_mut()
+            .downcast_ref::<FakeBackend>()
+            .expect("the fake backend");
+        let sent = fake
+            .sent
+            .iter()
+            .any(|req| matches!(req, Request::RestartApp { entry } if entry.path == "C:\\apps\\code.exe"));
+        assert!(sent, "the request carried the app entry");
+        assert_eq!(vm.message.as_deref(), Some("Restarted code.exe"));
+        // An unknown row does nothing.
+        vm.restart_app(9);
+        assert_eq!(vm.message.as_deref(), Some("Restarted code.exe"));
     }
 
     #[test]
