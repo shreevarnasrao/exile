@@ -69,19 +69,14 @@ component Muted inherits Text {
     vertical-stretch: 0;
 }
 
-// One column of the schedules table (issue 2 of UX round 2): the column starts at a fixed
-// percent of the table width (List, Starts, Ends, Repeats 22% each; State 12%), so the
-// header and every row line up; the text elides with "..." when too long.
+// One column of the schedules table (issue 2 of UX round 2): the header and the rows give
+// each cell its fixed percent of the table width (List, Starts, Ends, Repeats 22% each;
+// State 12%), so every column lines up; the text elides with "..." when too long.
 component SchedCell inherits Text {
-    in property <float> column;
-    in property <float> column-width;
-    in property <bool> first: false;
     font-size: 14px;
     vertical-alignment: center;
     overflow: elide;
     color: Palette.foreground;
-    x: parent.width * column + (first ? 8px : 5px);
-    width: parent.width * column-width - 12px;
 }
 
 // One label with a field beside it: rows 32 px, 8 px spacing (issue 6 of UX round 1).
@@ -280,8 +275,8 @@ export component LockdownUI inherits Window {
                             enabled: !(root.service-locked && root.protection-on);
                             toggled => { root.save-settings(); }
                         }
-                        Heading { text: "When a blocked app starts"; }
-                        Text { text: "When a block runs, a blocked app is"; }
+                        // One label for the action (issue 7): no repeated line under it.
+                        Heading { text: "When a blocked app opens:"; }
                         ComboBox {
                             model: root.action-list;
                             current-index <=> root.action-index;
@@ -607,11 +602,11 @@ export component LockdownUI inherits Window {
                             height: 32px;
                             background: Palette.alternate-background;
                             border-radius: 4px;
-                            SchedCell { text: "List"; column: 0; column-width: 0.22; first: true; font-weight: 600; }
-                            SchedCell { text: "Starts"; column: 0.22; column-width: 0.22; font-weight: 600; }
-                            SchedCell { text: "Ends"; column: 0.44; column-width: 0.22; font-weight: 600; }
-                            SchedCell { text: "Repeats"; column: 0.66; column-width: 0.22; font-weight: 600; }
-                            SchedCell { text: "State"; column: 0.88; column-width: 0.12; font-weight: 600; }
+                            SchedCell { text: "List"; x: 8px; width: parent.width * 0.22 - 14px; font-weight: 600; }
+                            SchedCell { text: "Starts"; x: parent.width * 0.22 + 6px; width: parent.width * 0.22 - 12px; font-weight: 600; }
+                            SchedCell { text: "Ends"; x: parent.width * 0.44 + 6px; width: parent.width * 0.22 - 12px; font-weight: 600; }
+                            SchedCell { text: "Repeats"; x: parent.width * 0.66 + 6px; width: parent.width * 0.22 - 12px; font-weight: 600; }
+                            SchedCell { text: "State"; x: parent.width * 0.88 + 6px; width: parent.width * 0.12 - 10px; font-weight: 600; }
                         }
                         if root.sched-model.length == 0: Text {
                             text: "No schedule is saved yet.";
@@ -622,11 +617,11 @@ export component LockdownUI inherits Window {
                             spacing: 0px;
                             Rectangle {
                                 height: 32px;
-                                SchedCell { text: s.list; column: 0; column-width: 0.22; first: true; }
-                                SchedCell { text: s.starts; column: 0.22; column-width: 0.22; color: Palette.alternate-foreground; }
-                                SchedCell { text: s.ends; column: 0.44; column-width: 0.22; color: Palette.alternate-foreground; }
-                                SchedCell { text: s.repeats; column: 0.66; column-width: 0.22; color: Palette.alternate-foreground; }
-                                SchedCell { text: s.state; column: 0.88; column-width: 0.12; }
+                                SchedCell { text: s.list; x: 8px; width: parent.width * 0.22 - 14px; }
+                                SchedCell { text: s.starts; x: parent.width * 0.22 + 6px; width: parent.width * 0.22 - 12px; color: Palette.alternate-foreground; }
+                                SchedCell { text: s.ends; x: parent.width * 0.44 + 6px; width: parent.width * 0.22 - 12px; color: Palette.alternate-foreground; }
+                                SchedCell { text: s.repeats; x: parent.width * 0.66 + 6px; width: parent.width * 0.22 - 12px; color: Palette.alternate-foreground; }
+                                SchedCell { text: s.state; x: parent.width * 0.88 + 6px; width: parent.width * 0.12 - 10px; }
                             }
                             Rectangle {
                                 background: Palette.alternate-background;
@@ -910,16 +905,16 @@ export component LockdownUI inherits Window {
                         }
                         // The notices heading uses the one Heading style now (issue 5).
                         Heading { text: "Notices"; }
-                        Text {
+                        // One text or the other holds the space (issue 7's no-gap rule):
+                        // nothing invisible stays between the heading and its lines.
+                        if root.notice-text != "": Text {
                             text: root.notice-text;
-                            visible: root.notice-text != "";
                             font-size: 14px;
                             color: Palette.alternate-foreground;
                             wrap: word-wrap;
                         }
-                        Text {
+                        if root.notice-text == "": Text {
                             text: "No notices yet.";
-                            visible: root.notice-text == "";
                             font-size: 14px;
                             color: Palette.alternate-foreground;
                         }

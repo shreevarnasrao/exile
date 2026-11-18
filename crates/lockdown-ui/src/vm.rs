@@ -1261,14 +1261,17 @@ mod tests {
             ],
             ..State::default()
         };
-        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state);
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state.clone());
         vm.refresh();
         assert_eq!(vm.recent_labels().len(), 2);
         vm.set_recent_index(1);
         vm.add_recent_app();
         vm.refresh();
         assert_eq!(vm.state.lists[0].apps.len(), 1);
-        assert_eq!(vm.state.lists[0].apps[0].name, "game.exe", "the chosen row joined");
+        assert_eq!(
+            vm.state.lists[0].apps[0].name, "game.exe",
+            "the chosen row joined"
+        );
         // With no pick yet, the first recent app joins.
         let mut plain = AppVM::new(
             Box::new(FakeBackend {
@@ -1285,7 +1288,10 @@ mod tests {
         let mut empty = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
         empty.refresh();
         empty.add_recent_app();
-        assert_eq!(empty.message.as_deref(), Some("The last session opened no apps"));
+        assert_eq!(
+            empty.message.as_deref(),
+            Some("The last session opened no apps")
+        );
         assert!(empty.state.lists[0].apps.is_empty());
     }
 
