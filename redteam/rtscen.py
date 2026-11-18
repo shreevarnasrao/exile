@@ -317,10 +317,6 @@ def scenario_deleted(cli):
     say("[B2] done")
 
 
-if __name__ == "__main__":
-    main()
-
-
 def scenario_links(cli):
     say("[H] what should hold: symlink, hardlink, other-folder copy, exec wrapper")
     d = f"{FTX}/rt1h"
@@ -347,3 +343,7 @@ def scenario_links(cli):
     say("H EVID exec wrapper:", alive_after(wrapper, KILL_LIMIT))
     ok(cli, {"op": "cancel_test", "id": "ht1"})
     say("[H] done")
+
+
+if __name__ == "__main__":
+    main()
