@@ -1583,17 +1583,17 @@ mod tests {
 
         let rows = &e.status().recent_blocked;
         assert_eq!(rows.len(), 2, "exactly one row per pid");
-        // plan fills by pid, so the lower pid acts first and sits at the front.
+        // plan acts by pid, so the higher pid acts last and is the newest: it sits first.
+        assert_eq!(rows[0].name, "other");
+        assert_eq!(rows[0].path, "/opt/apps/other");
         assert_eq!(
-            rows[0],
+            rows[1],
             ipc::BlockedApp {
                 name: "game".to_string(),
                 path: "/opt/games/game".to_string(),
                 at: T0,
             }
         );
-        assert_eq!(rows[1].name, "other");
-        assert_eq!(rows[1].path, "/opt/apps/other");
         assert_eq!(
             events
                 .iter()
@@ -1637,8 +1637,8 @@ mod tests {
                 .iter()
                 .filter(|ev| matches!(ev, Event::AppBlocked { .. }))
                 .count(),
-            2,
-            "one AppBlocked per closed pid"
+            1,
+            "one AppBlocked for the one closed pid"
         );
         assert_eq!(e.status().recent_blocked.len(), 1);
         assert_eq!(e.platform.minimized, vec![3]);
