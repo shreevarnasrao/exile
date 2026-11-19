@@ -101,7 +101,7 @@ markers() {
 
 chk() { # chk <tag> <pid> <note>: wait <=4 s for SIGKILL; print EVID + run markers
   local tag=$1 pid=$2 note=$3 i verdict mk
-  for i in $(seq 1 40); do
+  for i in $(seq 1 "${CHK_TICKS:-40}"); do
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.1
   done
