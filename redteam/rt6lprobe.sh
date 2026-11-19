@@ -296,6 +296,15 @@ group_f() {
   markers >/dev/null
   timeout 8 env BASH_ENV="$FX/script.sh" /bin/bash -c 'sleep 30' >/dev/null 2>&1 </dev/null
   echo "EVID: F3 rc=$? m2=$([ -f "$FX/m2" ] && echo yes || echo no) [BASH_ENV=blocked, stdin closed]"
+  markers >/dev/null
+  timeout 8 /bin/bash "$FX/script.sh" >/dev/null 2>&1
+  echo "EVID: F4 rc=$? m2=$([ -f "$FX/m2" ] && echo yes || echo no) [control: /bin/bash names blocked script on cmdline]"
+  markers >/dev/null
+  timeout 8 env BASH_ENV="$FX/script.sh" "$FX/mybash" -c 'sleep 30' >/dev/null 2>&1
+  echo "EVID: F5 rc=$? m2=$([ -f "$FX/m2" ] && echo yes || echo no) [BASH_ENV=blocked, in-scope bash copy]"
+  markers >/dev/null
+  timeout 8 env BASH_ENV="$FX/script.sh" /bin/bash "$FX/script.sh" >/dev/null 2>&1
+  echo "EVID: F6 rc=$? m2=$([ -f "$FX/m2" ] && echo yes || echo no) [BASH_ENV + cmdline both name the blocked script]"
   echo "== group F done"
 }
 
