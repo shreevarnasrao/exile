@@ -939,6 +939,22 @@ impl AppVM {
         }
     }
 
+    /// A warning over the Start panel when the block would surprise: an allow list with no
+    /// app blocks every app but the system's own.
+    pub fn start_warning(&self) -> String {
+        match self.state.lists.get(self.start_index) {
+            Some(l) if l.kind == ListKind::Allow && l.apps.is_empty() => format!(
+                "{} has no apps. During the block only Windows itself can run: add the apps you need on the Lists page first.",
+                l.name
+            ),
+            Some(l) if l.kind == ListKind::Block && l.apps.is_empty() => format!(
+                "{} has no apps, so the block closes nothing but Chrome. Add apps on the Lists page first.",
+                l.name
+            ),
+            _ => String::new(),
+        }
+    }
+
     /// The Start page's app lines: at most 8 names, then "and N more".
     pub fn start_apps(&self) -> Vec<String> {
         let Some(l) = self.state.lists.get(self.start_index) else {

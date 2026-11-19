@@ -454,9 +454,9 @@ export component LockdownUI inherits Window {
     title: "Lockdown";
     icon: @image-url("assets/lockdown-icon.png");
     preferred-width: 980px;
-    preferred-height: 680px;
+    preferred-height: 600px;
     min-width: 780px;
-    min-height: 520px;
+    min-height: 480px;
     background: Theme.page;
 
     in-out property <int> tab-index;
@@ -526,6 +526,7 @@ export component LockdownUI inherits Window {
     in-out property <[string]> start-apps;
     in-out property <string> start-until;
     in-out property <string> start-breaks;
+    in-out property <string> start-warning;
 
     // Schedules (R16, R18, R46).
     in-out property <[SchedRow]> sched-model;
@@ -1255,6 +1256,7 @@ export component LockdownUI inherits Window {
                     }
                     Rectangle { }
                 }
+                if root.start-warning != "": Banner { text: root.start-warning; }
                 // The one bold element of the window: what the click will hold, in plain words.
                 Rectangle {
                     background: Theme.accent-soft;

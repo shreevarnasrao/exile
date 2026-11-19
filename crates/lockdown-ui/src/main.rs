@@ -558,6 +558,7 @@ fn store(app: &App, ui: &LockdownUI) {
             .collect::<Vec<SharedString>>(),
     ))));
     ui.set_start_until(vm.start_until_text().into());
+    ui.set_start_warning(vm.start_warning().into());
     ui.set_start_breaks(vm.breaks_line().trim().to_string().into());
     ui.set_schedule_summary(vm.schedule_summary_text().into());
     // The repeat picker of the next schedule (R46): kind, last date, weekday checkboxes.
