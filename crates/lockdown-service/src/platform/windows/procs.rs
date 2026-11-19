@@ -22,14 +22,15 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use lockdown_core::{Os, ProcessInfo};
+use lockdown_core::{ArgFile, Os, ProcessInfo};
 use sha2::{Digest, Sha256};
 
 use super::super::api::Platform;
 
 use windows_sys::Wdk::System::Threading::{
-    NtQueryInformationProcess, ProcessCommandLineInformation,
+    NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FALSE,
     FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, TRUE, UNICODE_STRING,
@@ -96,6 +97,9 @@ pub struct WinPlatform {
     /// R2: the read command line per (pid, creation time), so each process is
     /// read once.
     cmdline_cache: HashMap<(u32, u64), Vec<String>>,
+    /// RTF5: the process cwd per (pid, creation time), read from its PEB when the
+    /// command line names a relative path; `None` when Windows does not answer.
+    cwd_cache: HashMap<(u32, u64), Option<String>>,
 }
 
 impl Default for WinPlatform {
@@ -111,6 +115,7 @@ impl WinPlatform {
             write_cache: HashMap::new(),
             ancestor_cache: HashMap::new(),
             cmdline_cache: HashMap::new(),
+            cwd_cache: HashMap::new(),
         }
     }
 
@@ -317,6 +322,7 @@ impl Platform for WinPlatform {
             p.sha256 = n.sha256;
             p.file_user_writable = n.user_writable;
             p.cmdline = self.cached_cmdline(p.pid);
+            p.arg_files = self.arg_files_from_cmdline(p.pid, &p.cmdline, &p.path);
         }
 
         // Pass 3: which process owns a visible top-level window (R30).
@@ -849,6 +855,114 @@ unsafe extern "system" fn minimize_windows(hwnd: HWND, lparam: LPARAM) -> i32 {
         ctx.count += 1;
     }
     TRUE
+}
+
+/// The current directory of process `pid`, read from its PEB: one
+/// PROCESS_QUERY_INFORMATION | PROCESS_VM_READ handle, NtQueryInformationProcess with
+/// ProcessBasicInformation, then ReadProcessMemory of the PEB's ProcessParameters
+/// pointer (x64 offset 0x20) and of the CURDIR's DosPath UNICODE_STRING (x64 offset
+/// 0x38 in RTL_USER_PROCESS_PARAMETERS). Read once per (pid, creation time), like the
+/// cmdline cache; `None` when Windows does not answer.
+fn read_process_cwd(pid: u32, creation: u64) -> Option<String> {
+    unsafe {
+        let process = OpenProcess(
+            PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
+            FALSE,
+            pid,
+        );
+        if process.is_null() || process == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut pbi: ProcessBasicInformation_block = std::mem::zeroed();
+        let status = NtQueryInformationProcess(
+            process,
+            ProcessBasicInformation,
+            std::ptr::addr_of_mut!(pbi).cast(),
+            std::mem::size_of::<ProcessBasicInformation_block>() as u32,
+            std::ptr::null_mut(),
+        );
+        if status < 0 {
+            CloseHandle(process);
+            return None;
+        }
+        let peb = pbi.peb_base_address;
+        if peb.is_null() {
+            CloseHandle(process);
+            return None;
+        }
+        // x64 PEB: RTL_USER_PROCESS_PARAMETERS sits at offset 0x20.
+        let mut params: *mut u8 = std::ptr::null_mut();
+        let ok = ReadProcessMemory(
+            process,
+            (peb as usize + 0x20) as *const u8 as *const core::ffi::c_void,
+            std::ptr::addr_of_mut!(params).cast(),
+            std::mem::size_of::<*mut u8>(),
+            Some(std::ptr::null_mut()),
+        );
+        if ok == FALSE || params.is_null() {
+            CloseHandle(process);
+            return None;
+        }
+        // RTL_USER_PROCESS_PARAMETERS + 0x38 (x64): CurrentDirectory, a CURDIR whose
+        // first field is the DosPath UNICODE_STRING.
+        let mut dos: UNICODE_STRING = std::mem::zeroed();
+        let ok = ReadProcessMemory(
+            process,
+            (params as usize + 0x38) as *const u8 as *const core::ffi::c_void,
+            std::ptr::addr_of_mut!(dos).cast(),
+            std::mem::size_of::<UNICODE_STRING>(),
+            Some(std::ptr::null_mut()),
+        );
+        if ok == FALSE || dos.Length == 0 || dos.Buffer.is_null() {
+            CloseHandle(process);
+            return None;
+        }
+        let mut buf = vec![0u16; dos.Length as usize / 2];
+        let ok = ReadProcessMemory(
+            process,
+            dos.Buffer as *const u8 as *const core::ffi::c_void,
+            buf.as_mut_ptr().cast(),
+            buf.len() * 2,
+            Some(std::ptr::null_mut()),
+        );
+        let _ = CloseHandle(process);
+        if ok == 0 || ok == u32::MAX {
+            return None;
+        }
+        Some(u16_to_string(&buf))
+    }
+}
+
+/// Local layout of `PROCESS_BASIC_INFORMATION` (x64); Windows does not answer without
+/// the right access, and the service runs as SYSTEM, so this holds.
+#[repr(C)]
+struct ProcessBasicInformation_block {
+    exit_status: i32,
+    /// The PEB, in the target's address space.
+    peb_base_address: *mut u8,
+    affinity_mask: usize,
+    base_priority: i32,
+    unique_process_id: usize,
+    inherited_from_unique_process_id: usize,
+}
+
+/// True when `path` is absolute on Windows: a drive prefix (`C:\…`), a UNC start
+/// (`\\…`), or a rooted path (`\…`). A relative candidate joins the cwd.
+fn is_absolute_windows(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    (bytes.len() >= 2 && bytes[1] == b':')
+        || path.starts_with("\\\\")
+        || path.starts_with('\\')
+}
+
+/// Path compare, case-insensitive on Windows and exact on Linux.
+fn paths_equal_windows(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+/// True when `dir` is a shared folder, Windows side.
+fn is_shared_folder_windows(dir: &str) -> bool {
+    lockdown_core::matching::is_shared_folder(dir, Os::Windows)
 }
 
 #[cfg(test)]
