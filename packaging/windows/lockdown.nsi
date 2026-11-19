@@ -89,8 +89,8 @@ Section "Install"
   ExecWait '"$INSTDIR\lockdownd.exe" install' $R0
   DetailPrint "lockdownd install exit code: $R0"
   StrCmp "$R0" "0" install_service_ok
-    MessageBox MB_ICONEXCLAMATION /SD IDOK \
-      "The Lockdown service could not be installed (exit code $R0).$\nLockdown will not enforce anything until it is installed.$\nRun install-service.cmd in $INSTDIR as administrator, or run the installer again."
+    MessageBox MB_ICONEXCLAMATION \
+      "The Lockdown service could not be installed (exit code $R0).$\nLockdown will not enforce anything until it is installed.$\nRun install-service.cmd in $INSTDIR as administrator, or run the installer again." /SD IDOK
   install_service_ok:
 
   ; Start the hidden UI with the session (R36, R38).
@@ -132,16 +132,16 @@ Section "Uninstall"
   StrCmp "$R0" "3" un_locked
   StrCmp "$R0" "4" un_unreachable
     ; Any other non-zero exit (or the file could not run): cannot remove, fail closed.
-    MessageBox MB_ICONSTOP /SD IDOK \
-      "Lockdown cannot be removed right now (exit code $R0).$\nStart the Lockdown service and try again."
+    MessageBox MB_ICONSTOP \
+      "Lockdown cannot be removed right now (exit code $R0).$\nStart the Lockdown service and try again." /SD IDOK
     Abort
   un_locked:
-    MessageBox MB_ICONSTOP /SD IDOK \
-      "A block is active or scheduled. Lockdown cannot be removed until every block has ended."
+    MessageBox MB_ICONSTOP \
+      "A block is active or scheduled. Lockdown cannot be removed until every block has ended." /SD IDOK
     Abort
   un_unreachable:
-    MessageBox MB_ICONSTOP /SD IDOK \
-      "The Lockdown service does not answer. Start it and try again.$\n(When it is stopped by hand, run install-service.cmd in $INSTDIR as administrator.)"
+    MessageBox MB_ICONSTOP \
+      "The Lockdown service does not answer. Start it and try again.$\n(When it is stopped by hand, run install-service.cmd in $INSTDIR as administrator.)" /SD IDOK
     Abort
   un_ok:
 
