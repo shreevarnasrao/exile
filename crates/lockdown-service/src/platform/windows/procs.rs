@@ -14,12 +14,13 @@
 // drop this once the engine calls the platform.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use lockdown_core::{ArgFile, Os, ProcessInfo};
@@ -68,11 +69,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 /// RTF5: how many arguments after argv[0] are read for named files. A scan bound, not
-/// a positional window (RT4W-02): filler words cannot push a named file out of the read.
-const MAX_ARG_ARGS: usize = 1024;
+/// a positional window (RT4W-02): filler words cannot push a named file out of the
+/// read. RTF9 (RT6W-02): when the command line has more than this, the process is
+/// flagged `arg_overflow` — the cut-off rest may name a blocked file — and the block
+/// side treats it as blocked.
+const MAX_ARG_ARGS: usize = 16384;
 /// RTF5: how many arg files one process reports at most (RT4W-02: 64, and the cap is
 /// reached only by files that exist, so it costs nothing on a hostile command line).
-const MAX_ARG_FILES: usize = 64;
+/// RTF9 (RT6W-02): when the cap is reached, the rest may name a blocked file, so the
+/// process is flagged `arg_overflow` and the block side treats it as blocked.
+const MAX_ARG_FILES: usize = 4096;
 /// RTF5, RTF8 (RT4L-01): a file is hashed when its size is one of the enforcing
 /// block entries' sizes; when some entry has no known size (`hash_any`), every
 /// file of at most this size is hashed as before, a bigger one keeps no hash.
@@ -81,7 +87,10 @@ const MAX_ARG_HASH_BYTES: u64 = 32 * 1024 * 1024;
 const ARG_SPLIT_CHARS: &[char] = &['\'', '"', ';', '&', '|', '(', ')', '<', '>', ',', '`'];
 /// RT4W-01: how many candidates one process's scan reads in total, whole-argument
 /// values and split pieces together; after this the scan of the process stops.
-const MAX_ARG_CANDIDATES: usize = 4096;
+/// RTF9 (RT6W-02): when the scan stops here, the rest of the command line was not
+/// read, so the process is flagged `arg_overflow` and the block side treats it as
+/// blocked.
+const MAX_ARG_CANDIDATES: usize = 16384;
 /// L1 (RTF7 part 2): how many failed (empty) reads of one (pid, creation time) are
 /// tried before the empty line is cached — the first read plus the next two snapshots.
 const CMDLINE_FAIL_TRIES: u32 = 3;
@@ -160,10 +169,11 @@ pub struct WinPlatform {
     /// old hash; its path and name are still checked.
     arg_sha_cache: HashMap<(String, u64, u64), Option<String>>,
     /// RTF7 part 2: the resolved arg-file paths per (pid, creation time), with the
-    /// mono time in ms they were resolved. The command line and cwd of a process
-    /// never change; files named on it are re-checked every 5 s so one created
-    /// after start is still found within 5 s.
-    arg_paths_cache: HashMap<(u32, u64), (Vec<String>, i64)>,
+    /// RTF9 `arg_overflow` flag of the scan and the mono time in ms they were
+    /// resolved. The command line and cwd of a process never change; files named
+    /// on it are re-checked every 5 s so one created after start is still found
+    /// within 5 s.
+    arg_paths_cache: HashMap<(u32, u64), (Vec<String>, bool, i64)>,
     /// RTF5: arg files are computed only while a block can act; `true` so a platform
     /// built directly and snapshotted (the unit tests) still reports arg files.
     arg_files_on: bool,
@@ -175,9 +185,11 @@ pub struct WinPlatform {
     /// size, so every named file of at most 32 MiB is hashed as before.
     arg_hash_any: bool,
     /// RTF8 (RT4L-02): the extra arg-file arguments the watched environment variables
-    /// carry, per (pid, creation time) like the cwd cache; read once per process
-    /// instance, a failed read is not cached (the next snapshot retries).
-    env_args_cache: HashMap<(u32, u64), Vec<String>>,
+    /// carry, per (pid, creation time) like the cwd cache, with a true overflow flag
+    /// when the read cut the environ block short so a watched value may sit past
+    /// [`ENV_READ_MAX_BYTES`]; read once per process instance, a failed read is not
+    /// cached (the next snapshot retries).
+    env_args_cache: HashMap<(u32, u64), (Vec<String>, bool)>,
 }
 
 impl Default for WinPlatform {
@@ -390,10 +402,12 @@ impl WinPlatform {
     }
 
     /// RTF5: the existing regular files the command line names, resolved to absolute
-    /// paths, plus their SHA-256. The first [`MAX_ARG_ARGS`] arguments after argv[0]
-    /// are read — a scan bound, not a positional window (RT4W-02) — and only a
-    /// candidate that exists and is a regular file stays; the process's own exe is
-    /// skipped. At most [`MAX_ARG_FILES`] files per process.
+    /// paths, plus their SHA-256, and the RTF9 `arg_overflow` flag: true when any
+    /// scan bound was hit and a named file can no longer be read and hashed. The
+    /// first [`MAX_ARG_ARGS`] arguments after argv[0] are read — a scan bound, not a
+    /// positional window (RT4W-02) — and only a candidate that exists and is a
+    /// regular file stays; the process's own exe is skipped. At most
+    /// [`MAX_ARG_FILES`] files per process.
     ///
     /// RTF7 part 2: the resolving half is cached per (pid, creation time) for
     /// [`ARG_PATHS_TTL_MS`] (see [`Self::resolved_arg_paths`]); every snapshot then
@@ -404,8 +418,8 @@ impl WinPlatform {
         pid: u32,
         cmdline: &[String],
         own_exe: &str,
-    ) -> Vec<ArgFile> {
-        let paths = self.resolved_arg_paths(pid, cmdline, own_exe);
+    ) -> (Vec<ArgFile>, bool) {
+        let (paths, overflow) = self.resolved_arg_paths(pid, cmdline, own_exe);
         let mut out: Vec<ArgFile> = Vec::new();
         for path in paths {
             let Ok(meta) = fs::metadata(&path) else {
@@ -430,48 +444,56 @@ impl WinPlatform {
             };
             out.push(ArgFile { path, sha256 });
         }
-        out
+        (out, overflow)
     }
 
     /// RTF7 part 2: the resolved arg-file paths of one process, from the candidate
     /// scan of [`Self::scan_arg_paths`], cached per (pid, creation time) with the
-    /// mono time in ms of the scan; a list younger than [`ARG_PATHS_TTL_MS`] is
-    /// reused as it stands, an older one is resolved again.
-    fn resolved_arg_paths(&mut self, pid: u32, cmdline: &[String], own_exe: &str) -> Vec<String> {
+    /// RTF9 flag and the mono time in ms of the scan; a list younger than
+    /// [`ARG_PATHS_TTL_MS`] is reused as it stands, an older one is resolved again.
+    fn resolved_arg_paths(
+        &mut self,
+        pid: u32,
+        cmdline: &[String],
+        own_exe: &str,
+    ) -> (Vec<String>, bool) {
         let key = (pid, process_creation(pid));
         let now = self.mono_ms();
-        if let Some((paths, at)) = self.arg_paths_cache.get(&key) {
+        if let Some((paths, overflow, at)) = self.arg_paths_cache.get(&key) {
             if now - *at < ARG_PATHS_TTL_MS {
-                return paths.clone();
+                return (paths.clone(), *overflow);
             }
         }
-        let paths = self.scan_arg_paths(pid, cmdline, own_exe);
+        let (paths, overflow) = self.scan_arg_paths(pid, cmdline, own_exe);
         if self.arg_paths_cache.len() >= 20_000 {
             self.arg_paths_cache.clear();
         }
-        self.arg_paths_cache.insert(key, (paths.clone(), now));
-        paths
+        self.arg_paths_cache
+            .insert(key, (paths.clone(), overflow, now));
+        (paths, overflow)
     }
 
     /// RTF8 (RT4L-02): the extra arg-file arguments the process's watched environment
     /// variables carry, read from its PEB environment block once per (pid, creation
-    /// time) like the cwd cache; a failed read is not cached, so the next snapshot
-    /// tries again. A path-list value splits on ';' first, every other watched value
-    /// is one extra argument, and the same splitting and filters as command-line
-    /// arguments apply to each ([`Self::scan_arg_paths`]).
-    fn env_extra_args(&mut self, pid: u32) -> Vec<String> {
+    /// time) like the cwd cache, with a true overflow flag when the read cut the
+    /// block short so a watched value may sit past [`ENV_READ_MAX_BYTES`]; a failed
+    /// read is not cached, so the next snapshot tries again. A path-list value
+    /// splits on ';' first, every other watched value is one extra argument, and the
+    /// same splitting and filters as command-line arguments apply to each
+    /// ([`Self::scan_arg_paths`]).
+    fn env_extra_args(&mut self, pid: u32) -> (Vec<String>, bool) {
         let key = (pid, process_creation(pid));
-        if let Some(args) = self.env_args_cache.get(&key) {
-            return args.clone();
+        if let Some((args, truncated)) = self.env_args_cache.get(&key) {
+            return (args.clone(), *truncated);
         }
-        let Some(args) = read_env_args(pid) else {
-            return Vec::new();
+        let Some((args, truncated)) = read_env_args(pid) else {
+            return (Vec::new(), false);
         };
         if self.env_args_cache.len() >= 20_000 {
             self.env_args_cache.clear();
         }
-        self.env_args_cache.insert(key, args.clone());
-        args
+        self.env_args_cache.insert(key, (args.clone(), truncated));
+        (args, truncated)
     }
 
     /// The resolving half of the arg-file scan (RTF5, RT4W-01): the first
@@ -488,47 +510,63 @@ impl WinPlatform {
     /// [`Self::arg_files_from_cmdline`] answers it from the hash cache.
     ///
     /// RTF8 (RT4L-02): the values of the watched environment variables ride in as
-    /// extra arguments behind the command line ([`Self::env_extra_args`]), so the
-    /// same [`arg_candidates`] splitting and the same filters apply to them.
-    fn scan_arg_paths(&mut self, pid: u32, cmdline: &[String], own_exe: &str) -> Vec<String> {
+    /// extra arguments ([`Self::env_extra_args`]), so the same [`arg_candidates`]
+    /// splitting and the same filters apply to them.
+    ///
+    /// RTF9 (RT6W-02): the watched environment values are scanned FIRST, then the
+    /// command line, so a bound below can never hide a watched value behind
+    /// command-line noise, and the second half of the pair is the flag: true when
+    /// any bound was hit — the command line has more than [`MAX_ARG_ARGS`]
+    /// arguments after argv[0], the candidate or file cap stopped the scan, or the
+    /// environ read cut the watched values short. A bound can then no longer hide
+    /// a file: the caller reports the flag and the block side treats the process
+    /// as blocked.
+    fn scan_arg_paths(
+        &mut self,
+        pid: u32,
+        cmdline: &[String],
+        own_exe: &str,
+    ) -> (Vec<String>, bool) {
         let mut out: Vec<String> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
-        // RTF8 (RT4L-02): the watched environment variables' values, read (and
-        // cached) once per process instance.
-        let env_args = self.env_extra_args(pid);
+        // RTF8 (RT4L-02), RTF9 (RT6W-02): the watched environment variables' values,
+        // read (and cached) once per process instance, scanned before the command
+        // line; when the environ read is cut short a watched value may sit past it.
+        let (env_args, env_truncated) = self.env_extra_args(pid);
+        let mut overflow = env_truncated;
+        // RTF9 (RT6W-02): more arguments after argv[0] than the scan reads is a
+        // bound hit: the cut-off rest may name a blocked file.
+        overflow |= cmdline.len() > 1 + MAX_ARG_ARGS;
         // The PEB cwd is read lazily, once, and only when a relative candidate needs it.
         let mut cwd: Option<String> = None;
         let mut read = 0usize;
-        'args: for arg in cmdline
-            .iter()
-            .skip(1)
-            .take(MAX_ARG_ARGS)
-            .map(String::as_str)
-            .chain(env_args.iter().map(String::as_str))
-        {
+        'args: for arg in env_args.iter().map(String::as_str).chain(
+            cmdline
+                .iter()
+                .skip(1)
+                .take(MAX_ARG_ARGS)
+                .map(String::as_str),
+        ) {
             for mut candidate in arg_candidates(arg) {
                 if candidate.is_empty() {
                     continue;
                 }
-                // RT4W-01: after MAX_ARG_CANDIDATES candidates in total, the scan of
+                // RTF9 (RT6W-02): a word an argument parser eats is never a file, and
+                // a candidate is counted only after the cheap option/bare-word
+                // pre-filter, so free filler words cost nothing. After
+                // MAX_ARG_CANDIDATES candidates that can name a file, the scan of
                 // this process stops.
-                if read >= MAX_ARG_CANDIDATES {
-                    break 'args;
-                }
-                read += 1;
-                // RTF5: a word an argument parser eats is never a file. An option
-                // ("-k", "/c") or a bare word ("netsvcs", or the value of
-                // "--type=renderer") cannot name a file a user would run: a real
-                // path carries a separator or an extension. Skip it before the cwd
-                // read or the metadata call below, which made the first snapshot
-                // of the service read the cwd of hundreds of option words. RT4W-01:
-                // every candidate (whole argument or split piece) passes this gate.
                 if candidate.starts_with('-')
                     || candidate.starts_with('/')
                     || !candidate.contains(['\\', '/', '.'])
                 {
                     continue;
                 }
+                if read >= MAX_ARG_CANDIDATES {
+                    overflow = true;
+                    break 'args;
+                }
+                read += 1;
                 if !is_absolute_windows(&candidate) {
                     if cwd.is_none() {
                         cwd = self.process_cwd(pid);
@@ -553,11 +591,12 @@ impl WinPlatform {
                 seen.push(dedupe);
                 out.push(candidate);
                 if out.len() >= MAX_ARG_FILES {
+                    overflow = true;
                     break 'args;
                 }
             }
         }
-        out
+        (out, overflow)
     }
 }
 
@@ -617,6 +656,7 @@ impl Platform for WinPlatform {
                     file_user_writable: false,
                     cmdline: Vec::new(),
                     arg_files: Vec::new(),
+                    arg_overflow: false,
                 }
             })
             .collect();
@@ -636,12 +676,16 @@ impl Platform for WinPlatform {
             p.sha256 = n.sha256;
             p.file_user_writable = n.user_writable;
             p.cmdline = self.cached_cmdline(p.pid);
-            // RTF5: arg files only while a block can act; an idle snapshot reads no cwd.
-            p.arg_files = if self.arg_files_on {
+            // RTF5, RTF9 (RT6W-02): arg files only while a block can act, and a scan
+            // bound hit flags the process, so a cut-off scan cannot hide a blocked
+            // file from the block side; an idle snapshot reads no cwd and no environ.
+            let (arg_files, arg_overflow) = if self.arg_files_on {
                 self.arg_files_from_cmdline(p.pid, &p.cmdline, &p.path)
             } else {
-                Vec::new()
+                (Vec::new(), false)
             };
+            p.arg_files = arg_files;
+            p.arg_overflow = arg_overflow;
         }
 
         // Pass 3: which process owns a visible top-level window (R30).
@@ -695,6 +739,10 @@ impl Platform for WinPlatform {
         }
         let handle = unsafe { OpenProcess(PROCESS_TERMINATE, FALSE, pid) };
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            // RT6W-01: one line per pid, read once, not one line per failed kill (the
+            // tick retries every 500 ms while the block runs).
+            let err = std::io::Error::last_os_error();
+            log_kill_open_failure(pid, &err);
             return false;
         }
         let ok = unsafe { TerminateProcess(handle, 1) } != FALSE;
@@ -752,6 +800,31 @@ impl Platform for WinPlatform {
 
 fn wide_string(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
+}
+
+/// RT6W-01: the pids whose failed `OpenProcess` line was already logged. A user can set an
+/// empty DACL on their own running process, so the kill call fails with ERROR_ACCESS_DENIED
+/// every 500 ms while the block runs; one line per pid keeps the log readable.
+static KILL_OPEN_LOGGED: std::sync::LazyLock<Mutex<HashSet<u32>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Log the first `OpenProcess` failure of `pid` (RT6W-01). The set is dropped once it
+/// passes [`KILL_LOG_CAP`] entries, so a stream of new pids cannot grow it for ever.
+fn log_kill_open_failure(pid: u32, err: &std::io::Error) {
+    const KILL_LOG_CAP: usize = 1000;
+    let Ok(mut logged) = KILL_OPEN_LOGGED.lock() else {
+        return; // a poisoned set only silences a log line, never the kill itself
+    };
+    if logged.contains(&pid) {
+        return;
+    }
+    if logged.len() >= KILL_LOG_CAP {
+        logged.clear();
+    }
+    logged.insert(pid);
+    eprintln!(
+        "[lockdownd] OpenProcess(PROCESS_TERMINATE) failed for pid {pid}: {err} (RT6W-01: the process's user may have cleared its DACL)"
+    );
 }
 
 fn u16_to_string(buf: &[u16]) -> String {
@@ -1257,17 +1330,19 @@ fn read_process_cwd(pid: u32) -> Option<String> {
 }
 
 /// RTF8 (RT4L-02): the watched environment values of process `pid` as extra
-/// argument candidates, read from its PEB environment block; `None` when the read
+/// argument candidates, read from its PEB environment block, with a true overflow
+/// flag when the block read is longer than [`ENV_READ_MAX_BYTES`] and the values
+/// of watched variables beyond it are cut off; `None` when the read
 /// fails, so the caller does not cache anything for the process. Names match
 /// case-insensitively; a path-list value splits on ';' first.
-fn read_env_args(pid: u32) -> Option<Vec<String>> {
+fn read_env_args(pid: u32) -> Option<(Vec<String>, bool)> {
     let process = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid) };
     if process.is_null() || process == INVALID_HANDLE_VALUE {
         return None;
     }
     let block = read_env_block(process);
     let _ = unsafe { CloseHandle(process) };
-    let block = block?;
+    let (block, truncated) = block?;
     let mut out: Vec<String> = Vec::new();
     let mut start = 0usize;
     // The block is a run of NUL-terminated UTF-16 `NAME=value` entries; the empty
@@ -1305,15 +1380,17 @@ fn read_env_args(pid: u32) -> Option<Vec<String>> {
             out.push(value.to_string());
         }
     }
-    Some(out)
+    Some((out, truncated))
 }
 
 /// The environment block of an open process handle, at most
 /// [`ENV_READ_MAX_BYTES`] bytes: the `RTL_USER_PROCESS_PARAMETERS.Environment`
 /// pointer (x64 offset 0x80 in the parameters the PEB names at 0x20) and its
 /// `EnvironmentSize` (`SIZE_T` at offset 0x3F0), read with `ReadProcessMemory`
-/// the way the cwd is read. `None` when any read fails.
-fn read_env_block(process: HANDLE) -> Option<Vec<u16>> {
+/// the way the cwd is read. The second half of the pair is a true overflow flag
+/// when the true block size sits past [`ENV_READ_MAX_BYTES`] and a watched value
+/// may sit past the read. `None` when any read fails.
+fn read_env_block(process: HANDLE) -> Option<(Vec<u16>, bool)> {
     unsafe {
         let mut pbi: ProcessBasicInformation_block = std::mem::zeroed();
         let status = NtQueryInformationProcess(
@@ -1367,6 +1444,9 @@ fn read_env_block(process: HANDLE) -> Option<Vec<u16>> {
         if ok == FALSE || size == 0 {
             return None;
         }
+        // RTF9 (RT6W-02): a true block size past ENV_READ_MAX_BYTES has watched
+        // values past the read; the caller must treat the process as overflowed.
+        let truncated = size > ENV_READ_MAX_BYTES;
         // Whole UTF-16 units only, and never more than ENV_READ_MAX_BYTES.
         let take = (size.min(ENV_READ_MAX_BYTES) / 2) * 2;
         let mut buf = vec![0u8; take];
@@ -1380,11 +1460,12 @@ fn read_env_block(process: HANDLE) -> Option<Vec<u16>> {
         if ok == FALSE {
             return None;
         }
-        Some(
+        Some((
             (0..buf.len() / 2)
                 .map(|unit| u16::from_le_bytes([buf[2 * unit], buf[2 * unit + 1]]))
                 .collect(),
-        )
+            truncated,
+        ))
     }
 }
 
@@ -1508,6 +1589,19 @@ mod tests {
             .into_iter()
             .find(|p| p.path.eq_ignore_ascii_case(&exe))
             .expect("the test process is in the snapshot")
+    }
+
+    /// RT6W-01: the service enables SeDebugPrivilege at start so the kill rule reaches a
+    /// process whose user cleared its DACL. An elevated test token (the SSH session on the
+    /// laptop runs elevated, DECISIONS.md) enables it; a plain token is skipped.
+    #[test]
+    fn rt6w01_sedebug_privilege_enables_when_elevated() {
+        use super::super::install::enable_privilege;
+        if !token_is_elevated() {
+            println!("not elevated: SeDebugPrivilege is not in the token; enable assert skipped");
+            return;
+        }
+        enable_privilege("SeDebugPrivilege").expect("an elevated token enables SeDebugPrivilege");
     }
 
     #[test]
@@ -1769,12 +1863,12 @@ mod tests {
         let row = snap.iter().find(|p| p.pid == pid).unwrap_or_else(|| {
             let pids: Vec<u32> = snap.iter().map(|p| p.pid).take(20).collect();
             panic!(
-                "cmd.exe child {pid} not in snapshot ({} rows): first pids {:?}",
+                "powershell.exe child {pid} not in snapshot ({} rows): first pids {:?}",
                 snap.len(),
                 pids
             )
         });
-        // Kill the whole tree: the ping under cmd.exe would outlive a plain kill.
+        // Kill the whole tree, in case PowerShell started a child.
         let _ = std::process::Command::new("taskkill")
             .args(["/T", "/F", "/PID", &pid.to_string()])
             .output();
@@ -1866,12 +1960,12 @@ mod tests {
         let row = snap.iter().find(|p| p.pid == pid).unwrap_or_else(|| {
             let pids: Vec<u32> = snap.iter().map(|p| p.pid).take(20).collect();
             panic!(
-                "cmd.exe child {pid} not in snapshot ({} rows): first pids {:?}",
+                "powershell.exe child {pid} not in snapshot ({} rows): first pids {:?}",
                 snap.len(),
                 pids
             )
         });
-        // Kill the whole tree: the ping under cmd.exe would outlive a plain kill.
+        // Kill the whole tree, in case PowerShell started a child.
         let _ = std::process::Command::new("taskkill")
             .args(["/T", "/F", "/PID", &pid.to_string()])
             .output();
@@ -1931,12 +2025,12 @@ mod tests {
         let row = snap.iter().find(|p| p.pid == pid).unwrap_or_else(|| {
             let pids: Vec<u32> = snap.iter().map(|p| p.pid).take(20).collect();
             panic!(
-                "cmd.exe child {pid} not in snapshot ({} rows): first pids {:?}",
+                "powershell.exe child {pid} not in snapshot ({} rows): first pids {:?}",
                 snap.len(),
                 pids
             )
         });
-        // Kill the whole tree: the ping under cmd.exe would outlive a plain kill.
+        // Kill the whole tree, in case PowerShell started a child.
         let _ = std::process::Command::new("taskkill")
             .args(["/T", "/F", "/PID", &pid.to_string()])
             .output();
@@ -1959,6 +2053,77 @@ mod tests {
             arg.sha256.as_deref(),
             Some(expected.as_str()),
             "the NODE_OPTIONS file is hashed like any other arg file"
+        );
+    }
+
+    /// RTF9 (RT6W-02): a child whose command line carries many filler words before
+    /// a named file still reports the file as an arg file with no overflow: a
+    /// candidate is counted only after the cheap option/bare-word pre-filter
+    /// ([`Self::scan_arg_paths`]), so free filler words cost nothing and no bound
+    /// hides the file. The fillers sit well over the old 1024-argument read but
+    /// under the new bounds and the Windows command-line limit.
+    #[test]
+    fn rtf9_many_filler_words_before_file_still_found() {
+        let dir = std::env::temp_dir().join(format!("lockdown-rtf9-w{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp folder is creatable");
+        let script = dir.join("blocked-arg.txt");
+        std::fs::write(&script, b"data\n").expect("the temp file writes");
+        // The host must keep a command line longer than cmd.exe's 8191-character limit
+        // (1200 filler words), so it is PowerShell: its -Command joins every later
+        // argument into one script, and the `#` turns the fillers and the file into a
+        // comment. It sleeps 300 s, because the first snapshot hashes every exe on a
+        // cold cache and can take over 30 s; it is killed right after the snapshot.
+        let mut command = std::process::Command::new("powershell.exe");
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 300 #",
+        ]);
+        for _ in 0..1200 {
+            command.arg("filler");
+        }
+        command.arg(script.as_os_str());
+        let mut child = command.spawn().expect("can start powershell.exe");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let pid = child.id();
+        let mut platform = WinPlatform::new();
+        let snap = platform.snapshot();
+        let row = snap.iter().find(|p| p.pid == pid).unwrap_or_else(|| {
+            let pids: Vec<u32> = snap.iter().map(|p| p.pid).take(20).collect();
+            panic!(
+                "powershell.exe child {pid} not in snapshot ({} rows): first pids {:?}",
+                snap.len(),
+                pids
+            )
+        });
+        // Kill the whole tree, in case PowerShell started a child.
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .output();
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let arg = row
+            .arg_files
+            .iter()
+            .find(|a| a.path.eq_ignore_ascii_case(&script.to_string_lossy()));
+        let arg = match arg {
+            Some(a) => a,
+            None => panic!(
+                "the file behind 1200 filler words is an arg file: arg_files={:?} cmdline={:?}",
+                row.arg_files, row.cmdline
+            ),
+        };
+        assert!(
+            !row.arg_overflow,
+            "free filler words cost nothing and hit no bound (RTF9)"
+        );
+        assert!(
+            arg.sha256.is_some(),
+            "the arg under the fillers hashes like any other small arg file"
         );
     }
 }

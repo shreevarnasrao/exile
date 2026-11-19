@@ -7,9 +7,10 @@
 
 use lockdown_core::ipc::{Request, Response, PROTOCOL};
 use lockdown_core::lock::{self, Change};
+use lockdown_core::matching::path_eq;
 #[cfg(feature = "dev-escape")]
 use lockdown_core::model::Millis;
-use lockdown_core::model::{AppEntry, EndRule, ProcessInfo};
+use lockdown_core::model::{AppEntry, EndRule, ListKind, Os, ProcessInfo};
 use lockdown_core::policy::{decide, Verdict};
 
 use crate::engine::Engine;
@@ -63,6 +64,7 @@ fn apply_change<P: Platform>(e: &mut Engine<P>, change: Change) -> Response {
     let boot_id = e.platform.boot_id();
     let now = e.trusted_now();
     let change = fill_boot_id(change, &boot_id);
+    let change = backfill_change(e, change);
     match lock::apply(&mut e.state, change, now, &boot_id) {
         Ok(()) => {
             if e.store.save(&e.state).is_err() {
@@ -97,6 +99,7 @@ fn restart_app<P: Platform>(e: &Engine<P>, entry: AppEntry) -> Response {
         file_user_writable: false,
         cmdline: Vec::new(),
         arg_files: Vec::new(),
+        arg_overflow: false,
     };
     match decide(&input, &p) {
         Verdict::Allow => Response::Ok,
@@ -106,7 +109,9 @@ fn restart_app<P: Platform>(e: &Engine<P>, entry: AppEntry) -> Response {
     }
 }
 
-/// R35: on a tampered state only changes that add blocking pass.
+/// R35: on a tampered state only changes that add blocking pass. RT7L-03 (R31): ending a
+/// test-mode block is not a loosening — a test block ends by itself at its 10-minute
+/// deadline, and the lock still refuses a CancelTest for anything that is not a test.
 fn allowed_while_tampered(change: &Change) -> bool {
     matches!(
         change,
@@ -114,6 +119,7 @@ fn allowed_while_tampered(change: &Change) -> bool {
             | Change::AddSchedule { .. }
             | Change::StartNow { .. }
             | Change::StartTest { .. }
+            | Change::CancelTest { .. }
     )
 }
 
@@ -135,6 +141,70 @@ fn fill_boot_id(change: Change, boot_id: &str) -> Change {
             Change::AddSchedule { schedule }
         }
         other => other,
+    }
+}
+
+/// RT6W-03 (RT6W-07, RT7W-01): an imported or hand-made entry can carry no hash or a wrong
+/// size, and an allowed user-writable Chrome is then never allowed. Before the lock applies
+/// the change, every entry of a Block list that is created or replaced, and every Chrome
+/// entry, whose path is an existing regular file takes the sha256, size and PE names from
+/// lockdown_client::app_entry (the given path and name stay). A nonexistent file stays as
+/// given. On UpdateList an entry at a stored path keeps the STORED entry whole, so the
+/// stricter-only check on an active list still sees full entries (R20).
+fn backfill_change<P: Platform>(e: &Engine<P>, change: Change) -> Change {
+    let os = e.platform.os();
+    match change {
+        Change::CreateList { mut list } => {
+            if list.kind == ListKind::Block {
+                list.apps = list
+                    .apps
+                    .into_iter()
+                    .map(|a| backfilled_entry(a, os, &[]))
+                    .collect();
+            }
+            Change::CreateList { list }
+        }
+        Change::UpdateList { mut list } => {
+            if list.kind == ListKind::Block {
+                let stored = e
+                    .state
+                    .lists
+                    .iter()
+                    .find(|l| l.id == list.id)
+                    .map(|l| l.apps.as_slice())
+                    .unwrap_or(&[]);
+                list.apps = list
+                    .apps
+                    .into_iter()
+                    .map(|a| backfilled_entry(a, os, stored))
+                    .collect();
+            }
+            Change::UpdateList { list }
+        }
+        Change::AllowChrome { entry } => Change::AllowChrome {
+            entry: backfilled_entry(entry, os, &[]),
+        },
+        other => other,
+    }
+}
+
+/// One entry of the backfill: the stored entry at the same path wins, then the file's own
+/// identity when the file exists and can be read.
+fn backfilled_entry(entry: AppEntry, os: Os, stored: &[AppEntry]) -> AppEntry {
+    if let Some(kept) = stored.iter().find(|s| path_eq(&s.path, &entry.path, os)) {
+        return kept.clone();
+    }
+    if !std::path::Path::new(&entry.path).is_file() {
+        return entry;
+    }
+    match lockdown_client::app_entry(&entry.path) {
+        Ok(read) => AppEntry {
+            path: entry.path,
+            name: entry.name,
+            ..read
+        },
+        // The file exists but cannot be read: the entry stays as it was given.
+        Err(_) => entry,
     }
 }
 
@@ -514,5 +584,228 @@ mod tests {
         let (store, load) = testutil::open_store(dir);
         assert!(matches!(load, LoadResult::Loaded(_)));
         Engine::new(linux_platform(boot, procs), store, load, testutil::INSTALL)
+    }
+
+    // ---- RT6W-03 (RT6W-07, RT7W-01): the service backfills entry identities ----
+
+    /// The lower-case hex sha-256 of a file, what lockdown_client::app_entry stores.
+    fn sha_of(path: &std::path::Path) -> String {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(std::fs::read(path).expect("read the file")))
+    }
+
+    /// An entry as an import or a hand-edit can bring it: nothing but the path and name.
+    fn entry_for(path: &std::path::Path, name: &str) -> AppEntry {
+        AppEntry {
+            path: path.to_string_lossy().into_owned(),
+            name: name.to_string(),
+            original_filename: None,
+            product_name: None,
+            sha256: None,
+            size: None,
+        }
+    }
+
+    /// A Block list created with a hash-less, size-less entry stores the real sha256 and
+    /// size from the file, with the given path and name kept (RT6W-03).
+    #[test]
+    fn rt6w03_create_list_backfills_hash_and_size() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        let file = tmp.path().join("kg.exe");
+        std::fs::write(&file, b"lockdown backfill bytes").expect("written");
+        save_seed(&dir, |_st| {});
+        let mut list = block_list("lb", &[]);
+        list.apps = vec![entry_for(&file, "kg.exe")];
+        let mut e = engine_with(&dir, BOOT1, vec![]);
+
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::CreateList { list },
+                },
+            ),
+            Response::Ok
+        );
+        let stored = &e.state.lists[0].apps[0];
+        assert_eq!(
+            stored.path,
+            file.display().to_string(),
+            "the given path stays"
+        );
+        assert_eq!(stored.name, "kg.exe", "the given name stays");
+        assert_eq!(stored.sha256.as_deref(), Some(sha_of(&file).as_str()));
+        assert_eq!(
+            stored.size,
+            Some(std::fs::metadata(&file).expect("exists").len())
+        );
+    }
+
+    /// On UpdateList an entry at a stored path keeps the STORED entry whole, so the
+    /// stricter-only check on the active list passes even when the carried entry lost its
+    /// hash (RT6W-03); a new app whose file exists gets its identity from the file.
+    #[test]
+    fn rt6w03_update_list_keeps_stored_entry_and_backfills_new_app() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        let game = tmp.path().join("game.exe");
+        std::fs::write(&game, b"game bytes").expect("written");
+
+        // The stored entry is full, and the list is in use by an active block.
+        let mut stored = entry_for(&game, "game.exe");
+        stored.sha256 = Some("stored-sha-0123456789abcdef".to_string());
+        stored.size = Some(12345);
+        save_seed(&dir, |st| {
+            let mut l = block_list("lb", &[]);
+            l.apps = vec![stored.clone()];
+            st.lists.push(l);
+            st.schedules
+                .push(at_schedule("s1", "lb", T0, T0 + 10 * MIN));
+            st.last_trusted = Some(T0);
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![]);
+        anchor_now(&mut e, T0);
+
+        // The update carries the same game path with its hash lost, plus one new real app.
+        let friend = tmp.path().join("friend.exe");
+        std::fs::write(&friend, b"friend bytes").expect("written");
+        let mut updated = block_list("lb", &[]);
+        updated.apps = vec![
+            entry_for(&game, "game.exe"),
+            entry_for(&friend, "friend.exe"),
+        ];
+
+        // Before the fix the hash-less carried entry failed the whole-entry stricter check
+        // (Locked); keeping the stored entry at its path is what lets a real edit through.
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::UpdateList { list: updated },
+                },
+            ),
+            Response::Ok
+        );
+        let now_stored = e
+            .state
+            .lists
+            .iter()
+            .find(|l| l.id == "lb")
+            .expect("the list is stored");
+        assert_eq!(
+            now_stored.apps[0], stored,
+            "the stored entry stays unchanged"
+        );
+        assert_eq!(
+            now_stored.apps[1].sha256.as_deref(),
+            Some(sha_of(&friend).as_str()),
+            "the new app gets its sha from its file"
+        );
+        assert_eq!(
+            now_stored.apps[1].size,
+            Some(std::fs::metadata(&friend).expect("exists").len())
+        );
+    }
+
+    /// An AllowChrome entry stores the sha and size of the real Chrome file (RT6W-07,
+    /// RT7W-01), so an allowed user-writable Chrome comes to pass.
+    #[test]
+    fn rt6w03_allow_chrome_backfills_the_sha() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        let chrome = tmp.path().join("chrome.exe");
+        std::fs::write(&chrome, b"chrome bytes").expect("written");
+        save_seed(&dir, |_st| {});
+        let mut e = engine_with(&dir, BOOT1, vec![]);
+        anchor_now(&mut e, T0);
+
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::AllowChrome {
+                        entry: entry_for(&chrome, "chrome.exe"),
+                    },
+                },
+            ),
+            Response::Ok
+        );
+        let stored = &e.state.settings.chrome_allowed[0];
+        assert_eq!(
+            stored.path,
+            chrome.display().to_string(),
+            "the given path stays"
+        );
+        assert_eq!(stored.name, "chrome.exe", "the given name stays");
+        assert_eq!(stored.sha256.as_deref(), Some(sha_of(&chrome).as_str()));
+        assert_eq!(
+            stored.size,
+            Some(std::fs::metadata(&chrome).expect("exists").len())
+        );
+    }
+
+    /// RT7L-03: ending a test-mode block is not a loosening, so a tampered engine accepts
+    /// a CancelTest even though it refuses every other loosening change.
+    #[test]
+    fn rt7l_03_tampered_engine_accepts_cancel_test() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        // A tampered engine starts from the empty default state (R35), so no seeded list
+        // survives the corruption: the list is created on the engine itself, a stricter
+        // change it accepts, the way r35_tamper_evident_state does with l2.
+        save_seed(&dir, |_| {});
+        // Both state copies bad: the engine comes up marked tampered (R35).
+        corrupted(&dir.join("state.lds"));
+        corrupted(&dir.join("state.bak.lds"));
+        let (store, load) = open_store(&dir);
+        assert!(matches!(load, LoadResult::Tampered));
+        let mut e = Engine::new(linux_platform(BOOT1, Vec::new()), store, load, INSTALL);
+        assert!(e.status().tampered);
+        anchor_now(&mut e, T0);
+
+        // CreateList is stricter, so the tampered engine takes it and the test block has
+        // a list to run on.
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::CreateList {
+                        list: allow_list("l1", &["/home/u/ide"]),
+                    },
+                },
+            ),
+            Response::Ok
+        );
+
+        // A test block still starts while tampered, and it can still be cancelled:
+        // cancelling a test cannot loosen anything below it.
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::StartTest {
+                        list_id: "l1".to_string(),
+                        minutes: 5,
+                        id: "tst".to_string(),
+                    },
+                },
+            ),
+            Response::Ok
+        );
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::CancelTest {
+                        id: "tst".to_string(),
+                    },
+                },
+            ),
+            Response::Ok
+        );
+        // A cancelled test block never enforces.
+        e.tick();
+        assert_eq!(e.platform.killed, Vec::<u32>::new());
     }
 }

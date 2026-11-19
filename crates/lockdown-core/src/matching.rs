@@ -6,7 +6,9 @@
 use crate::model::{AppEntry, Os, ProcessInfo};
 
 /// On Windows paths compare after replacing `/` with `\` and lower-casing; on Linux exactly.
-fn path_eq(a: &str, b: &str, os: Os) -> bool {
+/// Public so the service can compare a change's entry paths with the stored ones the same
+/// way the matching here does (RT6W-03).
+pub fn path_eq(a: &str, b: &str, os: Os) -> bool {
     match os {
         Os::Windows => norm_windows(a) == norm_windows(b),
         Os::Linux => a == b,
@@ -108,6 +110,36 @@ fn helper_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
     p_dir.starts_with(&prefix)
 }
 
+/// RT6W-04: the block side of the R30 grouping (RT1-01 never added it there). Any process
+/// from the entry's folder or a subfolder of it goes with the blocked app. Unlike the allow
+/// side (RT1-01), a helper whose own file the user can write is blocked too: the block side
+/// only ever blocks more, which is the safe miss.
+fn block_helper_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
+    if path_eq(&entry.path, &p.path, os) {
+        return false; // rule (a) already read the exact path
+    }
+    let Some(folder) = folder_of(&entry.path, os) else {
+        return false;
+    };
+    if folder.is_empty() || is_shared_folder(&folder, os) {
+        return false;
+    }
+    let Some(p_dir) = folder_of(&p.path, os) else {
+        return false;
+    };
+    if p_dir == folder {
+        return true;
+    }
+    let mut prefix = folder;
+    if !prefix.ends_with('\\') && !prefix.ends_with('/') {
+        prefix.push(match os {
+            Os::Windows => '\\',
+            Os::Linux => '/',
+        });
+    }
+    p_dir.starts_with(&prefix)
+}
+
 /// True when an allowlist entry allows this process (R43; R30 helpers in a private folder).
 pub fn allow_entry_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
     if path_eq(&entry.path, &p.path, os) {
@@ -143,6 +175,12 @@ pub fn block_entry_matches(
     os: Os,
     host_hashes: &[String],
 ) -> bool {
+    // RTF9 (RT6W-02): the arg-file scan hit a bound and cannot say whether the
+    // command line named a blocked file, so fail closed and block. Block side
+    // only; allow_entry_matches must never read this flag (R1).
+    if p.arg_overflow {
+        return true;
+    }
     if path_eq(&entry.path, &p.path, os) {
         return true;
     }
@@ -175,7 +213,8 @@ pub fn block_entry_matches(
         }
     }
     // RT1-02: the process is a script host running a listed script from its command line.
-    script_entry_matches(entry, p, os, host_hashes)
+    // RT6W-04: and any helper under the entry's private folder is blocked with the app.
+    script_entry_matches(entry, p, os, host_hashes) || block_helper_matches(entry, p, os)
 }
 
 /// The file name part of a path, `None` when empty. Both separators count on Windows.

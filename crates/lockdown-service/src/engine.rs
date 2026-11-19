@@ -32,8 +32,14 @@ const MAX_RECENT: usize = 50;
 /// recent-apps list (R3) then follows the same 5 s rhythm.
 const IDLE_SNAPSHOT_MS: Millis = 5_000;
 /// R38: a schedule that starts within this horizon keeps the snapshot on every tick, so a block
-/// that starts is enforced on the first tick after it (R12: kill within 1 s).
-const START_LOOKAHEAD_MS: Millis = 2_000;
+/// that starts is enforced on the first tick after it (R12: kill within 1 s). RT7L-04: the
+/// horizon must cover a whole idle-snapshot span, so a start can never sit inside a fresh
+/// idle window the snapshot cadence has not walked through yet.
+const START_LOOKAHEAD_MS: Millis = IDLE_SNAPSHOT_MS + 1_000;
+const _: () = assert!(
+    START_LOOKAHEAD_MS >= IDLE_SNAPSHOT_MS,
+    "the start lookahead must cover the idle snapshot cadence"
+);
 
 /// One notification-worthy change. The runner shows a notice only when the matching notify flag
 /// is on (R14); the event is emitted either way.
@@ -222,10 +228,10 @@ impl<P: Platform> Engine<P> {
         let boot_id = self.boot_id.clone();
         let now = self.trusted_now();
 
-        // R38: while idle (nothing enforcing or in a break, and none starting within 2 s) the
-        // process snapshot waits until 5 s have passed; the recent-apps list (R3) follows. An
-        // enforcing or about-to-enforce tick snapshots every time (R1, R2, R12), so the tick
-        // that sees a block start acts at once.
+        // R38: while idle (nothing enforcing or in a break, and none starting within the
+        // start lookahead) the process snapshot waits until 5 s have passed; the recent-apps
+        // list (R3) follows. An enforcing or about-to-enforce tick snapshots every time
+        // (R1, R2, R12), so the tick that sees a block start acts at once.
         let idle = self.idle_now(now);
         let snapshot_due = !idle
             || self.last_snapshot_mono < 0
@@ -433,9 +439,9 @@ impl<P: Platform> Engine<P> {
     }
 
     /// R38: true when the process snapshot may wait for the 5 s idle cadence: no schedule is
-    /// enforcing or in a break now (an occurrence covers both), and none starts within the next
-    /// 2 s. With trusted time unknown the answer is fail closed (R26, R27): idle only when every
-    /// schedule has provably ended, the same test the policy enforces with.
+    /// enforcing or in a break now (an occurrence covers both), and none starts within the
+    /// lookahead. With trusted time unknown the answer is fail closed (R26, R27): idle only
+    /// when every schedule has provably ended, the same test the policy enforces with.
     fn idle_now(&self, now: Option<Millis>) -> bool {
         match now {
             Some(t) => self.state.schedules.iter().all(|s| {
@@ -490,7 +496,7 @@ fn block_active(s: &Schedule, now: Option<Millis>, boot_id: &str) -> bool {
     }
 }
 
-/// R38: true when `s` has an occurrence that starts strictly after `now` and within the 2 s
+/// R38: true when `s` has an occurrence that starts strictly after `now` and within the start
 /// lookahead (trusted time known, so a schedule that is running now was ruled out already). The
 /// occurrence starts come from `schedule::occurrences` (R7, R16). A cancelled schedule never
 /// starts; an `UntilRestart` schedule starts only on the boot it was saved for (R8).
@@ -628,6 +634,7 @@ pub(crate) mod testutil {
             file_user_writable: false,
             cmdline: Vec::new(),
             arg_files: Vec::new(),
+            arg_overflow: false,
         }
     }
 
@@ -1190,7 +1197,7 @@ mod tests {
 
     /// R38: a schedule that starts between two ticks gets a snapshot on the first tick after its
     /// start — no 5 s delay after a block starts (R12: kill within 1 s). The ticks shortly
-    /// before the start snapshot too, because the start is within the 2 s lookahead.
+    /// before the start snapshot too, because the start is within the 6 s lookahead.
     #[test]
     fn r38_block_start_snapshots_at_once() {
         let tmp = tempfile::tempdir().expect("temp dir");
@@ -1205,7 +1212,7 @@ mod tests {
         let mut e = engine_with(&dir, BOOT1, vec![proc(3, "/opt/games/game")]);
         anchor_now(&mut e, T0);
 
-        // Tick at T0 + 0.5 s: before the start, but it starts within 2 s, so no idle skip.
+        // Tick at T0 + 0.5 s: before the start, but it starts within the 6 s lookahead.
         e.platform.mono += 500;
         e.tick();
         // Tick at T0 + 1.0 s: still before the start, still within the lookahead.
@@ -1250,6 +1257,34 @@ mod tests {
             "boot_id was read {} times; it must be read once in new",
             e.platform.boot_reads.get()
         );
+    }
+    /// RT7L-04: the lookahead must cover the 5 s idle-snapshot cadence. A block that starts
+    /// 5.5 s out sits inside one idle-snapshot span, so the start still gets a kill on the
+    /// first tick after it (R12), not up to 5 s after the snapshot cadence caught up.
+    #[test]
+    fn rt7l_04_lookahead_covers_idle_cadence() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
+            // The block starts 5.5 s after the anchor: outside the old 2 s lookahead, inside
+            // the 5 s idle-snapshot span the tick could otherwise sleep through.
+            st.schedules
+                .push(at_schedule("s1", "l1", T0 + 5_500, T0 + 30 * MIN));
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(3, "/opt/games/game")]);
+        anchor_now(&mut e, T0);
+        // The tick at +1.0 s is idle, but the start at +5.5 s is within the idle
+        // cadence: its snapshot must already be on every tick from now.
+        e.platform.mono += 500;
+        e.tick();
+        e.platform.mono += 500;
+        e.tick();
+        assert_eq!(e.platform.snapshots, 2);
+        // The block starts at +5.5 s; the kill comes on the first tick it is active.
+        e.platform.mono += 4_500;
+        e.tick();
+        assert_eq!(e.platform.killed, vec![3]);
     }
 }
 

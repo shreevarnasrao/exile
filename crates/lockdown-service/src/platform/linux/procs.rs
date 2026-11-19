@@ -22,11 +22,16 @@ const CHROME_BIN: &str = "/opt/google/chrome/chrome";
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
 /// RTF5: how many arguments after argv[0] are read for named files. A scan bound, not
-/// a positional window (RT4W-02): filler words cannot push a named file out of the read.
-const MAX_ARG_ARGS: usize = 1024;
+/// a positional window (RT4W-02): filler words cannot push a named file out of the
+/// read. RTF9 (RT6W-02): when the command line has more than this, the process is
+/// flagged `arg_overflow` — the cut-off rest may name a blocked file — and the block
+/// side treats it as blocked.
+const MAX_ARG_ARGS: usize = 16384;
 /// RTF5: how many arg files one process reports at most (RT4W-02: 64, and the cap is
 /// reached only by files that exist, so it costs nothing on a hostile command line).
-const MAX_ARG_FILES: usize = 64;
+/// RTF9 (RT6W-02): when the cap is reached, the rest may name a blocked file, so the
+/// process is flagged `arg_overflow` and the block side treats it as blocked.
+const MAX_ARG_FILES: usize = 4096;
 /// RTF5, RTF8 (RT4L-01): a file is hashed when its size is one of the enforcing
 /// block entries' sizes; when some entry has no known size (`hash_any`), every
 /// file of at most this size is hashed as before, a bigger one keeps no hash.
@@ -35,7 +40,10 @@ const MAX_ARG_HASH_BYTES: u64 = 32 * 1024 * 1024;
 const ARG_SPLIT_CHARS: &[char] = &['\'', '"', ';', '&', '|', '(', ')', '<', '>', ',', '`'];
 /// RT4W-01: how many candidates one process's scan reads in total, whole-argument
 /// values and split pieces together; after this the scan of the process stops.
-const MAX_ARG_CANDIDATES: usize = 4096;
+/// RTF9 (RT6W-02): when the scan stops here, the rest of the command line was not
+/// read, so the process is flagged `arg_overflow` and the block side treats it as
+/// blocked.
+const MAX_ARG_CANDIDATES: usize = 16384;
 /// RTF7 part 2: a process's resolved arg-file paths are reused for this many
 /// milliseconds; an older list is resolved again by the next snapshot.
 const ARG_PATHS_TTL_MS: i64 = 5_000;
@@ -76,10 +84,11 @@ type ShaKey = (String, u64, i64, i64, i64, i64, u64);
 pub struct LinuxPlatform {
     sha_cache: HashMap<ShaKey, String>,
     /// RTF7 part 2: the resolved arg-file paths per (pid, start time from
-    /// /proc/<pid>/stat field 22), with the mono time in ms they were resolved. The
-    /// command line and cwd of a process never change; files named on it are
-    /// re-checked every 5 s so one created after start is still found within 5 s.
-    arg_paths_cache: HashMap<(u32, u64), (Vec<String>, i64)>,
+    /// /proc/<pid>/stat field 22), with the RTF9 `arg_overflow` flag of the scan
+    /// and the mono time in ms they were resolved. The command line and cwd of a
+    /// process never change; files named on it are re-checked every 5 s so one
+    /// created after start is still found within 5 s.
+    arg_paths_cache: HashMap<(u32, u64), (Vec<String>, bool, i64)>,
     /// RTF5: arg files are computed only while a block can act; `true` so a platform
     /// built directly and snapshotted (the unit tests) still reports arg files.
     arg_files_on: bool,
@@ -91,9 +100,11 @@ pub struct LinuxPlatform {
     /// size, so every named file of at most 32 MiB is hashed as before.
     arg_hash_any: bool,
     /// RTF8 (RT4L-02): the extra arg-file arguments the watched environment variables
-    /// carry, per (pid, start time from /proc/<pid>/stat field 22); read once per
-    /// process instance, a failed read is not cached (the next snapshot retries).
-    env_args_cache: HashMap<(u32, u64), Vec<String>>,
+    /// carry, per (pid, start time from /proc/<pid>/stat field 22), with a true
+    /// `arg_overflow` flag when the read cut the environ short so a watched value may
+    /// sit past [`ENV_READ_MAX`]; read once per process instance, a failed read is not
+    /// cached (the next snapshot retries).
+    env_args_cache: HashMap<(u32, u64), (Vec<String>, bool)>,
 }
 
 impl Default for LinuxPlatform {
@@ -132,10 +143,12 @@ impl LinuxPlatform {
     }
 
     /// The existing regular files the command line names, resolved to absolute paths
-    /// (RTF5), plus their SHA-256. The first [`MAX_ARG_ARGS`] arguments after argv[0]
-    /// are read — a scan bound, not a positional window (RT4W-02) — and only a real
-    /// regular file stays; the process's own exe never counts as its own argument
-    /// file. At most [`MAX_ARG_FILES`] files per process.
+    /// (RTF5), plus their SHA-256, and the RTF9 `arg_overflow` flag: true when any
+    /// scan bound was hit and a named file can no longer be read and hashed. The
+    /// first [`MAX_ARG_ARGS`] arguments after argv[0] are read — a scan bound, not a
+    /// positional window (RT4W-02) — and only a real regular file stays; the
+    /// process's own exe never counts as its own argument file. At most
+    /// [`MAX_ARG_FILES`] files per process.
     ///
     /// RTF7 part 2: the resolving half is cached per (pid, start time) for
     /// [`ARG_PATHS_TTL_MS`] (see [`Self::resolved_arg_paths`]); every snapshot then
@@ -146,8 +159,8 @@ impl LinuxPlatform {
         pid: u32,
         cmdline: &[String],
         own_exe: &str,
-    ) -> Vec<ArgFile> {
-        let paths = self.resolved_arg_paths(pid, cmdline, own_exe);
+    ) -> (Vec<ArgFile>, bool) {
+        let (paths, overflow) = self.resolved_arg_paths(pid, cmdline, own_exe);
         let mut out: Vec<ArgFile> = Vec::new();
         for path in paths {
             let Ok(meta) = fs::metadata(&path) else {
@@ -170,48 +183,56 @@ impl LinuxPlatform {
             };
             out.push(ArgFile { path, sha256 });
         }
-        out
+        (out, overflow)
     }
 
     /// RTF7 part 2: the resolved arg-file paths of one process, from the candidate
     /// scan of [`Self::scan_arg_paths`], cached per (pid, start time from
-    /// /proc/<pid>/stat field 22) with the mono time in ms of the scan; a list
-    /// younger than [`ARG_PATHS_TTL_MS`] is reused as it stands, an older one is
-    /// resolved again.
-    fn resolved_arg_paths(&mut self, pid: u32, cmdline: &[String], own_exe: &str) -> Vec<String> {
+    /// /proc/<pid>/stat field 22) with the RTF9 flag and the mono time in ms of the
+    /// scan; a list younger than [`ARG_PATHS_TTL_MS`] is reused as it stands, an
+    /// older one is resolved again.
+    fn resolved_arg_paths(
+        &mut self,
+        pid: u32,
+        cmdline: &[String],
+        own_exe: &str,
+    ) -> (Vec<String>, bool) {
         let key = (pid, proc_start(pid));
         let now = self.mono_ms();
-        if let Some((paths, at)) = self.arg_paths_cache.get(&key) {
+        if let Some((paths, overflow, at)) = self.arg_paths_cache.get(&key) {
             if now - *at < ARG_PATHS_TTL_MS {
-                return paths.clone();
+                return (paths.clone(), *overflow);
             }
         }
-        let paths = self.scan_arg_paths(pid, cmdline, own_exe);
+        let (paths, overflow) = self.scan_arg_paths(pid, cmdline, own_exe);
         if self.arg_paths_cache.len() >= 20_000 {
             self.arg_paths_cache.clear();
         }
-        self.arg_paths_cache.insert(key, (paths.clone(), now));
-        paths
+        self.arg_paths_cache
+            .insert(key, (paths.clone(), overflow, now));
+        (paths, overflow)
     }
 
     /// RTF8 (RT4L-02): the extra arg-file arguments the process's watched environment
     /// variables carry: the value of every [`ENV_ARG_VARS`] name from
-    /// /proc/<pid>/environ, a path-list value split on ':' first. Read once per
-    /// (pid, start time from /proc/<pid>/stat field 22), like the other per-process
-    /// caches; a failed read is not cached, so the next snapshot tries again.
-    fn env_extra_args(&mut self, pid: u32) -> Vec<String> {
+    /// /proc/<pid>/environ, a path-list value split on ':' first, with a true
+    /// `arg_overflow` flag when the read cut the environ short so a watched value
+    /// may sit past [`ENV_READ_MAX`]. Read once per (pid, start time from
+    /// /proc/<pid>/stat field 22), like the other per-process caches; a failed read
+    /// is not cached, so the next snapshot tries again.
+    fn env_extra_args(&mut self, pid: u32) -> (Vec<String>, bool) {
         let key = (pid, proc_start(pid));
-        if let Some(args) = self.env_args_cache.get(&key) {
-            return args.clone();
+        if let Some((args, truncated)) = self.env_args_cache.get(&key) {
+            return (args.clone(), *truncated);
         }
-        let Some(args) = read_environ_args(pid) else {
-            return Vec::new();
+        let Some((args, truncated)) = read_environ_args(pid) else {
+            return (Vec::new(), false);
         };
         if self.env_args_cache.len() >= 20_000 {
             self.env_args_cache.clear();
         }
-        self.env_args_cache.insert(key, args.clone());
-        args
+        self.env_args_cache.insert(key, (args.clone(), truncated));
+        (args, truncated)
     }
 
     /// The resolving half of the arg-file scan (RTF5, RT4W-01): the first
@@ -228,24 +249,43 @@ impl LinuxPlatform {
     /// the SHA cache.
     ///
     /// RTF8 (RT4L-02): the values of the watched environment variables ride in as
-    /// extra arguments behind the command line ([`Self::env_extra_args`]), so the
-    /// same [`arg_candidates`] splitting and the same filters apply to them.
-    fn scan_arg_paths(&mut self, pid: u32, cmdline: &[String], own_exe: &str) -> Vec<String> {
+    /// extra arguments ([`Self::env_extra_args`]), so the same [`arg_candidates`]
+    /// splitting and the same filters apply to them.
+    ///
+    /// RTF9 (RT6W-02): the watched environment values are scanned FIRST, then the
+    /// command line, so a bound below can never hide a watched value behind
+    /// command-line noise, and the second half of the pair is the flag: True when
+    /// any bound was hit — the command line has more than [`MAX_ARG_ARGS`]
+    /// arguments after argv[0], the candidate or file cap stopped the scan, or the
+    /// environ read cut the watched values short. A bound can then no longer hide
+    /// a file: the caller reports the flag and the block side treats the process
+    /// as blocked.
+    fn scan_arg_paths(
+        &mut self,
+        pid: u32,
+        cmdline: &[String],
+        own_exe: &str,
+    ) -> (Vec<String>, bool) {
         let mut out: Vec<String> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
-        // RTF8 (RT4L-02): the watched environment variables' values, read (and
-        // cached) once per process instance.
-        let env_args = self.env_extra_args(pid);
+        // RTF8 (RT4L-02), RTF9 (RT6W-02): the watched environment variables' values,
+        // read (and cached) once per process instance, scanned before the command
+        // line; when the environ read is cut short a watched value may sit past it.
+        let (env_args, env_truncated) = self.env_extra_args(pid);
+        let mut overflow = env_truncated;
+        // RTF9 (RT6W-02): more arguments after argv[0] than the scan reads is a
+        // bound hit: the cut-off rest may name a blocked file.
+        overflow |= cmdline.len() > 1 + MAX_ARG_ARGS;
         // Read /proc/<pid>/cwd once, and only when a relative candidate needs it.
         let mut cwd: Option<PathBuf> = None;
         let mut read = 0usize;
-        'args: for arg in cmdline
-            .iter()
-            .skip(1)
-            .take(MAX_ARG_ARGS)
-            .map(String::as_str)
-            .chain(env_args.iter().map(String::as_str))
-        {
+        'args: for arg in env_args.iter().map(String::as_str).chain(
+            cmdline
+                .iter()
+                .skip(1)
+                .take(MAX_ARG_ARGS)
+                .map(String::as_str),
+        ) {
             for mut candidate in arg_candidates(arg) {
                 if candidate.is_empty() {
                     continue;
@@ -253,6 +293,7 @@ impl LinuxPlatform {
                 // RT4W-01: after MAX_ARG_CANDIDATES candidates in total, the scan of
                 // this process stops.
                 if read >= MAX_ARG_CANDIDATES {
+                    overflow = true;
                     break 'args;
                 }
                 read += 1;
@@ -276,11 +317,12 @@ impl LinuxPlatform {
                 seen.push(candidate.clone());
                 out.push(candidate);
                 if out.len() >= MAX_ARG_FILES {
+                    overflow = true;
                     break 'args;
                 }
             }
         }
-        out
+        (out, overflow)
     }
 
     /// One process row. None when /proc/<pid>/exe cannot be read: kernel threads have no exe,
@@ -310,10 +352,12 @@ impl LinuxPlatform {
             .unwrap_or_default();
         // RTF5: files named on the command line, resolved to absolute paths here so the
         // matching rule can block a listed one; computed only while a block can act.
-        let arg_files = if self.arg_files_on {
+        // RTF9 (RT6W-02): a scan bound hit flags the process, so a cut-off scan cannot
+        // hide a blocked file from the block side.
+        let (arg_files, arg_overflow) = if self.arg_files_on {
             self.arg_files_from_cmdline(pid, &cmdline, &path)
         } else {
-            Vec::new()
+            (Vec::new(), false)
         };
         let file_stat = fs::metadata(&path).ok();
         let file_user_writable = if deleted {
@@ -355,6 +399,7 @@ impl LinuxPlatform {
             file_user_writable,
             cmdline,
             arg_files,
+            arg_overflow,
         })
     }
 }
@@ -597,18 +642,21 @@ fn status_path(pid: u32, leaf: &str) -> PathBuf {
 
 /// RTF8 (RT4L-02): the watched environment values of /proc/<pid>/environ: the
 /// value of every [`ENV_ARG_VARS`] name, at most [`ENV_READ_MAX`] bytes, a
-/// path-list value split on ':' first. `None` when the read fails, so the caller
-/// does not cache anything for the process.
-fn read_environ_args(pid: u32) -> Option<Vec<String>> {
-    let raw = {
-        let file = fs::File::open(status_path(pid, "environ")).ok()?;
-        let mut buf = Vec::new();
-        // take() stops at ENV_READ_MAX bytes; a short read still returns the bytes.
-        file.take(ENV_READ_MAX).read_to_end(&mut buf).ok()?;
-        buf
-    };
+/// path-list value split on ':' first. The second half of the pair is a true
+/// overflow flag when the read cut the environ short: a watched value may sit
+/// past [`ENV_READ_MAX`], so the caller must treat the process as overflowed
+/// (RTF9). `None` when the read fails, so the caller does not cache anything
+/// for the process.
+fn read_environ_args(pid: u32) -> Option<(Vec<String>, bool)> {
+    let file = fs::File::open(status_path(pid, "environ")).ok()?;
+    let mut buf: Vec<u8> = Vec::new();
+    // One byte past ENV_READ_MAX: a full read means the environ is longer than the
+    // bound, not that it ends at the bound, and a watched value may sit past it.
+    file.take(ENV_READ_MAX + 1).read_to_end(&mut buf).ok()?;
+    let truncated = buf.len() as u64 > ENV_READ_MAX;
+    buf.truncate(ENV_READ_MAX as usize);
     let mut out: Vec<String> = Vec::new();
-    for entry in raw.split(|&byte| byte == 0) {
+    for entry in buf.split(|&byte| byte == 0) {
         // Entries are NAME=value strings; a lossy read still yields readable paths.
         let text = String::from_utf8_lossy(entry);
         let Some((name, value)) = text.split_once('=') else {
@@ -623,7 +671,7 @@ fn read_environ_args(pid: u32) -> Option<Vec<String>> {
             out.push(value.to_string());
         }
     }
-    Some(out)
+    Some((out, truncated))
 }
 
 #[cfg(test)]
@@ -1153,8 +1201,14 @@ mod tests {
         let _ = child.wait();
         let _ = fs::remove_dir_all(&work);
 
-        let arg = &row.arg_files[0];
-        assert_eq!(Path::new(&arg.path), big.as_path(), "the big file is named");
+        // RTF9 (RT6W-02): the watched environment values are scanned before the
+        // command line now, so a test VM's own watched value can land first: find
+        // the big file by its path, not by its place in the row.
+        let arg = row
+            .arg_files
+            .iter()
+            .find(|a| Path::new(&a.path) == big.as_path())
+            .expect("the big file is named");
         assert!(
             arg.sha256.is_none(),
             "a file over 32 MiB is not hashed (sha256 stays None)"
@@ -1328,6 +1382,98 @@ mod tests {
             "the compound's file resolved: arg_files={:?} cmdline={:?}",
             row.arg_files,
             row.cmdline
+        );
+    }
+
+    /// RTF9 (RT6W-02): a child whose command line carries more than MAX_ARG_ARGS
+    /// filler words before a named file flags `arg_overflow` and the bounded scan
+    /// names no arg file, so a block list treats the process as blocked.
+    #[test]
+    fn rtf9_many_filler_args_set_overflow() {
+        let work = std::env::temp_dir().join(format!("lockdown-rtf9-ov-{}", std::process::id()));
+        fs::create_dir_all(&work).expect("the temp folder is creatable");
+        let script = work.join("blocked.sh");
+        fs::write(&script, b"echo blocked\n").expect("the temp file writes");
+        let shell = work.join("mysh");
+        fs::copy(dash_bin(), &shell).expect("copying the shell works");
+        let mut command = Command::new(&shell);
+        command.args(["-c", "sleep 30"]);
+        for _ in 0..MAX_ARG_ARGS + 1 {
+            command.arg("filler");
+        }
+        command.arg(&script);
+        for name in ENV_ARG_VARS {
+            command.env_remove(name);
+        }
+        let mut child = command
+            .current_dir(&work)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawning the shell works");
+        let mut platform = LinuxPlatform::default();
+        let row =
+            find_process(&mut platform, child.id()).expect("the child appears in the snapshot");
+        let _ = platform.kill(child.id());
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&work);
+
+        assert!(
+            row.arg_overflow,
+            "more than MAX_ARG_ARGS fillers before {script:?} flag the overflow (RTF9)"
+        );
+        assert!(
+            !row.arg_files
+                .iter()
+                .any(|f| f.path == script.to_string_lossy()),
+            "the bounded scan named no arg file: arg_files={:?} cmdline={:?} (len {})",
+            row.arg_files,
+            row.cmdline,
+            row.cmdline.len()
+        );
+    }
+
+    /// RTF9 (RT6W-02): a normal child, whose command line sits far below every
+    /// bound and whose named file the scan still finds, reports no overflow.
+    #[test]
+    fn rtf9_normal_child_reports_no_overflow() {
+        let work = std::env::temp_dir().join(format!("lockdown-rtf9-ok-{}", std::process::id()));
+        fs::create_dir_all(&work).expect("the temp folder is creatable");
+        let script = work.join("blocked.sh");
+        fs::write(&script, b"echo blocked\n").expect("the temp file writes");
+        let shell = work.join("mysh");
+        fs::copy(dash_bin(), &shell).expect("copying the shell works");
+        let mut command = Command::new(&shell);
+        for name in ENV_ARG_VARS {
+            command.env_remove(name);
+        }
+        let mut child = command
+            .args(["-c", "sleep 30", "blocked.sh"])
+            .current_dir(&work)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawning the shell works");
+        let mut platform = LinuxPlatform::default();
+        let row =
+            find_process(&mut platform, child.id()).expect("the child appears in the snapshot");
+        let _ = platform.kill(child.id());
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&work);
+
+        assert!(
+            !row.arg_overflow,
+            "a normal command line hits no bound: arg_files={:?}",
+            row.arg_files
+        );
+        assert!(
+            row.arg_files
+                .iter()
+                .any(|f| f.path == script.to_string_lossy()),
+            "the normal child's named file stays an arg file: arg_files={:?}",
+            row.arg_files
         );
     }
 }

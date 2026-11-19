@@ -332,3 +332,90 @@ fn r31_test_mode_cancel() {
     assert!(schedule::has_ended(&cancelled, start, "b"));
     assert!(schedule::has_ended(&cancelled, start + 3 * MIN, "b"));
 }
+
+/// RT7L-01: the break numbers come over the pipe, so `validate` refuses those a u32 cycle
+/// cannot hold (0, or more than one day, either field). The error names the break numbers,
+/// like the other ScheduleError texts.
+#[test]
+fn rt7l_01_bad_breaks_refused() {
+    let start = ist::from_ist(2026, 11, 20, 9, 0);
+    let end = start + 60 * MIN;
+    let bad = |work_min: u32, break_min: u32| {
+        let mut s = block("t-a1", start, end);
+        s.breaks = Some(Breaks {
+            work_min,
+            break_min,
+        });
+        schedule::validate(&s, true).unwrap_err().to_string()
+    };
+    for (msg, w, b) in [
+        ("zero work", 0, 5),
+        ("zero break", 25, 0),
+        ("work over one day", 1441, 5),
+        ("break over one day", 5, 1441),
+        ("u32::MAX break", 25, u32::MAX),
+    ] {
+        let err = bad(w, b);
+        assert!(
+            err.contains("break"),
+            "{msg}: expected a break error, got: {err}"
+        );
+    }
+    // One day on each side is the edge and stays allowed.
+    let mut edges = block("t-a1", start, end);
+    edges.breaks = Some(Breaks {
+        work_min: 1440,
+        break_min: 1440,
+    });
+    assert_eq!(schedule::validate(&edges, true), Ok(()));
+}
+
+/// RT7L-01: a schedule already stored with bad break numbers must not crash. `in_break`
+/// treats it as never in a break, so the block enforces straight through.
+#[test]
+fn rt7l_01_stored_bad_breaks_enforce_through() {
+    let start = ist::from_ist(2026, 11, 20, 9, 0);
+    let end = start + 60 * MIN;
+    let mut stored = block("t-a1", start, end);
+    stored.breaks = Some(Breaks {
+        work_min: 1,
+        break_min: u32::MAX, // the old code overflowed the u32 cycle sum here
+    });
+    assert!(!schedule::in_break(&stored, start + 2 * MIN));
+    assert!(schedule::is_enforcing(&stored, start + 2 * MIN, "b"));
+    assert!(schedule::is_in_occurrence(&stored, start + 2 * MIN, "b"));
+    // An UntilRestart block started far before the epoch also passes through the
+    // minutes-since-start computation without an overflow.
+    let mut old = block("t-old", i64::MIN, 0);
+    old.end = EndRule::UntilRestart {
+        boot_id: "b-a".to_string(),
+    };
+    old.breaks = Some(Breaks {
+        work_min: 25,
+        break_min: 5,
+    });
+    let _ = schedule::in_break(&old, 0);
+    let _ = schedule::is_enforcing(&old, 0, "b-a");
+}
+
+/// RT7L-01 (c): no other arithmetic on IPC-given times may panic either. A stored schedule
+/// with extreme `start`/`end` values only ever comes out as a plain answer.
+#[test]
+fn rt7l_01_extreme_times_do_not_panic() {
+    // A daily repeat whose occurrence end is i64::MAX.
+    let mut huge = block("t-ext", 0, i64::MAX);
+    huge.repeat = Some(Repeat::Daily { until: i64::MAX });
+    assert!(schedule::is_enforcing(&huge, HOUR, "b"));
+    assert!(!schedule::occurrences(&huge, 0, 2 * DAY).is_empty());
+    // A repeat backed onto the maximum instant: the last-day walk stays bounded, both for
+    // the 24 h guard and the last day hunt.
+    let mut end_repeat = block("t-ext", i64::MIN + 1, i64::MAX);
+    end_repeat.repeat = Some(Repeat::Daily { until: i64::MAX });
+    let _ = schedule::has_ended(&end_repeat, 0, "b");
+    let mut weekday_end = block("t-ext", i64::MAX - HOUR, i64::MAX);
+    weekday_end.repeat = Some(Repeat::Weekdays {
+        days: vec![0, 1, 2, 3, 4, 5, 6],
+        until: i64::MAX,
+    });
+    let _ = schedule::has_ended(&weekday_end, i64::MAX - HOUR, "b");
+}

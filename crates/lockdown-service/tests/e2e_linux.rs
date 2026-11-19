@@ -179,9 +179,14 @@ fn r02_blocked_script_by_arg_files_killed() {
     // The hard link is the same file under a new name: one inode, same bytes, same SHA.
     let renamed = dir.join("renamed.sh");
     fs::hard_link(&script, &renamed).expect("hard-linking the blocked script works");
+    // RT6W-04: a blocklist entry groups its whole private folder on the block side, so
+    // the host copy must live in a SIBLING folder, outside the entry's folder: the
+    // arg files of the command line must remain the only rule that can catch it.
     // A byte copy of dash with one appended byte: its sha is outside the hosts hashed
     // at start, its name is no host name, so only the arg files can see the script.
-    let patched = dir.join("patched");
+    let host_dir = PathBuf::from(FIXTURE_ROOT).join("rtf5-host");
+    fs::create_dir_all(&host_dir).expect("the host folder is creatable");
+    let patched = host_dir.join("patched");
     fs::copy(dash_bin(), &patched).expect("copying dash works");
     let mut marked = fs::OpenOptions::new()
         .append(true)
@@ -260,8 +265,12 @@ fn rtf8_blocked_script_by_env_killed() {
     // size; the block entry names the original by path, sha and size.
     let renamed = dir.join("renamed.sh");
     fs::copy(&script, &renamed).expect("copying the blocked script works");
-    // A bash copy in the fixture folder, so the dev scope sees the host (R47).
-    let bash = dir.join("host-bash");
+    // The host copy sits in a SIBLING folder, outside the entry's folder, so the
+    // block-side folder grouping (RT6W-04) can never catch it: only the watched
+    // environment value can (RT4L-02). The dev scope still sees it (R47).
+    let host_dir = PathBuf::from(FIXTURE_ROOT).join("rtf8-host");
+    fs::create_dir_all(&host_dir).expect("the host folder is creatable");
+    let bash = host_dir.join("host-bash");
     fs::copy(bash_bin(), &bash).expect("copying bash works");
 
     let mut kids = Children::default();
@@ -285,12 +294,15 @@ fn rtf8_blocked_script_by_env_killed() {
         },
     );
 
-    // `bash -c "sleep 60"` with BASH_ENV=renamed.sh: bash sources that file first,
-    // whose `sleep 300` keeps it alive as the fixture path long enough for the
-    // kill; the blocked file's path rides in no command line argument.
+    // `bash -c "sleep 60; sleep 60"` with BASH_ENV=renamed.sh: bash sources that file
+    // first, whose `sleep 300` keeps it alive as the fixture path long enough for the
+    // kill; the blocked file's path rides in no command line argument. Two `-c`
+    // commands, because a single simple one makes bash exec-optimize itself into
+    // /usr/bin/sleep at once (bash 5.2), out of the scope before the daemon ever sees
+    // a fixture process.
     let host = kids.spawn_env(
         &bash,
-        &["-c", "sleep 60"],
+        &["-c", "sleep 60; sleep 60"],
         &[("BASH_ENV", renamed.to_str().unwrap())],
     );
     assert!(

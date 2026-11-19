@@ -44,6 +44,7 @@ fn proc(path: &str) -> ProcessInfo {
         file_user_writable: false,
         cmdline: Vec::new(),
         arg_files: Vec::new(),
+        arg_overflow: false,
     }
 }
 
@@ -69,6 +70,12 @@ fn writable(mut p: ProcessInfo) -> ProcessInfo {
 
 fn with_cmdline(mut p: ProcessInfo, args: &[&str]) -> ProcessInfo {
     p.cmdline = args.iter().map(|s| s.to_string()).collect();
+    p
+}
+
+/// RTF9 (RT6W-02): the arg-file scan of this process hit a size bound.
+fn overflow(mut p: ProcessInfo) -> ProcessInfo {
+    p.arg_overflow = true;
     p
 }
 
@@ -185,25 +192,27 @@ fn r43_app_matching() {
     assert!(block_entry_matches(&e, &proc("/usr/bin/game"), LIN, &[]));
     assert!(!block_entry_matches(&e, &proc("/usr/bin/Game"), LIN, &[]));
 
-    // Block rule: SHA-256 equal (both Some).
+    // Block rule: SHA-256 equal (both Some). Every process here lives outside the entry's
+    // folder, so only the rule under test can fire: the block-side folder rule (RT6W-04)
+    // would match a same-folder helper, and it has its own test.
     let e = sha(entry("C:\\Apps\\a.exe"), "aa11");
     assert!(block_entry_matches(
         &e,
-        &with_sha(proc("C:\\Apps\\renamed.exe"), "AA11"),
+        &with_sha(proc("C:\\Elsewhere\\renamed.exe"), "AA11"),
         WIN,
         &[]
     ));
     // Non-match: both hashes stored but different (path and name differ too, so no other rule fires).
     assert!(!block_entry_matches(
         &e,
-        &with_sha(proc("C:\\Apps\\copy.exe"), "bb22"),
+        &with_sha(proc("C:\\Elsewhere\\copy.exe"), "bb22"),
         WIN,
         &[]
     ));
     // Non-match: the process has no hash.
     assert!(!block_entry_matches(
         &e,
-        &proc("C:\\Apps\\renamed.exe"),
+        &proc("C:\\Elsewhere\\renamed.exe"),
         WIN,
         &[]
     ));
@@ -211,7 +220,7 @@ fn r43_app_matching() {
     // Block rule: OriginalFilename plus ProductName equal, non-empty on both.
     let e = pe(entry("C:\\Apps\\a.exe"), "Game.exe", "Super Game");
     let p = with(
-        proc("C:\\Apps\\moved.exe"),
+        proc("C:\\Elsewhere\\moved.exe"),
         Some("GAME.EXE"),
         Some("super game"),
     );
@@ -225,14 +234,22 @@ fn r43_app_matching() {
     // Non-match: the pair is not complete (ProductName differs).
     assert!(!block_entry_matches(
         &e,
-        &with(proc("C:\\Apps\\moved.exe"), Some("GAME.EXE"), Some("Other")),
+        &with(
+            proc("C:\\Elsewhere\\moved.exe"),
+            Some("GAME.EXE"),
+            Some("Other")
+        ),
         WIN,
         &[]
     ));
     // Non-match: an empty PE name never pairs.
     assert!(!block_entry_matches(
         &pe(entry("C:\\Apps\\a.exe"), "", "Super Game"),
-        &with(proc("C:\\Apps\\moved.exe"), Some("x"), Some("super game")),
+        &with(
+            proc("C:\\Elsewhere\\moved.exe"),
+            Some("x"),
+            Some("super game")
+        ),
         WIN,
         &[]
     ));
@@ -857,4 +874,107 @@ fn r30_multiprocess_and_no_window() {
         allow_entry_matches(&e, &bash, LIN),
         allow_entry_matches(&e, &bash_no_window, LIN)
     );
+}
+
+/// RT6W-04: a blocklist entry groups the helpers in its private folder, like the allow
+/// side groups them (R30) — but in the safe direction: any process under the entry's
+/// folder is blocked, including one whose file the user can write.
+#[test]
+fn rt6w_04_block_side_groups_folder() {
+    // A helper in the entry's folder or under it is blocked with the app.
+    let e = entry("C:\\Games\\X\\game.exe");
+    assert!(block_entry_matches(
+        &e,
+        &proc("C:\\Games\\X\\bin\\shipping.exe"),
+        WIN,
+        &[]
+    ));
+    assert!(block_entry_matches(
+        &e,
+        &proc("C:\\Games\\X\\helper.exe"),
+        WIN,
+        &[]
+    ));
+    // Unlike the allow side, the block side does not skip user-writable helpers.
+    assert!(block_entry_matches(
+        &e,
+        &writable(proc("C:\\Games\\X\\helper.exe")),
+        WIN,
+        &[]
+    ));
+    // An app in another tree is untouched.
+    assert!(!block_entry_matches(
+        &e,
+        &proc("C:\\Windows\\notepad.exe"),
+        WIN,
+        &[]
+    ));
+    // The entry's own path still matches (rule a) with or without the new rule.
+    assert!(block_entry_matches(
+        &e,
+        &proc("C:\\Games\\X\\game.exe"),
+        WIN,
+        &[]
+    ));
+
+    // A shared folder does not group, so Downloads stays per-exact-exe.
+    let dl = entry("C:\\Users\\me\\Downloads\\game.exe");
+    assert!(!block_entry_matches(
+        &dl,
+        &proc("C:\\Users\\me\\Downloads\\other.exe"),
+        WIN,
+        &[]
+    ));
+
+    // Linux: /opt/game groups a helper under it (/, /opt itself stay shared).
+    let lin = entry("/opt/game/game");
+    assert!(block_entry_matches(
+        &lin,
+        &proc("/opt/game/bin/helper"),
+        LIN,
+        &[]
+    ));
+    assert!(!block_entry_matches(
+        &lin,
+        &proc("/opt/other/puzzle"),
+        LIN,
+        &[]
+    ));
+    // /usr/bin is shared: foo does not block bar.
+    let usr = entry("/usr/bin/foo");
+    assert!(!block_entry_matches(&usr, &proc("/usr/bin/bar"), LIN, &[]));
+}
+
+/// RTF9 (RT6W-02): when the arg-file scan hit a size bound, a block entry that
+/// matches nothing about the process still blocks it, and the allow rules never
+/// read the flag: an overflowed process is never allowed (R1).
+#[test]
+fn rtf9_overflow_blocks_and_never_allows() {
+    for os in [WIN, LIN] {
+        let p = proc(if os == WIN {
+            "C:\\Users\\bob\\Downloads\\game.exe"
+        } else {
+            "/home/bob/Downloads/game"
+        });
+        let e = sha(
+            entry(if os == WIN {
+                "C:\\Windows\\System32\\cmd.exe"
+            } else {
+                "/usr/bin/vim"
+            }),
+            "1111",
+        );
+        assert!(
+            !block_entry_matches(&e, &p, os, &[]),
+            "the control: the entry matches nothing"
+        );
+        assert!(
+            block_entry_matches(&e, &overflow(p.clone()), os, &[]),
+            "a locked scan bound hides a named file, so fail closed (RTF9)"
+        );
+        assert!(
+            !allow_entry_matches(&e, &overflow(p), os),
+            "arg_overflow never allows (R1)"
+        );
+    }
 }

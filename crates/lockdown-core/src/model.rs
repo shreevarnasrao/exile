@@ -181,4 +181,7 @@ pub struct ProcessInfo {
     /// Existing regular files named on the command line (RTF5), resolved to absolute
     /// paths by the platform; block side only.
     pub arg_files: Vec<ArgFile>,
+    /// RTF9: the arg-file scan hit a bound; the block side treats the process as blocked.
+    #[serde(default)]
+    pub arg_overflow: bool,
 }
