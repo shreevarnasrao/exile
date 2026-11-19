@@ -550,6 +550,8 @@ phase_allow() {
     ld_create "$(mk_list la allow "{\"path\":\"$ATK/allowed-bin\",\"name\":\"allowed-bin\",\"sha256\":\"$sha\",\"size\":$size}")" >/dev/null
     ld_startnow la a1 >/dev/null
     run_att A-clean-allowed 20 $NOBODY "$ATK/allowed-bin" 120
+    pkill -9 -u nobody -f "$ATK/allowed-bin" 2>/dev/null || true
+    sleep 0.5
     # RT1-04 shape: in-place same-size byte swap, mtime restored to the nanosecond
     python3 - "$ATK/allowed-bin" <<'PY'
 import os, sys
