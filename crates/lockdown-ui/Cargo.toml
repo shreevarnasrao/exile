@@ -14,7 +14,15 @@ path = "src/main.rs"
 lockdown-core.workspace = true
 serde_json.workspace = true
 lockdown-client = { path = "../lockdown-client" }
-slint = "1.19"
+# R38: draw with the software renderer (main.rs selects it). The OpenGL femtovg renderer and
+# every other backend stay out of the build, so the binary keeps the working set small.
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-software",
+    "compat-1-2",
+    "accessibility",
+] }
 # R14: the OS notification. The service has no desktop; the UI shows the notices itself.
 notify-rust = "4"
 # `--fake --screenshot`: the window snapshots go out as PNG files (T16B 8).
