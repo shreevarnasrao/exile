@@ -195,7 +195,7 @@ fn r02_blocklist_allows_other_apps() {
 const DASH_SHA: &str = "3b4b9c8a1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5e6f7081920a3b4c5d6";
 
 /// A Linux policy input at a trusted time inside the s1 block, with the given host hashes.
-fn linux_input(st: &State, host_hashes: &[String]) -> PolicyInput<'_> {
+fn linux_input<'a>(st: &'a State, host_hashes: &'a [String]) -> PolicyInput<'a> {
     PolicyInput {
         state: st,
         now: Some(at(10, 0)),
