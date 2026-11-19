@@ -634,6 +634,7 @@ pub(crate) mod testutil {
             file_user_writable: false,
             cmdline: Vec::new(),
             arg_files: Vec::new(),
+            arg_overflow: false,
         }
     }
 

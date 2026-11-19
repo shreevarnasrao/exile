@@ -99,6 +99,7 @@ fn restart_app<P: Platform>(e: &Engine<P>, entry: AppEntry) -> Response {
         file_user_writable: false,
         cmdline: Vec::new(),
         arg_files: Vec::new(),
+        arg_overflow: false,
     };
     match decide(&input, &p) {
         Verdict::Allow => Response::Ok,
