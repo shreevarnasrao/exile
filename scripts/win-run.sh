@@ -73,6 +73,13 @@ git checkout -q -f --detach \$ref; git clean -qfdx -e target
 \$env:CARGO_TARGET_DIR=\"\$d\\target\"; \$env:CARGO_TERM_COLOR='never'; \$env:CARGO_BUILD_JOBS='12'
 & { $cmd }
 exit \$LASTEXITCODE"
-b64=$(printf '%s' "$ps" | iconv -t UTF-16LE | base64 -w0)
+# The script goes over as a file (UTF-8 with a BOM, so PowerShell 5.1 reads it right): an
+# -EncodedCommand of this size passes the 8191-character limit of the Windows command line.
+run="run-$safe-$$.ps1"
+{ printf '\xef\xbb\xbf'; printf '%s\n' "$ps"; } > "$tmp/$run"
+scp -q "${opts[@]}" "$tmp/$run" "$host:C:/lockdown-ci/bundles/$run" || { echo "copy to the laptop failed" >&2; exit 70; }
 echo "== win-run on $host: $cmd" >&2
-ssh "${opts[@]}" "$host" "powershell -NoProfile -NonInteractive -EncodedCommand $b64" 2> >(grep -v -e '^#< CLIXML' -e '<Objs Version' >&2)
+ssh "${opts[@]}" "$host" "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\\lockdown-ci\\bundles\\$run" 2> >(grep -v -e '^#< CLIXML' -e '<Objs Version' >&2)
+rc=$?
+ssh "${opts[@]}" "$host" "del C:\\lockdown-ci\\bundles\\$run" >/dev/null 2>&1
+exit $rc
