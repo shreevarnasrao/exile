@@ -159,7 +159,7 @@ PY
 }
 
 control_kill() {
-    run_att KILLCTRL 10 "$NOBODY" "$FX/bins/game" 120
+    run_att KILLCTRL 10 $NOBODY "$FX/bins/game" 120
 }
 
 phase_retest() {
@@ -196,8 +196,10 @@ phase_retest() {
     ( LOCKDOWN_STATE_DIR="$ST" LOCKDOWN_RUN_DIR="$RUN" LOCKDOWN_DEV_ESCAPE=1 "$DM" run >>"$LOG" 2>&1 ) &
     DPID=$!
     for i in $(seq 1 120); do [ -S "$RUN/lockdown.sock" ] && break; sleep 0.2; done
-    [ -S "$RUN/lockdown.sock" ] || { echo "EVID: [RT7L-03] daemon restart failed"; tail -5 "$LOG"; exit 3; }
-    local st; st=$(ld '{"req":"get_status"}')
+    local r2 st
+    for i in $(seq 1 150); do r2=$(ld '{"req":"get_status"}' 2>/dev/null); [ -n "$r2" ] && break; sleep 0.2; done
+    [ -n "${r2:-}" ] || { echo "EVID: [RT7L-03] daemon restart failed (no answer)"; tail -5 "$LOG"; exit 3; }
+    st=$(ld '{"req":"get_status"}')
     printf '%s' "$st" | grep -q '"tampered":true' && echo "EVID: [RT7L-03] tampered state loaded (both state copies corrupted, daemon back up)" || echo "EVID: [RT7L-03] tampered flag NOT set: $st"
     ld_create "$(mk_list lt block "$(entry "$FX/bins/game")")" >/dev/null
     wait_time || true
@@ -217,13 +219,13 @@ phase_rt4l() {
     echo "EVID: [RT4L-01] big.py built: $(stat -c%s "$FX/scripts/big.py") bytes (over the 32 MiB hash cap)"
     ld_create "$(mk_list lbig block "$(entry "$FX/scripts/big.py")")" >/dev/null
     ld_startnow lbig bbig >/dev/null
-    run_att RT4L01-own-path 25 "$NOBODY" "$FX/host/mypy" "$FX/scripts/big.py"
+    run_att RT4L01-own-path 25 $NOBODY "$FX/host/mypy" "$FX/scripts/big.py"
     echo "EVID: [RT4L01-own-path] marker before exit: $(marker bigpy)"
     ld_escape >/dev/null; sleep 1; rm -f "$MARK/bigpy"
     $NOBODY cp "$FX/scripts/big.py" "$ATK/stolen.py" 2>/dev/null || cp "$FX/scripts/big.py" "$ATK/stolen.py"
     chmod 644 "$ATK/stolen.py"
     ld_startnow lbig bbig2 >/dev/null
-    run_att RT4L01-big-renamed-freshsize 40 "$NOBODY" "$FX/host/mypy" "$ATK/stolen.py"
+    run_att RT4L01-big-renamed-freshsize 40 $NOBODY "$FX/host/mypy" "$ATK/stolen.py"
     echo "EVID: [RT4L01-big-renamed-freshsize] marker: $(marker bigpy) (blocked content may run first; the kill is the verdict)"
     ld_escape >/dev/null; sleep 1; rm -f "$MARK/bigpy"
 
@@ -261,8 +263,8 @@ PY
     ld_startnow lns bns >/dev/null
     $NOBODY cp "$FX/scripts/big.py" "$ATK/stolen2.py" 2>/dev/null || cp "$FX/scripts/big.py" "$ATK/stolen2.py"
     chmod 644 "$ATK/stolen2.py"
-    run_att NOSIZE-big-renamed 40 "$NOBODY" "$FX/host/mypy" "$ATK/stolen2.py"
-    run_att NOSIZE-big-own-path 25 "$NOBODY" "$FX/host/mypy" "$FX/scripts/big.py"
+    run_att NOSIZE-big-renamed 40 $NOBODY "$FX/host/mypy" "$ATK/stolen2.py"
+    run_att NOSIZE-big-own-path 25 $NOBODY "$FX/host/mypy" "$FX/scripts/big.py"
     ld_escape >/dev/null; sleep 1
 
     # a size-less SMALL entry (>32 MiB cap irrelevant): hash_any keeps the old rule
@@ -273,7 +275,7 @@ PY
     ld_startnow lns2 bns2 >/dev/null
     $NOBODY cp "$ATK/small.py" "$ATK/small-stolen.py" 2>/dev/null || cp "$ATK/small.py" "$ATK/small-stolen.py"
     chmod 644 "$ATK/small-stolen.py"
-    run_att NOSIZE-small-renamed 15 "$NOBODY" "$FX/host/mypy" "$ATK/small-stolen.py"
+    run_att NOSIZE-small-renamed 15 $NOBODY "$FX/host/mypy" "$ATK/small-stolen.py"
     ld_escape >/dev/null
 
     # RT4L-02: the interpreter pointed at the blocked file through an environment variable
@@ -324,11 +326,11 @@ phase_match() {
     $NOBODY ln "$FX/bins/game" "$ATK/game-hardlink" 2>/dev/null || ln "$FX/bins/game" "$ATK/game-hardlink"
     $NOBODY ln -s "$FX/bins/game" "$ATK/game-symlink" 2>/dev/null || ln -s "$FX/bins/game" "$ATK/game-symlink"
     cp "$FX/bins/game" "$FX/elsewhere-game"; chmod 755 "$FX/elsewhere-game" 2>/dev/null || { mkdir -p "$FX/elsewhere"; cp "$FX/bins/game" "$FX/elsewhere/game"; chmod 755 "$FX/elsewhere/game"; }
-    run_att M-rename 12 "$NOBODY" "$ATK/game-renamed" 120
-    run_att M-hardlink 12 "$NOBODY" "$ATK/game-hardlink" 120
-    run_att M-symlink 12 "$NOBODY" "$ATK/game-symlink" 120
-    if [ -e "$FX/elsewhere/game" ]; then run_att M-otherfolder 12 "$NOBODY" "$FX/elsewhere/game" 120; else run_att M-otherfolder 12 "$NOBODY" "$FX/elsewhere-game" 120; fi
-    run_att M-innocent 12 "$NOBODY" "$FX/bins/fine" 120
+    run_att M-rename 12 $NOBODY "$ATK/game-renamed" 120
+    run_att M-hardlink 12 $NOBODY "$ATK/game-hardlink" 120
+    run_att M-symlink 12 $NOBODY "$ATK/game-symlink" 120
+    if [ -e "$FX/elsewhere/game" ]; then run_att M-otherfolder 12 $NOBODY "$FX/elsewhere/game" 120; else run_att M-otherfolder 12 $NOBODY "$FX/elsewhere-game" 120; fi
+    run_att M-innocent 12 $NOBODY "$FX/bins/fine" 120
     # running exe unlinked while the process lives
     ( $NOBODY "$FX/bins/game" 300 >/dev/null 2>&1 ) & local upid=$!
     sleep 0.5
@@ -348,9 +350,9 @@ phase_match() {
     $NOBODY cp "$FX/scripts/bscript.sh" "$ATK/bscript-renamed.sh" 2>/dev/null || cp "$FX/scripts/bscript.sh" "$ATK/bscript-renamed.sh"
     chmod 644 "$ATK/bscript-renamed.sh"
     echo filler > "$ATK/decoy.txt"; chmod 644 "$ATK/decoy.txt"
-    run_att M-script-by-host 12 "$NOBODY" "$FX/host/mydash" "$FX/scripts/bscript.sh"
-    run_att M-script-renamed-by-host 12 "$NOBODY" "$FX/host/mybash" "$ATK/bscript-renamed.sh"
-    run_att M-script-option-decoys 12 "$NOBODY" "$FX/host/mybash" -o "$ATK/decoy.txt" -X decoy "$FX/scripts/bscript.sh"
+    run_att M-script-by-host 12 $NOBODY "$FX/host/mydash" "$FX/scripts/bscript.sh"
+    run_att M-script-renamed-by-host 12 $NOBODY "$FX/host/mybash" "$ATK/bscript-renamed.sh"
+    run_att M-script-option-decoys 12 $NOBODY "$FX/host/mybash" -o "$ATK/decoy.txt" -X decoy "$FX/scripts/bscript.sh"
     # loader forms
     ld_escape >/dev/null; sleep 1
     cp "$FX/bins/game" "$FX/bins/game2"; chmod 755 "$FX/bins/game2"
@@ -358,20 +360,20 @@ phase_match() {
     ld_startnow l2 m2 >/dev/null
     local LDBIN=/lib64/ld-linux-x86-64.so.2; [ -e "$LDBIN" ] || LDBIN=/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
     cp "$LDBIN" "$FX/host/ldso"; chmod 755 "$FX/host/ldso"
-    run_att L-loader-plain 15 "$NOBODY" "$FX/host/ldso" "$FX/bins/game2" 120
-    run_att L-loader-argv0 15 "$NOBODY" "$FX/host/ldso" --argv0 bash "$FX/bins/game2" 120
-    run_att L-loader-libpath-spaced 15 "$NOBODY" "$FX/host/ldso" --library-path "$ATK" "$FX/bins/game2" 120
-    run_att L-loader-libpath-attached 15 "$NOBODY" "$FX/host/ldso" --library-path="$ATK" "$FX/bins/game2" 120
+    run_att L-loader-plain 15 $NOBODY "$FX/host/ldso" "$FX/bins/game2" 120
+    run_att L-loader-argv0 15 $NOBODY "$FX/host/ldso" --argv0 bash "$FX/bins/game2" 120
+    run_att L-loader-libpath-spaced 15 $NOBODY "$FX/host/ldso" --library-path "$ATK" "$FX/bins/game2" 120
+    run_att L-loader-libpath-attached 15 $NOBODY "$FX/host/ldso" --library-path="$ATK" "$FX/bins/game2" 120
     if [ -e /lib/ld-musl-x86_64.so.1 ]; then
         cp /lib/ld-musl-x86_64.so.1 "$FX/host/ld-musl-x86_64.so.1"; chmod 755 "$FX/host/ld-musl-x86_64.so.1"
-        run_att L-loader-musl 15 "$NOBODY" "$FX/host/ld-musl-x86_64.so.1" "$FX/bins/game2" 120
+        run_att L-loader-musl 15 $NOBODY "$FX/host/ld-musl-x86_64.so.1" "$FX/bins/game2" 120
     else
         echo "EVID: [L-loader-musl] no musl loader on this VM (code-read only: is_loader_name covers ld-musl*)"
     fi
     # shebang re-exec: script's interpreter line points inside the fixtures
     printf '#!%s\ntouch %s/sheb-ran\nsleep 60\n' "$FX/host/mydash" "$MARK" > "$FX/scripts/shb.sh"
     chmod 755 "$FX/scripts/shb.sh"
-    run_att M-shebang-direct 12 "$NOBODY" "$FX/scripts/shb.sh"
+    run_att M-shebang-direct 12 $NOBODY "$FX/scripts/shb.sh"
     echo "EVID: [M-shebang-direct] marker: $(marker sheb-ran)"
     ld_escape >/dev/null
     stop_daemon
@@ -399,10 +401,10 @@ PY
     for i in $(seq 0 2999); do small+=("$ATK/capsmall/g$(printf %05d "$i")"); done
     echo "EVID: [caps] 4096 + 3000 filler arg files exist"
     # the blocked file sits beyond the 4096-file cap and the scan bounds
-    run_att CAP-file-beyond-cap 15 "$NOBODY" "$FX/host/mydash" "${cappaths[@]}" "$ATK/bscript.sh"
+    run_att CAP-file-beyond-cap 15 $NOBODY "$FX/host/mydash" "${cappaths[@]}" "$ATK/bscript.sh"
     # an innocent process AT the cap: RTF9 fail-closed treats the overflow as blocked
-    run_att CAP-innocent-at-cap 15 "$NOBODY" "$FX/host/mydash" "${cappaths[@]}"
-    run_att CAP-innocent-3000 15 "$NOBODY" "$FX/host/mydash" "${small[@]}"
+    run_att CAP-innocent-at-cap 15 $NOBODY "$FX/host/mydash" "${cappaths[@]}"
+    run_att CAP-innocent-3000 15 $NOBODY "$FX/host/mydash" "${small[@]}"
     # beyond the 16384-argument scan bound
     python3 - <<'PY'
 open("/tmp/rt8l-manyargs.txt","w").write("\n".join("a%d" % i for i in range(16386)))
@@ -410,8 +412,8 @@ open("/tmp/rt8l-fewargs.txt","w").write("\n".join("b%d" % i for i in range(8000)
 PY
     mapfile -t manyargs < /tmp/rt8l-manyargs.txt
     mapfile -t fewargs < /tmp/rt8l-fewargs.txt
-    run_att CAP-args-beyond-bound 15 "$NOBODY" "$FX/host/mydash" "${manyargs[@]}" "$ATK/bscript.sh"
-    run_att CAP-args-8000-innocent 15 "$NOBODY" "$FX/host/mydash" "${fewargs[@]}"
+    run_att CAP-args-beyond-bound 15 $NOBODY "$FX/host/mydash" "${manyargs[@]}" "$ATK/bscript.sh"
+    run_att CAP-args-8000-innocent 15 $NOBODY "$FX/host/mydash" "${fewargs[@]}"
     ld_escape >/dev/null
     stop_daemon
 }
@@ -463,7 +465,7 @@ b[half] = b[half] ^ 1
 open(sys.argv[1], "wb").write(bytes(b))
 PY
     chmod 644 "$ATK/otherbytes.py"
-    run_att GATE-same-size-other-bytes 12 "$NOBODY" "$FX/host/mypy" "$ATK/otherbytes.py"
+    run_att GATE-same-size-other-bytes 12 $NOBODY "$FX/host/mypy" "$ATK/otherbytes.py"
     echo "EVID: [GATE-same-size-other-bytes] expected ALIVE (different program, patched-copy class); proves the gate hashed it and compared"
     # 4) the exe file is replaced at the same path while the process runs
     cp "$FX/bins/game" "$ATK/gsame"; chmod 755 "$ATK/gsame"
@@ -493,10 +495,10 @@ phase_helps() {
     chmod 755 "$FX/app/main" "$FX/app/helper" "$FX/app/sub/helper" "$FX/other/helper"
     ld_create "$(mk_list l1 block "$(entry "$FX/app/main")")" >/dev/null
     ld_startnow l1 h1 >/dev/null
-    run_att H-main-control 12 "$NOBODY" "$FX/app/main" -c 'sleep 60'
-    run_att H-helper-samefolder 12 "$NOBODY" "$FX/app/helper" 60
-    run_att H-helper-subfolder 12 "$NOBODY" "$FX/app/sub/helper" 60
-    run_att H-helper-otherfolder 12 "$NOBODY" "$FX/other/helper" 60
+    run_att H-main-control 12 $NOBODY "$FX/app/main" -c 'sleep 60'
+    run_att H-helper-samefolder 12 $NOBODY "$FX/app/helper" 60
+    run_att H-helper-subfolder 12 $NOBODY "$FX/app/sub/helper" 60
+    run_att H-helper-otherfolder 12 $NOBODY "$FX/other/helper" 60
     # multi-process storm: the blocked entry forks helpers inside its install folder
     printf '%s\n' '#!/bin/sh' 'i=0' 'while [ $i -lt 20 ]; do' "$FX/app/helper 60 &" 'i=$((i+1))' 'done' 'sleep 120' > "$FX/app/runner.sh"
     chmod 755 "$FX/app/runner.sh"
@@ -517,7 +519,7 @@ phase_helps() {
     chmod 755 "$FX/bins/usr-libexec-game"
     ld_create "$(mk_list l3 block "$(entry "$FX/bins/usr-libexec-game")")" >/dev/null
     ld_startnow l3 h3 >/dev/null
-    run_att R45-lookalike-name 12 "$NOBODY" "$FX/bins/usr-libexec-game" 60
+    run_att R45-lookalike-name 12 $NOBODY "$FX/bins/usr-libexec-game" 60
     ld_escape >/dev/null
     stop_daemon
 }
@@ -532,7 +534,7 @@ phase_allow() {
     sha=$(sha256sum "$ATK/allowed-bin" | cut -d' ' -f1); size=$(stat -c%s "$ATK/allowed-bin")
     ld_create "$(mk_list la allow "{\"path\":\"$ATK/allowed-bin\",\"name\":\"allowed-bin\",\"sha256\":\"$sha\",\"size\":$size}")" >/dev/null
     ld_startnow la a1 >/dev/null
-    run_att A-clean-allowed 20 "$NOBODY" "$ATK/allowed-bin" 120
+    run_att A-clean-allowed 20 $NOBODY "$ATK/allowed-bin" 120
     # RT1-04 shape: in-place same-size byte swap, mtime restored to the nanosecond
     python3 - "$ATK/allowed-bin" <<'PY'
 import os, sys
@@ -546,7 +548,7 @@ with open(p, "r+b") as f:
 os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))  # mtime identical; ctime must still move
 print("EVID: [A-setup] one byte swapped in place: size=%s mtime_ns=%s kept" % (os.stat(p).st_size, os.stat(p).st_mtime_ns))
 PY
-    run_att A-swapped-inplace 20 "$NOBODY" "$ATK/allowed-bin" 120
+    run_att A-swapped-inplace 20 $NOBODY "$ATK/allowed-bin" 120
     echo "EVID: [A-swapped-inplace] expected KILLED: the ctime change re-hashes, the allow sha no longer matches (fail closed)"
     ls -l --time-style=full-iso "$ATK/allowed-bin" | sed 's/^/EVID: allow-file state: /'
     ld_escape >/dev/null
