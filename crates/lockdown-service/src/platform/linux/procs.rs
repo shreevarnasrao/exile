@@ -21,10 +21,12 @@ const PROC_DIR: &str = "/proc";
 const CHROME_BIN: &str = "/opt/google/chrome/chrome";
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
-/// RTF5: how many arguments after argv[0] are read for named files.
-const MAX_ARG_ARGS: usize = 16;
-/// RTF5: how many arg files one process reports at most.
-const MAX_ARG_FILES: usize = 8;
+/// RTF5: how many arguments after argv[0] are read for named files. A scan bound, not
+/// a positional window (RT4W-02): filler words cannot push a named file out of the read.
+const MAX_ARG_ARGS: usize = 1024;
+/// RTF5: how many arg files one process reports at most (RT4W-02: 64, and the cap is
+/// reached only by files that exist, so it costs nothing on a hostile command line).
+const MAX_ARG_FILES: usize = 64;
 /// RTF5: only a file of at most 32 MiB is hashed; a bigger one keeps `sha256: None`.
 const MAX_ARG_HASH_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -76,7 +78,8 @@ impl LinuxPlatform {
     }
 
     /// The existing regular files the command line names, resolved to absolute paths
-    /// (RTF5). Each argument after argv[0], up to the first [`MAX_ARG_ARGS`], is one
+    /// (RTF5). The first [`MAX_ARG_ARGS`] arguments after argv[0] are read — a scan
+    /// bound, not a positional window (RT4W-02). Each argument is one
     /// candidate: an `--name=value` or `-X=value` option hands over its value, quotes
     /// come off, a relative path resolves against the process's cwd, and only a real
     /// regular file stays. The process's own exe never counts as its own argument

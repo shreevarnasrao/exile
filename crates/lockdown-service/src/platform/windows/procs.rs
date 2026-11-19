@@ -67,10 +67,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW,
 };
 
-/// RTF5: how many arguments after argv[0] are read for named files.
-const MAX_ARG_ARGS: usize = 16;
-/// RTF5: how many arg files one process reports at most.
-const MAX_ARG_FILES: usize = 8;
+/// RTF5: how many arguments after argv[0] are read for named files. A scan bound, not
+/// a positional window (RT4W-02): filler words cannot push a named file out of the read.
+const MAX_ARG_ARGS: usize = 1024;
+/// RTF5: how many arg files one process reports at most (RT4W-02: 64, and the cap is
+/// reached only by files that exist, so it costs nothing on a hostile command line).
+const MAX_ARG_FILES: usize = 64;
 /// RTF5: only a file of at most 32 MiB is hashed; a bigger one keeps `sha256: None`.
 const MAX_ARG_HASH_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -312,7 +314,8 @@ impl WinPlatform {
     }
 
     /// RTF5: the existing regular files the command line names, resolved to absolute
-    /// paths. Each argument after argv[0], up to the first [`MAX_ARG_ARGS`], is one
+    /// paths. The first [`MAX_ARG_ARGS`] arguments after argv[0] are read — a scan
+    /// bound, not a positional window (RT4W-02). Each argument is one
     /// candidate; an `--name=value` or `-X=value` option hands over its value, quotes
     /// come off, and a relative path resolves against the PEB cwd read above; when
     /// that read fails, the relative arguments of that process are skipped. A
