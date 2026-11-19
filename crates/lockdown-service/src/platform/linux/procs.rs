@@ -436,7 +436,11 @@ mod tests {
         let sealed = work.join("sealed");
         run_sudo(&["mkdir", "-p", &sealed.to_string_lossy()]);
         let sealed_bin = sealed.join("game-sealed");
-        run_sudo(&["cp", &sleep_bin().to_string_lossy(), &sealed_bin.to_string_lossy()]);
+        run_sudo(&[
+            "cp",
+            &sleep_bin().to_string_lossy(),
+            &sealed_bin.to_string_lossy(),
+        ]);
         run_sudo(&["chmod", "555", &sealed_bin.to_string_lossy()]);
         run_sudo(&["chmod", "555", &sealed.to_string_lossy()]);
         let mut child2 = Command::new(&sealed_bin)
@@ -655,7 +659,11 @@ mod tests {
         fs::create_dir_all(&work).expect("the temp folder is creatable");
         let locked = work.join("locked");
         run_sudo(&["mkdir", "-p", &locked.to_string_lossy()]);
-        run_sudo(&["cp", &sleep_bin().to_string_lossy(), &locked.join("game").to_string_lossy()]);
+        run_sudo(&[
+            "cp",
+            &sleep_bin().to_string_lossy(),
+            &locked.join("game").to_string_lossy(),
+        ]);
         run_sudo(&["chmod", "555", &locked.join("game").to_string_lossy()]);
         std::thread::sleep(Duration::from_millis(300));
         let mut child = Command::new(locked.join("game"))
@@ -674,10 +682,14 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
 
-        let sealed = Path::new("/usr/local")
-            .join(format!("lockdown-rtf3-seal-{}", std::process::id()));
+        let sealed =
+            Path::new("/usr/local").join(format!("lockdown-rtf3-seal-{}", std::process::id()));
         run_sudo(&["mkdir", "-p", &sealed.to_string_lossy()]);
-        run_sudo(&["cp", &sleep_bin().to_string_lossy(), &sealed.join("game").to_string_lossy()]);
+        run_sudo(&[
+            "cp",
+            &sleep_bin().to_string_lossy(),
+            &sealed.join("game").to_string_lossy(),
+        ]);
         run_sudo(&["chmod", "555", &sealed.join("game").to_string_lossy()]);
         let mut child2 = Command::new(sealed.join("game"))
             .arg("30")
@@ -694,7 +706,12 @@ mod tests {
         );
         let _ = child2.kill();
         let _ = child2.wait();
-        run_sudo(&["rm", "-rf", &work.to_string_lossy(), &sealed.to_string_lossy()]);
+        run_sudo(&[
+            "rm",
+            "-rf",
+            &work.to_string_lossy(),
+            &sealed.to_string_lossy(),
+        ]);
     }
 
     /// A sudo runner for fixture setup; fails the test loudly when sudo cannot run.

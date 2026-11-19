@@ -31,8 +31,8 @@ use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessCommandLineInformation,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, UNICODE_STRING, ERROR_INSUFFICIENT_BUFFER,
-    ERROR_SUCCESS, FALSE, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, TRUE,
+    CloseHandle, GetLastError, LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FALSE,
+    FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, TRUE, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
@@ -40,8 +40,8 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{
     AccessCheck, DuplicateToken, GetTokenInformation, SecurityImpersonation, TokenUser,
     DACL_SECURITY_INFORMATION, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION,
-    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PRIVILEGE_SET, TOKEN_DUPLICATE,
-    TOKEN_QUERY, TOKEN_USER,
+    OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PSECURITY_DESCRIPTOR, TOKEN_DUPLICATE, TOKEN_QUERY,
+    TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, DELETE, FILE_ADD_FILE,
@@ -54,11 +54,11 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
-use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
 };
+use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetWindowLongPtrW, GetWindowTextLengthW,
     GetWindowThreadProcessId, IsWindowVisible, ShowWindow, GWL_EXSTYLE, SW_MINIMIZE,
@@ -595,8 +595,7 @@ fn process_cmdline(handle: HANDLE) -> Vec<String> {
     {
         return Vec::new();
     }
-    let line: Vec<u16> =
-        unsafe { std::slice::from_raw_parts(head.Buffer, words) }.to_vec();
+    let line: Vec<u16> = unsafe { std::slice::from_raw_parts(head.Buffer, words) }.to_vec();
     let mut line = line;
     line.push(0);
     let mut argc: i32 = 0;
@@ -618,7 +617,9 @@ fn process_cmdline(handle: HANDLE) -> Vec<String> {
                 len += 1;
             }
         }
-        out.push(u16_to_string(unsafe { std::slice::from_raw_parts(arg, len) }));
+        out.push(u16_to_string(unsafe {
+            std::slice::from_raw_parts(arg, len)
+        }));
     }
     unsafe { LocalFree(argv.cast()) };
     out
@@ -635,15 +636,8 @@ fn token_user_sid(token: HANDLE) -> String {
     }
     // TokenUser's layout starts with a pointer, so a u64 buffer keeps it aligned.
     let mut buf = vec![0u64; size.div_ceil(8) as usize];
-    if unsafe {
-        GetTokenInformation(
-            token,
-            TokenUser,
-            buf.as_mut_ptr().cast(),
-            size,
-            &mut size,
-        )
-    } == FALSE
+    if unsafe { GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), size, &mut size) }
+        == FALSE
     {
         return String::new();
     }
