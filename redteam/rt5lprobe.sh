@@ -3,8 +3,7 @@
 # Daemon: dev-escape lockdownd as `nobody`; attacker: the invoking VM user (uid differing from
 # the daemon's). sudo only for setup (dirs, iptables, clock), never for an attack step.
 set -u
-DM=$1
-FX=/var/lib/lockdown-test/fixtures/rt5l
+DM=$1FX=/var/lib/lockdown-test/fixtures/rt5l
 SDIR=/var/lib/lockdown-test/rt5l-st
 RDIR=/var/lib/lockdown-test/rt5l-run
 DPID=""
@@ -76,7 +75,7 @@ cleanup_blocks() { call '{"req":"dev_escape"}' >/dev/null 2>&1; }
 setup() {
   sudo rm -rf "$FX" "$SDIR" "$RDIR"
   sudo mkdir -p "$FX" "$SDIR" "$RDIR"
-  sudo chown nobody:nobody "$FX" "$SDIR" "$RDIR"
+  sudo chown nobody "$FX" "$SDIR" "$RDIR" 2>/dev/null || sudo chown 65534 "$FX" "$SDIR" "$RDIR"
   sudo chmod 0777 "$FX"; sudo chmod 0700 "$SDIR" "$RDIR"
   cp /bin/sleep "$FX/game"; cp /bin/sleep "$FX/game2"
   chmod 755 "$FX/game" "$FX/game2"
@@ -120,7 +119,9 @@ SHA_GAME=$(sha256sum "$FX/game" | cut -d' ' -f1)
 SHA_GAME2=$(sha256sum "$FX/game2" | cut -d' ' -f1)
 
 setup
+
 start_daemon
+
 wait_time_ok() {
   for i in $(seq 1 90); do [ -n "$(tnow)" ] && { say "EVID: trusted time synced"; return 0; }; sleep 1; done
   say "EVID: trusted time NEVER synced"; return 1
