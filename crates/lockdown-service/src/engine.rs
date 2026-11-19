@@ -1256,8 +1256,7 @@ fn host_files(os: Os) -> Vec<String> {
             );
         }
         Os::Windows => {
-            let root =
-                std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+            let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
             const HOST_NAMES: [&str; 4] = [
                 "cmd.exe",
                 "WindowsPowerShell\\v1.0\\powershell.exe",

@@ -309,12 +309,7 @@ fn loader_target(args: &[String]) -> Option<String> {
 /// True when the blocklist entry names the script this script-host process would run,
 /// by path (same `path_eq` rules) or by file name (RT1-02). The command line is
 /// user input: it can only ever add blocking, it never allows anything (R1).
-fn script_entry_matches(
-    entry: &AppEntry,
-    p: &ProcessInfo,
-    os: Os,
-    host_hashes: &[String],
-) -> bool {
+fn script_entry_matches(entry: &AppEntry, p: &ProcessInfo, os: Os, host_hashes: &[String]) -> bool {
     let Some(target) = script_target(p, os, host_hashes) else {
         return false;
     };

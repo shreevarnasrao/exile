@@ -155,11 +155,17 @@ fn r43_app_matching() {
     let e = entry("C:/Apps/MyApp/game.exe");
     assert!(block_entry_matches(
         &e,
-        &proc("c:\\apps\\MYAPP\\GAME.EXE"), WIN, &[]));
+        &proc("c:\\apps\\MYAPP\\GAME.EXE"),
+        WIN,
+        &[]
+    ));
     // Non-match: a different path whose file name differs too (a same-named copy is still blocked).
     assert!(!block_entry_matches(
         &e,
-        &proc("C:\\Apps\\Other\\game2.exe"), WIN, &[]));
+        &proc("C:\\Apps\\Other\\game2.exe"),
+        WIN,
+        &[]
+    ));
     // Block rule: path equal on Linux, exact bytes only.
     let e = entry("/usr/bin/game");
     assert!(block_entry_matches(&e, &proc("/usr/bin/game"), LIN, &[]));
@@ -169,15 +175,24 @@ fn r43_app_matching() {
     let e = sha(entry("C:\\Apps\\a.exe"), "aa11");
     assert!(block_entry_matches(
         &e,
-        &with_sha(proc("C:\\Apps\\renamed.exe"), "AA11"), WIN, &[]));
+        &with_sha(proc("C:\\Apps\\renamed.exe"), "AA11"),
+        WIN,
+        &[]
+    ));
     // Non-match: both hashes stored but different (path and name differ too, so no other rule fires).
     assert!(!block_entry_matches(
         &e,
-        &with_sha(proc("C:\\Apps\\copy.exe"), "bb22"), WIN, &[]));
+        &with_sha(proc("C:\\Apps\\copy.exe"), "bb22"),
+        WIN,
+        &[]
+    ));
     // Non-match: the process has no hash.
     assert!(!block_entry_matches(
         &e,
-        &proc("C:\\Apps\\renamed.exe"), WIN, &[]));
+        &proc("C:\\Apps\\renamed.exe"),
+        WIN,
+        &[]
+    ));
 
     // Block rule: OriginalFilename plus ProductName equal, non-empty on both.
     let e = pe(entry("C:\\Apps\\a.exe"), "Game.exe", "Super Game");
@@ -196,17 +211,26 @@ fn r43_app_matching() {
     // Non-match: the pair is not complete (ProductName differs).
     assert!(!block_entry_matches(
         &e,
-        &with(proc("C:\\Apps\\moved.exe"), Some("GAME.EXE"), Some("Other")), WIN, &[]));
+        &with(proc("C:\\Apps\\moved.exe"), Some("GAME.EXE"), Some("Other")),
+        WIN,
+        &[]
+    ));
     // Non-match: an empty PE name never pairs.
     assert!(!block_entry_matches(
         &pe(entry("C:\\Apps\\a.exe"), "", "Super Game"),
-        &with(proc("C:\\Apps\\moved.exe"), Some("x"), Some("super game")), WIN, &[]));
+        &with(proc("C:\\Apps\\moved.exe"), Some("x"), Some("super game")),
+        WIN,
+        &[]
+    ));
 
     // Block rule: file name equal, case-insensitive on Windows, exact on Linux.
     let e = entry("C:\\Apps\\MyApp\\game.exe");
     assert!(block_entry_matches(
         &e,
-        &proc("C:\\Windows\\Temp\\Game.exe"), WIN, &[]));
+        &proc("C:\\Windows\\Temp\\Game.exe"),
+        WIN,
+        &[]
+    ));
     let e = entry("/opt/apps/game");
     assert!(block_entry_matches(&e, &proc("/tmp/game"), LIN, &[]));
     // Non-match: on Linux the name compare is exact.
@@ -491,17 +515,30 @@ fn r02_blocked_script_via_host_is_blocked() {
         proc("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
         &["powershell.exe", "-NoProfile", "-File", "C:\\x\\g.ps1"],
     );
-    assert_eq!(script_target(&psh, WIN, &[]).as_deref(), Some("C:\\x\\g.ps1"));
+    assert_eq!(
+        script_target(&psh, WIN, &[]).as_deref(),
+        Some("C:\\x\\g.ps1")
+    );
     // Blocked by path and by file name.
     assert!(block_entry_matches(&entry("C:\\x\\g.ps1"), &psh, WIN, &[]));
-    assert!(block_entry_matches(&entry("D:\\stuff\\g.ps1"), &psh, WIN, &[]));
+    assert!(block_entry_matches(
+        &entry("D:\\stuff\\g.ps1"),
+        &psh,
+        WIN,
+        &[]
+    ));
     // A host that runs nothing (options only) is never blocked by this rule.
     let idle = with_cmdline(
         proc("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
         &["powershell.exe", "-NoProfile"],
     );
     assert_eq!(script_target(&idle, WIN, &[]), None);
-    assert!(!block_entry_matches(&entry("C:\\x\\g.ps1"), &idle, WIN, &[]));
+    assert!(!block_entry_matches(
+        &entry("C:\\x\\g.ps1"),
+        &idle,
+        WIN,
+        &[]
+    ));
 }
 
 /// RT2-01: the ELF loader is a script host, so a blocked app run through the loader is
@@ -519,7 +556,12 @@ fn r02_loader_runs_blocked_app_is_blocked() {
     // The --argv0 option takes a value; the program comes after it.
     let loader0 = with_cmdline(
         proc("/lib64/ld-linux-x86-64.so.2"),
-        &["/lib64/ld-linux-x86-64.so.2", "--argv0", "x", "/home/u/game"],
+        &[
+            "/lib64/ld-linux-x86-64.so.2",
+            "--argv0",
+            "x",
+            "/home/u/game",
+        ],
     );
     assert_eq!(
         script_target(&loader0, LIN, &[]).as_deref(),
@@ -547,7 +589,12 @@ fn r02_loader_runs_blocked_app_is_blocked() {
     // program from another folder's entry.
     let short = with_cmdline(proc("/lib/ld.so"), &["/lib/ld.so", "/home/u/game"]);
     assert!(block_entry_matches(&e, &short, LIN, &[]));
-    assert!(block_entry_matches(&entry("/opt/other/game"), &short, LIN, &[]));
+    assert!(block_entry_matches(
+        &entry("/opt/other/game"),
+        &short,
+        LIN,
+        &[]
+    ));
 }
 
 /// RT2-03: a renamed cmd.exe is still a script host through its PE `OriginalFilename`
@@ -559,10 +606,7 @@ fn r02_renamed_cmd_by_pe_name_is_blocked() {
         with(proc(r"C:\Users\u\x.exe"), Some("Cmd.Exe"), None),
         &[r"x.exe", "/c", r"C:\u\g.bat"],
     );
-    assert_eq!(
-        script_target(&x, WIN, &[]).as_deref(),
-        Some(r"C:\u\g.bat")
-    );
+    assert_eq!(script_target(&x, WIN, &[]).as_deref(), Some(r"C:\u\g.bat"));
     assert!(block_entry_matches(&e, &x, WIN, &[]));
     // The file-name rule reaches the same script from another folder's entry too.
     assert!(block_entry_matches(&entry(r"D:\other\g.bat"), &x, WIN, &[]));
@@ -582,10 +626,7 @@ fn r02_renamed_cmd_by_pe_name_is_blocked() {
 
     // Without the PE name the rename is unknown: no script rule, and the other rules
     // see neither the path nor a name or PE pair.
-    let no_pe = with_cmdline(
-        proc(r"C:\Users\u\x.exe"),
-        &[r"x.exe", "/c", r"C:\u\g.bat"],
-    );
+    let no_pe = with_cmdline(proc(r"C:\Users\u\x.exe"), &[r"x.exe", "/c", r"C:\u\g.bat"]);
     assert_eq!(script_target(&no_pe, WIN, &[]), None);
     assert!(!block_entry_matches(&e, &no_pe, WIN, &[]));
 }

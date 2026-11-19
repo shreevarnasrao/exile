@@ -232,7 +232,9 @@ fn r02_renamed_host_by_hash_is_blocked() {
     st_name
         .lists
         .push(block_list("games", &["/opt/other/game.sh"]));
-    st_name.schedules.push(sched("s1", "games", at(9, 0), at(12, 0)));
+    st_name
+        .schedules
+        .push(sched("s1", "games", at(9, 0), at(12, 0)));
     assert_eq!(
         decide(&linux_input(&st_name, &host_hashes), &mydash),
         Verdict::Block
