@@ -1,6 +1,6 @@
 //! App matching (R30, R43). Allow rules fail closed on a user-writable file (RT1-11),
 //! helpers carry the R30 grouping (RT1-01), and script hosts are blocked by the script
-//! they run from their command line (RT1-02).
+//! they run from their command line (RT1-02); the ELF loader is one of them (RT2-01).
 
 use crate::model::{AppEntry, Os, ProcessInfo};
 
@@ -191,13 +191,57 @@ const SCRIPT_HOSTS_WINDOWS: [&str; 8] = [
 fn is_script_host(name: &str, os: Os) -> bool {
     match os {
         Os::Linux => {
-            SCRIPT_HOSTS_LINUX.contains(&name)
+            is_loader_name(name)
+                || SCRIPT_HOSTS_LINUX.contains(&name)
                 || name
                     .strip_prefix("python3.")
                     .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
         }
         Os::Windows => SCRIPT_HOSTS_WINDOWS.iter().any(|h| ci_eq(h, name)),
     }
+}
+
+/// The GNU ELF loader (RT2-01): a program exec'd through the loader reports the loader as
+/// the exe, so the loader is a script host and its target is the program file it would run.
+fn is_loader_name(name: &str) -> bool {
+    matches!(
+        name,
+        "ld.so"
+            | "ld-linux-x86-64.so.2"
+            | "ld-linux.so.2"
+            | "ld-linux-aarch64.so.1"
+            | "ld-linux-armhf.so.3"
+    ) || (name.starts_with("ld-linux") && name.contains(".so"))
+}
+
+/// Loader options that take a value (RT2-01); the target search skips them with their value.
+const LOADER_VALUE_OPTS: [&str; 5] = [
+    "--library-path",
+    "--preload",
+    "--argv0",
+    "--audit",
+    "--inhibit-rpath",
+];
+
+/// RT2-01: the loader's target is the first argument that is not an option. The options above
+/// consume their value; `--opt=value` carries its own value and counts as a plain option.
+fn loader_target(args: &[String]) -> Option<String> {
+    let mut skip_value = false;
+    for a in args {
+        if skip_value {
+            skip_value = false;
+            continue;
+        }
+        if LOADER_VALUE_OPTS.contains(&a.as_str()) {
+            skip_value = true;
+            continue;
+        }
+        if a.is_empty() || a.starts_with('-') {
+            continue;
+        }
+        return Some(a.clone());
+    }
+    None
 }
 
 /// True when the blocklist entry names the script this script-host process would run,
@@ -216,7 +260,9 @@ fn script_entry_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
 /// The script file a script-host process would run, from its command line (RT1-02):
 /// the first argument after the host that is not an option. `cmd.exe` reads the
 /// argument after `/c` or `/k`; PowerShell reads the argument after `-File` when
-/// present, else its first non-option argument. `None` when there is no script.
+/// present, else its first non-option argument; the ELF loader reads the program
+/// it would run, after skipping its value-taking options (RT2-01). `None` when
+/// there is no script.
 pub fn script_target(p: &ProcessInfo, os: Os) -> Option<String> {
     if p.cmdline.len() < 2 || !is_script_host(&p.name, os) {
         return None;
@@ -233,7 +279,13 @@ pub fn script_target(p: &ProcessInfo, os: Os) -> Option<String> {
                 option_free_target(args, &['-', '/'])
             }
         }
-        Os::Linux => option_free_target(args, &['-']),
+        Os::Linux => {
+            if is_loader_name(&p.name) {
+                loader_target(args)
+            } else {
+                option_free_target(args, &['-'])
+            }
+        }
     };
     // Paths reach the command line quoted and spaced; take the bare path.
     target.map(|t| t.trim().trim_matches('"').to_string())

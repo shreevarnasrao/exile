@@ -520,6 +520,69 @@ fn r02_blocked_script_via_host_is_blocked() {
     assert!(!block_entry_matches(&entry("C:\\x\\g.ps1"), &idle, WIN));
 }
 
+/// RT2-01: the ELF loader is a script host, so a blocked app run through the loader is
+/// blocked through the program file the loader would run.
+#[test]
+fn r02_loader_runs_blocked_app_is_blocked() {
+    let e = entry("/home/u/game");
+    // Direct: the loader's first non-option argument is the program.
+    let loader = with_cmdline(
+        proc("/lib64/ld-linux-x86-64.so.2"),
+        &["/lib64/ld-linux-x86-64.so.2", "/home/u/game"],
+    );
+    assert!(block_entry_matches(&e, &loader, LIN));
+
+    // The --argv0 option takes a value; the program comes after it.
+    let loader0 = with_cmdline(
+        proc("/lib64/ld-linux-x86-64.so.2"),
+        &["/lib64/ld-linux-x86-64.so.2", "--argv0", "x", "/home/u/game"],
+    );
+    assert_eq!(
+        script_target(&loader0, LIN).as_deref(),
+        Some("/home/u/game")
+    );
+    assert!(block_entry_matches(&e, &loader0, LIN));
+
+    // The other value-taking options are skipped together with their value.
+    let loader_lp = with_cmdline(
+        proc("/lib64/ld-linux-x86-64.so.2"),
+        &[
+            "/lib64/ld-linux-x86-64.so.2",
+            "--library-path",
+            "/tmp/lib",
+            "--list",
+            "/home/u/game",
+        ],
+    );
+    assert_eq!(
+        script_target(&loader_lp, LIN).as_deref(),
+        Some("/home/u/game")
+    );
+
+    // The short name is a loader host too, and the file-name rule reaches the same
+    // program from another folder's entry.
+    let short = with_cmdline(proc("/lib/ld.so"), &["/lib/ld.so", "/home/u/game"]);
+    assert!(block_entry_matches(&e, &short, LIN));
+    assert!(block_entry_matches(&entry("/opt/other/game"), &short, LIN));
+}
+
+/// R1: the loader's command line names the program it runs, but a command line never
+/// allows anything (RT2-01): an allowlist entry for that program does not allow the loader.
+#[test]
+fn r01_loader_cmdline_never_allows() {
+    let loader = with_cmdline(
+        proc("/lib64/ld-linux-x86-64.so.2"),
+        &["/lib64/ld-linux-x86-64.so.2", "/opt/work/allowed"],
+    );
+    // Reading the target is block side only; the allow side never reads the command line.
+    assert_eq!(
+        script_target(&loader, LIN).as_deref(),
+        Some("/opt/work/allowed")
+    );
+    let e = entry("/opt/work/allowed");
+    assert!(!allow_entry_matches(&e, &loader, LIN));
+}
+
 /// R1: a command line is user input and set by the user, so it may add blocking
 /// (r02_blocked_script_via_host_is_blocked) and never allows anything.
 #[test]
