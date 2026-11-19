@@ -1,10 +1,12 @@
 //! The UI <-> service named pipe (R34) and the per-boot token file (R35).
 //!
 //! `serve` listens on a byte-mode, duplex named pipe with the DACL from SDDL
-//! `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)`: SYSTEM and admins may do everything,
-//! every authenticated user may read and write, and the DACL is protected (P), so a caller
-//! cannot change it. `FILE_FLAG_FIRST_PIPE_INSTANCE` makes a second listener on the same
-//! name fail, so no other process can squat the pipe.
+//! `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;AU)`: SYSTEM and admins may do everything,
+//! every authenticated user may read the pipe and send data on it (FILE_GENERIC_READ plus
+//! FILE_WRITE_DATA, FILE_WRITE_EA and FILE_WRITE_ATTRIBUTES, 0x12019b: no
+//! FILE_CREATE_PIPE_INSTANCE, 0x4), and the DACL is protected (P), so a caller cannot
+//! change it. Without 0x4 a user cannot open more listening instances of the pipe (RT5W-02),
+//! so no other process can squat the pipe past the first, first-instance-flag-protected one.
 //!
 //! Every connection must hand over `Request::Hello` with the protocol version and the
 //! per-boot token before anything else, within 5 s (R34). The token compare is
@@ -68,8 +70,10 @@ const READ_CHUNK: usize = 8192;
 /// Size of each pipe direction buffer.
 const PIPE_BUFFER: u32 = 65536;
 
-/// The pipe DACL (R34).
-const SDDL_UI_PIPE: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
+/// The pipe DACL (R34, RT5W-02): authenticated users hold data-only rights (0x12019b:
+/// FILE_GENERIC_READ plus FILE_WRITE_DATA/EA/ATTRIBUTES, no FILE_CREATE_PIPE_INSTANCE 0x4),
+/// so only SYSTEM and admins can add listening pipe instances.
+const SDDL_UI_PIPE: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;AU)";
 
 /// The Hello must land within this window; else the connection closes (R34, lead decision 5).
 pub(crate) const HELLO_WINDOW: Duration = Duration::from_secs(5);
