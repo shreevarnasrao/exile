@@ -93,7 +93,7 @@ stop_daemon() { pkill -f 'lockdownd run' 2>/dev/null || true; }
 
 markers() {
   local found=""
-  for m in m1 m2 m3; do
+  for m in m1 m2 m3 m9; do
     [ -f "$FX/$m" ] && { found="$found$m "; rm -f "$FX/$m"; }
   done
   echo "${found:-none}"
@@ -256,13 +256,38 @@ group_d() {
   echo "== group D done"
 }
 
+# ---------- group E: controls for B's surprises (BASH_ENV works? big-arg kill? cap?) ----------
+group_e() {
+  mkfix; start_daemon; wait_time || return
+  addlist lsh block  "$(entry $FX/script.sh)"
+  startnow lsh
+  sleep 1
+  printf '#!/bin/sh\ntouch %s/m9\nsleep 300\n' "$FX" > "$FX/eu.sh"; chmod 755 "$FX/eu.sh"
+  markers >/dev/null
+  env BASH_ENV="$FX/eu.sh" /bin/bash -c 'sleep 300' & chk E1 $! "control: BASH_ENV=UNblocked script (m9 proves bash honors it)"
+  args=(); for i in $(seq 1 64); do args+=("$FX/dum$(printf '%02d' "$i")"); done
+  markers >/dev/null
+  env BASH_ENV="$FX/eu.sh" /bin/bash -c 'sleep 300' "${args[@]}" & chk E2 $! "control: BASH_ENV=unblocked + 64 file args (cap eats env read?)"
+  big=$(head -c 1000000 /dev/zero | tr '\0' 'x')
+  markers >/dev/null
+  /bin/bash -c 'sleep 300' "$big" & chk E3 $! "control: 1 MiB arg alone, no BASH_ENV (B4 kill source?)"
+  mid=$(head -c 65536 /dev/zero | tr '\0' 'x')
+  markers >/dev/null
+  /bin/bash -c 'sleep 300' "$mid" & chk E4 $! "control: 64 KiB arg alone"
+  args=(); for i in $(seq 1 1500); do args+=("w$i"); done
+  markers >/dev/null
+  env BASH_ENV="$FX/eu.sh" /bin/bash -c 'sleep 300' "${args[@]}" & chk E5 $! "control: BASH_ENV=unblocked + 1500 filler args"
+  echo "== group E done"
+}
+
 main() {
   case "$GROUP" in
     A) group_a ;;
     B) group_b ;;
     C) group_c ;;
     D) group_d ;;
-    *) echo "usage: rt6lprobe.sh A|B|C|D"; exit 2 ;;
+    E) group_e ;;
+    *) echo "usage: rt6lprobe.sh A|B|C|D|E"; exit 2 ;;
   esac
   stop_daemon
   echo "== probe group $GROUP complete"
