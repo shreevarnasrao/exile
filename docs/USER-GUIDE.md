@@ -10,6 +10,16 @@ Lockdown stops apps from running for a time you choose. Once a block starts, not
 
 A portable zip also exists. It needs `install-service.cmd`, run as administrator once, before it can block.
 
+### Linux
+
+1. Install the package: `sudo apt install ./lockdown_<version>_amd64.deb`.
+2. The package starts the `lockdownd` service, which does the blocking, and adds Lockdown to the app menu. The notifier starts with your desktop session.
+3. Open Lockdown from the app menu, or run `lockdown`.
+
+Without apt, use the AppImage: run it once with `--install-service` (it asks for your password) to install the service, then run it with no option to open Lockdown.
+
+On Linux, Lockdown closes a blocked app (a system service cannot minimize your windows). "Add app..." opens your desktop's file picker; without a desktop session, type the app's path instead.
+
 ## Make a block in four steps
 
 The sidebar shows the four steps under "New block". The button at the bottom right of each step goes to the next one.
@@ -102,7 +112,7 @@ Only a test block can be ended early. When in doubt, use Test mode first, and ke
 
 ## Uninstall
 
-Use "Uninstall Lockdown" in the Start menu, or Windows Settings > Apps. When no block is active or scheduled, it removes Lockdown. Otherwise it refuses and says why; try again after the last block ends.
+Use "Uninstall Lockdown" in the Start menu, or Windows Settings > Apps. On Linux, run `sudo apt remove lockdown`. When no block is active or scheduled, it removes Lockdown. Otherwise it refuses and says why; try again after the last block ends.
 
 ## When something looks wrong
 

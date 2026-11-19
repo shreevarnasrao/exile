@@ -395,7 +395,12 @@ fn store(app: &App, ui: &LockdownUI) {
     ui.set_notify_break_end(s.settings.notify_break_end);
     ui.set_notify_block_end(s.settings.notify_block_end);
     ui.set_notify_app_blocked(s.settings.notify_app_blocked);
-    ui.set_has_dialogs(cfg!(windows));
+    // Linux dialogs go through the desktop portal, which only a desktop session has.
+    ui.set_has_dialogs(
+        cfg!(windows)
+            || (cfg!(target_os = "linux")
+                && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| !d.is_empty())),
+    );
     // Chrome (R28): the allowed paths, with one Remove button each; the add waits for the
     // service while locked.
     ui.set_service_locked(vm.locked());
@@ -664,7 +669,7 @@ fn store(app: &App, ui: &LockdownUI) {
             if let Some(ns) = next_start(sc, now) {
                 scheduled.push(
                     format!(
-                        "{} — starts {}",
+                        "{}, starts {}",
                         crate::notices::label(&st.state, &sc.id),
                         friendly(ns, now, use_24h)
                     )

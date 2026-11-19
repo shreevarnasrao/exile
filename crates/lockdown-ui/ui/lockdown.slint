@@ -1024,7 +1024,7 @@ export component LockdownUI inherits Window {
                             }
                             LineEdit {
                                 text <=> root.exe-path;
-                                placeholder-text: "or type a name (notepad) or a full path";
+                                placeholder-text: "or type a name or path";
                                 accepted => { root.add-by-name(root.exe-path); }
                             }
                             Button {

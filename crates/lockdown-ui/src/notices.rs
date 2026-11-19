@@ -168,8 +168,33 @@ fn register_app_id() {
     }
 }
 
+/// On Linux the claim is an abstract socket name per user: the kernel frees it when the
+/// process ends, so a crash never leaves a stale claim. A failed bind for any other reason
+/// shows notices (a double notice beats none).
+#[cfg(target_os = "linux")]
+pub fn claim_os_notices() -> bool {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::net::{SocketAddr, UnixListener};
+    // The owner of /proc/self is this process's user.
+    let Ok(uid) = std::fs::metadata("/proc/self").map(|m| m.uid()) else {
+        return true;
+    };
+    let Ok(addr) = SocketAddr::from_abstract_name(format!("lockdown-notices-{uid}")) else {
+        return true;
+    };
+    match UnixListener::bind_addr(&addr) {
+        Ok(listener) => {
+            // Held for the life of the process on purpose: it is the claim.
+            std::mem::forget(listener);
+            true
+        }
+        Err(e) => e.kind() != std::io::ErrorKind::AddrInUse,
+    }
+}
+
 /// Elsewhere the one UI process shows the notices.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn claim_os_notices() -> bool {
     true
 }
@@ -186,6 +211,16 @@ pub fn show_os_notice(body: &str) {
         n.app_id(APP_ID);
         let _ = n.show();
     });
+}
+
+/// The first claim on Linux wins; a second one in the same user loses.
+#[cfg(all(test, target_os = "linux"))]
+mod claim_tests {
+    #[test]
+    fn ux_one_notifier_per_user_on_linux() {
+        assert!(super::claim_os_notices(), "the first claim wins");
+        assert!(!super::claim_os_notices(), "a second claim loses");
+    }
 }
 
 #[cfg(test)]
