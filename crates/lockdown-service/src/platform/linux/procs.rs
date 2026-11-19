@@ -601,7 +601,7 @@ fn status_path(pid: u32, leaf: &str) -> PathBuf {
 /// does not cache anything for the process.
 fn read_environ_args(pid: u32) -> Option<Vec<String>> {
     let raw = {
-        let mut file = fs::File::open(status_path(pid, "environ")).ok()?;
+        let file = fs::File::open(status_path(pid, "environ")).ok()?;
         let mut buf = Vec::new();
         // take() stops at ENV_READ_MAX bytes; a short read still returns the bytes.
         file.take(ENV_READ_MAX).read_to_end(&mut buf).ok()?;
@@ -1091,7 +1091,13 @@ mod tests {
         // child and keeps the command line with the relative file argument.
         let shell = work.join("mysh");
         fs::copy(dash_bin(), &shell).expect("copying the shell works");
-        let mut child = Command::new(&shell)
+        // The child starts without the watched variables (RTF8): the test machine's own
+        // NODE_OPTIONS or PYTHONPATH would add their files as more arg files.
+        let mut command = Command::new(&shell);
+        for name in ENV_ARG_VARS {
+            command.env_remove(name);
+        }
+        let mut child = command
             .args(["-c", "sleep 30", "blocked.sh"])
             .current_dir(&work)
             .stdin(Stdio::null())
