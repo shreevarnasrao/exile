@@ -63,6 +63,18 @@ fn session0(mut p: ProcessInfo) -> ProcessInfo {
     p
 }
 
+/// RTF5: files the platform already resolved from the command line.
+fn with_arg_files(mut p: ProcessInfo, files: &[(&str, Option<&str>)]) -> ProcessInfo {
+    p.arg_files = files
+        .iter()
+        .map(|(path, sha)| ArgFile {
+            path: path.to_string(),
+            sha256: sha.map(|s| s.to_string()),
+        })
+        .collect();
+    p
+}
+
 fn app(path: &str) -> AppEntry {
     let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_string();
     AppEntry {

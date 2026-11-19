@@ -183,7 +183,7 @@ fn r02_blocked_script_by_arg_files_killed() {
     // at start, its name is no host name, so only the arg files can see the script.
     let patched = dir.join("patched");
     fs::copy(dash_bin(), &patched).expect("copying dash works");
-    let marked = fs::OpenOptions::new()
+    let mut marked = fs::OpenOptions::new()
         .append(true)
         .open(&patched)
         .expect("the patched copy opens");
