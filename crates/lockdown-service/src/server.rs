@@ -515,4 +515,52 @@ mod tests {
         assert!(matches!(load, LoadResult::Loaded(_)));
         Engine::new(linux_platform(boot, procs), store, load, testutil::INSTALL)
     }
+    /// RT7L-03: ending a test-mode block is not a loosening, so a tampered engine accepts
+    /// a CancelTest even though it refuses every other loosening change.
+    #[test]
+    fn rt7l_03_tampered_engine_accepts_cancel_test() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
+        });
+        // Both state copies bad: the engine comes up marked tampered (R35).
+        corrupted(&dir.join("state.lds"));
+        corrupted(&dir.join("state.bak.lds"));
+        let (store, load) = open_store(&dir);
+        assert!(matches!(load, LoadResult::Tampered));
+        let mut e = Engine::new(linux_platform(BOOT1, Vec::new()), store, load, INSTALL);
+        assert!(e.status().tampered);
+        anchor_now(&mut e, T0);
+
+        // A test block still starts while tampered, and it can still be cancelled:
+        // cancelling a test cannot loosen anything below it.
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::StartTest {
+                        list_id: "l1".to_string(),
+                        minutes: 5,
+                        id: "tst".to_string(),
+                    },
+                },
+            ),
+            Response::Ok
+        );
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::CancelTest {
+                        id: "tst".to_string(),
+                    },
+                },
+            ),
+            Response::Ok
+        );
+        // A cancelled test block never enforces.
+        e.tick();
+        assert_eq!(e.platform.killed, Vec::<u32>::new());
+    }
 }
