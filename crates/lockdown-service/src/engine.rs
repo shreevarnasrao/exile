@@ -1605,8 +1605,8 @@ mod tests {
         assert_eq!(e.platform.minimized, Vec::<u32>::new());
         assert_eq!(e.platform.killed, vec![3, 4]);
 
-        // The rows live in memory only: the saved state (R3's list included) never holds them.
-        assert!(e.state.recent.is_empty());
+        // The rows live in memory only: the saved state never holds them. (state.recent is
+        // R3's recent-apps list of windowed apps; it is not this list.)
         let sealed = lockdown_core::state::seal(&e.state, b"engine-part2-key");
         assert!(
             !sealed.contains("recent_blocked"),
