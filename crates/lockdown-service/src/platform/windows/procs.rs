@@ -708,6 +708,10 @@ fn process_cmdline(handle: HANDLE) -> Vec<String> {
     // SAFETY: CommandLineToArgvW only reads the null-terminated line we built.
     let argv = unsafe { CommandLineToArgvW(line.as_ptr(), &mut argc) };
     if argv.is_null() {
+        eprintln!(
+            "[rtf5-probe] c4: CommandLineToArgvW null, words={words}, raw={:?}",
+            String::from_utf16_lossy(&line[..words])
+        );
         return Vec::new();
     }
     let mut out = Vec::with_capacity(argc.max(0) as usize);
