@@ -1723,6 +1723,17 @@ pub fn app_label(name: &str) -> String {
         .strip_suffix(".exe")
         .or_else(|| name.strip_suffix(".EXE"))
         .unwrap_or(name);
+    // The Windows tools Lockdown closes to protect a block, by the names people know.
+    for (exe, label) in [
+        ("SystemSettings", "Windows Settings"),
+        ("Taskmgr", "Task Manager"),
+        ("regedit", "Registry Editor"),
+        ("mmc", "Management Console"),
+    ] {
+        if base.eq_ignore_ascii_case(exe) {
+            return label.to_string();
+        }
+    }
     let mut c = base.chars();
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
@@ -3020,6 +3031,13 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].0, "Notepad");
         assert_eq!(rows[1].0, "Game");
+    }
+
+    #[test]
+    fn ux_windows_tools_read_by_their_known_names() {
+        assert_eq!(app_label("SystemSettings.exe"), "Windows Settings");
+        assert_eq!(app_label("taskmgr.exe"), "Task Manager");
+        assert_eq!(app_label("notepad.exe"), "Notepad");
     }
 
     #[test]
