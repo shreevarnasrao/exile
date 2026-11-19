@@ -83,6 +83,9 @@ const MAX_ARG_CANDIDATES: usize = 4096;
 /// L1 (RTF7 part 2): how many failed (empty) reads of one (pid, creation time) are
 /// tried before the empty line is cached — the first read plus the next two snapshots.
 const CMDLINE_FAIL_TRIES: u32 = 3;
+/// RTF7 part 2: a process's resolved arg-file paths are reused for this many
+/// milliseconds; an older list is resolved again by the next snapshot.
+const ARG_PATHS_TTL_MS: i64 = 5_000;
 
 /// PE names and SHA-256 for one file, from a blizzard of version-resource reads, plus
 /// the `file_user_writable` answer computed for the process that this entry served (R43).
@@ -126,6 +129,11 @@ pub struct WinPlatform {
     /// file rewritten in place to the same size with its time set back keeps its
     /// old hash; its path and name are still checked.
     arg_sha_cache: HashMap<(String, u64, u64), Option<String>>,
+    /// RTF7 part 2: the resolved arg-file paths per (pid, creation time), with the
+    /// mono time in ms they were resolved. The command line and cwd of a process
+    /// never change; files named on it are re-checked every 5 s so one created
+    /// after start is still found within 5 s.
+    arg_paths_cache: HashMap<(u32, u64), (Vec<String>, i64)>,
     /// RTF5: arg files are computed only while a block can act; `true` so a platform
     /// built directly and snapshotted (the unit tests) still reports arg files.
     arg_files_on: bool,
@@ -147,6 +155,7 @@ impl WinPlatform {
             cmdline_fails: HashMap::new(),
             cwd_cache: HashMap::new(),
             arg_sha_cache: HashMap::new(),
+            arg_paths_cache: HashMap::new(),
             arg_files_on: true,
         }
     }
@@ -339,26 +348,74 @@ impl WinPlatform {
     }
 
     /// RTF5: the existing regular files the command line names, resolved to absolute
-    /// paths. The first [`MAX_ARG_ARGS`] arguments after argv[0] are read — a scan
-    /// bound, not a positional window (RT4W-02). Each argument hands over the
-    /// candidates of [`arg_candidates`] (RT4W-01: the argument's own value first, then
-    /// the pieces of a compound or quoted argument); an `--name=value` or `-X=value`
-    /// option hands over its value, quotes come off, and a relative path resolves
-    /// against the PEB cwd read above; when that read fails, the relative arguments
-    /// of that process are skipped. A candidate stays only when it exists and is a
-    /// regular file; the process's own exe is skipped. The scan stops after
-    /// [`MAX_ARG_CANDIDATES`] candidates in total. The hash comes from the arg-file
-    /// hash cache (block side only; see [`Self::arg_file_sha256`]), and only for
-    /// files of at most 32 MiB; bigger files keep their path with no hash.
-    /// Paths dedupe (case-insensitive on Windows); at most [`MAX_ARG_FILES`] files
-    /// per process.
+    /// paths, plus their SHA-256. The first [`MAX_ARG_ARGS`] arguments after argv[0]
+    /// are read — a scan bound, not a positional window (RT4W-02) — and only a
+    /// candidate that exists and is a regular file stays; the process's own exe is
+    /// skipped. At most [`MAX_ARG_FILES`] files per process.
+    ///
+    /// RTF7 part 2: the resolving half is cached per (pid, creation time) for
+    /// [`ARG_PATHS_TTL_MS`] (see [`Self::resolved_arg_paths`]); every snapshot then
+    /// only stats each cached path for its size and time and answers the hash from
+    /// [`Self::arg_file_sha256`], so a changed file is still re-hashed.
     fn arg_files_from_cmdline(
         &mut self,
         pid: u32,
         cmdline: &[String],
         own_exe: &str,
     ) -> Vec<ArgFile> {
+        let paths = self.resolved_arg_paths(pid, cmdline, own_exe);
         let mut out: Vec<ArgFile> = Vec::new();
+        for path in paths {
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            // RTF5: only a file of at most 32 MiB is hashed, from the plain arg-file
+            // hash cache, not from [`Self::file_names`]: an arg file needs no PE
+            // names and no per-process writable walk; bigger files keep their path
+            // with no hash.
+            let sha256 = self.arg_file_sha256(&path, meta.len(), meta_mtime_ns(&meta));
+            out.push(ArgFile { path, sha256 });
+        }
+        out
+    }
+
+    /// RTF7 part 2: the resolved arg-file paths of one process, from the candidate
+    /// scan of [`Self::scan_arg_paths`], cached per (pid, creation time) with the
+    /// mono time in ms of the scan; a list younger than [`ARG_PATHS_TTL_MS`] is
+    /// reused as it stands, an older one is resolved again.
+    fn resolved_arg_paths(&mut self, pid: u32, cmdline: &[String], own_exe: &str) -> Vec<String> {
+        let key = (pid, process_creation(pid));
+        let now = self.mono_ms();
+        if let Some((paths, at)) = self.arg_paths_cache.get(&key) {
+            if now - *at < ARG_PATHS_TTL_MS {
+                return paths.clone();
+            }
+        }
+        let paths = self.scan_arg_paths(pid, cmdline, own_exe);
+        if self.arg_paths_cache.len() >= 20_000 {
+            self.arg_paths_cache.clear();
+        }
+        self.arg_paths_cache.insert(key, (paths.clone(), now));
+        paths
+    }
+
+    /// The resolving half of the arg-file scan (RTF5, RT4W-01): the first
+    /// [`MAX_ARG_ARGS`] arguments after argv[0] are read — a scan bound, not a
+    /// positional window (RT4W-02). Each argument hands over the candidates of
+    /// [`arg_candidates`] (RT4W-01: the argument's own value first, then the pieces
+    /// of a compound or quoted argument); an `--name=value` or `-X=value` option
+    /// hands over its value, quotes come off, and a relative path resolves against
+    /// the PEB cwd read above; when that read fails, the relative arguments of that
+    /// process are skipped. A candidate stays only when it exists and is a regular
+    /// file; the process's own exe is skipped. The scan stops after
+    /// [`MAX_ARG_CANDIDATES`] candidates in total. Paths dedupe (case-insensitive
+    /// on Windows); at most [`MAX_ARG_FILES`] files per process. No hashing here:
+    /// [`Self::arg_files_from_cmdline`] answers it from the hash cache.
+    fn scan_arg_paths(&mut self, pid: u32, cmdline: &[String], own_exe: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
         // The PEB cwd is read lazily, once, and only when a relative candidate needs it.
         let mut cwd: Option<String> = None;
@@ -408,15 +465,8 @@ impl WinPlatform {
                 if !meta.is_file() {
                     continue;
                 }
-                // RTF5: only a file of at most 32 MiB is hashed, from the plain arg-file
-                // hash cache, not from [`Self::file_names`]: an arg file needs no PE
-                // names and no per-process writable walk.
-                let sha256 = self.arg_file_sha256(&candidate, meta.len(), meta_mtime_ns(&meta));
                 seen.push(dedupe);
-                out.push(ArgFile {
-                    path: candidate,
-                    sha256,
-                });
+                out.push(candidate);
                 if out.len() >= MAX_ARG_FILES {
                     break 'args;
                 }

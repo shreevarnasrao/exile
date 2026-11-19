@@ -34,6 +34,9 @@ const ARG_SPLIT_CHARS: &[char] = &['\'', '"', ';', '&', '|', '(', ')', '<', '>',
 /// RT4W-01: how many candidates one process's scan reads in total, whole-argument
 /// values and split pieces together; after this the scan of the process stops.
 const MAX_ARG_CANDIDATES: usize = 4096;
+/// RTF7 part 2: a process's resolved arg-file paths are reused for this many
+/// milliseconds; an older list is resolved again by the next snapshot.
+const ARG_PATHS_TTL_MS: i64 = 5_000;
 
 /// Cache key of a SHA-256: (path, size, mtime seconds, mtime nanoseconds, ctime seconds,
 /// ctime nanoseconds, inode) (R38, R43). A user can fake mtime, but not ctime or the inode,
@@ -46,6 +49,11 @@ type ShaKey = (String, u64, i64, i64, i64, i64, u64);
 /// Wired into `run()` by the enforcer task; the unit tests below construct it until then.
 pub struct LinuxPlatform {
     sha_cache: HashMap<ShaKey, String>,
+    /// RTF7 part 2: the resolved arg-file paths per (pid, start time from
+    /// /proc/<pid>/stat field 22), with the mono time in ms they were resolved. The
+    /// command line and cwd of a process never change; files named on it are
+    /// re-checked every 5 s so one created after start is still found within 5 s.
+    arg_paths_cache: HashMap<(u32, u64), (Vec<String>, i64)>,
     /// RTF5: arg files are computed only while a block can act; `true` so a platform
     /// built directly and snapshotted (the unit tests) still reports arg files.
     arg_files_on: bool,
@@ -55,6 +63,7 @@ impl Default for LinuxPlatform {
     fn default() -> Self {
         Self {
             sha_cache: HashMap::new(),
+            arg_paths_cache: HashMap::new(),
             arg_files_on: true,
         }
     }
@@ -83,24 +92,76 @@ impl LinuxPlatform {
     }
 
     /// The existing regular files the command line names, resolved to absolute paths
-    /// (RTF5). The first [`MAX_ARG_ARGS`] arguments after argv[0] are read — a scan
-    /// bound, not a positional window (RT4W-02). Each argument hands over the
-    /// candidates of [`arg_candidates`] (RT4W-01: the argument's own value first, then
-    /// the pieces of a compound or quoted argument); an `--name=value` or `-X=value`
-    /// option hands over its value, quotes come off, a relative path resolves against
-    /// the process's cwd, and only a real regular file stays. The scan stops after
-    /// [`MAX_ARG_CANDIDATES`] candidates in total. The process's own exe never counts
-    /// as its own argument file. Hashes come from the same SHA cache the exe hash
-    /// uses, and only for files of at most [`MAX_ARG_HASH_BYTES`]; bigger files keep
-    /// their path with no hash. Paths dedupe; at most [`MAX_ARG_FILES`] files per
-    /// process. The cwd link is read only when some candidate is relative.
+    /// (RTF5), plus their SHA-256. The first [`MAX_ARG_ARGS`] arguments after argv[0]
+    /// are read — a scan bound, not a positional window (RT4W-02) — and only a real
+    /// regular file stays; the process's own exe never counts as its own argument
+    /// file. At most [`MAX_ARG_FILES`] files per process.
+    ///
+    /// RTF7 part 2: the resolving half is cached per (pid, start time) for
+    /// [`ARG_PATHS_TTL_MS`] (see [`Self::resolved_arg_paths`]); every snapshot then
+    /// only stats each cached path for its size and time and answers the hash from
+    /// the SHA cache, so a changed file is still re-hashed.
     fn arg_files_from_cmdline(
         &mut self,
         pid: u32,
         cmdline: &[String],
         own_exe: &str,
     ) -> Vec<ArgFile> {
+        let paths = self.resolved_arg_paths(pid, cmdline, own_exe);
         let mut out: Vec<ArgFile> = Vec::new();
+        for path in paths {
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            // Only a file of at most 32 MiB is hashed; a bigger one stays with no hash.
+            let sha256 = if meta.len() <= MAX_ARG_HASH_BYTES {
+                self.cached_sha256(Path::new(&path))
+            } else {
+                None
+            };
+            out.push(ArgFile { path, sha256 });
+        }
+        out
+    }
+
+    /// RTF7 part 2: the resolved arg-file paths of one process, from the candidate
+    /// scan of [`Self::scan_arg_paths`], cached per (pid, start time from
+    /// /proc/<pid>/stat field 22) with the mono time in ms of the scan; a list
+    /// younger than [`ARG_PATHS_TTL_MS`] is reused as it stands, an older one is
+    /// resolved again.
+    fn resolved_arg_paths(&mut self, pid: u32, cmdline: &[String], own_exe: &str) -> Vec<String> {
+        let key = (pid, proc_start(pid));
+        let now = self.mono_ms();
+        if let Some((paths, at)) = self.arg_paths_cache.get(&key) {
+            if now - *at < ARG_PATHS_TTL_MS {
+                return paths.clone();
+            }
+        }
+        let paths = self.scan_arg_paths(pid, cmdline, own_exe);
+        if self.arg_paths_cache.len() >= 20_000 {
+            self.arg_paths_cache.clear();
+        }
+        self.arg_paths_cache.insert(key, (paths.clone(), now));
+        paths
+    }
+
+    /// The resolving half of the arg-file scan (RTF5, RT4W-01): the first
+    /// [`MAX_ARG_ARGS`] arguments after argv[0] are read — a scan bound, not a
+    /// positional window (RT4W-02). Each argument hands over the candidates of
+    /// [`arg_candidates`] (RT4W-01: the argument's own value first, then the pieces
+    /// of a compound or quoted argument); an `--name=value` or `-X=value` option
+    /// hands over its value, quotes come off, a relative path resolves against the
+    /// process's cwd, and only a real regular file stays. The scan stops after
+    /// [`MAX_ARG_CANDIDATES`] candidates in total. The process's own exe never
+    /// counts as its own argument file. Paths dedupe; at most [`MAX_ARG_FILES`]
+    /// files per process. The cwd link is read only when some candidate is
+    /// relative. No hashing here: [`Self::arg_files_from_cmdline`] answers it from
+    /// the SHA cache.
+    fn scan_arg_paths(&mut self, pid: u32, cmdline: &[String], own_exe: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
         // Read /proc/<pid>/cwd once, and only when a relative candidate needs it.
         let mut cwd: Option<PathBuf> = None;
@@ -133,17 +194,8 @@ impl LinuxPlatform {
                 if !meta.is_file() || seen.contains(&candidate) {
                     continue;
                 }
-                // Only a file of at most 32 MiB is hashed; a bigger one stays with no hash.
-                let sha256 = if meta.len() <= MAX_ARG_HASH_BYTES {
-                    self.cached_sha256(Path::new(&candidate))
-                } else {
-                    None
-                };
                 seen.push(candidate.clone());
-                out.push(ArgFile {
-                    path: candidate,
-                    sha256,
-                });
+                out.push(candidate);
                 if out.len() >= MAX_ARG_FILES {
                     break 'args;
                 }
@@ -303,6 +355,26 @@ fn read_status(pid: u32) -> (u32, u32, u32) {
         }
     }
     (ppid, uid, gid)
+}
+
+/// Start time in clock ticks since boot, from /proc/<pid>/stat field 22: with the
+/// pid it names the process instance, so a reused pid never inherits a stale
+/// arg-path list. 0 when the file cannot be read or parsed.
+fn proc_start(pid: u32) -> u64 {
+    let Ok(text) = fs::read_to_string(status_path(pid, "stat")) else {
+        return 0;
+    };
+    // comm (field 2) sits in parentheses and may itself hold spaces and parentheses,
+    // so the numbered fields start after the LAST ')'.
+    let Some((_, after)) = text.rsplit_once(')') else {
+        return 0;
+    };
+    // Field 22 (starttime) is the 19th token after comm, whose state (field 3) is 0th.
+    after
+        .split_whitespace()
+        .nth(19)
+        .and_then(|field| field.parse().ok())
+        .unwrap_or(0)
 }
 
 /// POSIX "may this process write this": owner with the write bit for the real uid, the
