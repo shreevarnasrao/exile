@@ -594,24 +594,31 @@ impl AppVM {
     }
 
     /// R28: allow one Chrome path. The service refuses it while a block is active or
-    /// scheduled; the refusal shows in words (R22, R34).
+    /// scheduled; the refusal shows in words (R22, R34). RT6W-03: the entry takes the
+    /// file's identity from the client helper as add_exe_path does, so the sha256, size
+    /// and PE names ride along; when the file cannot be read the entry goes out as before.
     pub fn add_chrome(&mut self, path: &str) {
         let p = path.trim();
         if p.is_empty() {
             self.message = Some("Give the Chrome exe file".to_string());
             return;
         }
-        let name = std::path::Path::new(p)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map_or_else(|| p.to_string(), ToString::to_string);
-        let entry = AppEntry {
-            path: p.to_string(),
-            name,
-            original_filename: None,
-            product_name: None,
-            sha256: None,
-            size: None,
+        let entry = match lockdown_client::app_entry(p) {
+            Ok(entry) => entry,
+            Err(_) => {
+                let name = std::path::Path::new(p)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map_or_else(|| p.to_string(), ToString::to_string);
+                AppEntry {
+                    path: p.to_string(),
+                    name,
+                    original_filename: None,
+                    product_name: None,
+                    sha256: None,
+                    size: None,
+                }
+            }
         };
         self.send(Request::Change {
             change: Change::AllowChrome { entry },

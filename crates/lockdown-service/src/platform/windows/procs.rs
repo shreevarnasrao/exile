@@ -14,12 +14,13 @@
 // drop this once the engine calls the platform.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use lockdown_core::{ArgFile, Os, ProcessInfo};
@@ -695,6 +696,10 @@ impl Platform for WinPlatform {
         }
         let handle = unsafe { OpenProcess(PROCESS_TERMINATE, FALSE, pid) };
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            // RT6W-01: one line per pid, read once, not one line per failed kill (the
+            // tick retries every 500 ms while the block runs).
+            let err = std::io::Error::last_os_error();
+            log_kill_open_failure(pid, &err);
             return false;
         }
         let ok = unsafe { TerminateProcess(handle, 1) } != FALSE;
@@ -752,6 +757,31 @@ impl Platform for WinPlatform {
 
 fn wide_string(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
+}
+
+/// RT6W-01: the pids whose failed `OpenProcess` line was already logged. A user can set an
+/// empty DACL on their own running process, so the kill call fails with ERROR_ACCESS_DENIED
+/// every 500 ms while the block runs; one line per pid keeps the log readable.
+static KILL_OPEN_LOGGED: std::sync::LazyLock<Mutex<HashSet<u32>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Log the first `OpenProcess` failure of `pid` (RT6W-01). The set is dropped once it
+/// passes [`KILL_LOG_CAP`] entries, so a stream of new pids cannot grow it for ever.
+fn log_kill_open_failure(pid: u32, err: &std::io::Error) {
+    const KILL_LOG_CAP: usize = 1000;
+    let Ok(mut logged) = KILL_OPEN_LOGGED.lock() else {
+        return; // a poisoned set only silences a log line, never the kill itself
+    };
+    if logged.contains(&pid) {
+        return;
+    }
+    if logged.len() >= KILL_LOG_CAP {
+        logged.clear();
+    }
+    logged.insert(pid);
+    eprintln!(
+        "[lockdownd] OpenProcess(PROCESS_TERMINATE) failed for pid {pid}: {err} (RT6W-01: the process's user may have cleared its DACL)"
+    );
 }
 
 fn u16_to_string(buf: &[u16]) -> String {
@@ -1508,6 +1538,19 @@ mod tests {
             .into_iter()
             .find(|p| p.path.eq_ignore_ascii_case(&exe))
             .expect("the test process is in the snapshot")
+    }
+
+    /// RT6W-01: the service enables SeDebugPrivilege at start so the kill rule reaches a
+    /// process whose user cleared its DACL. An elevated test token (the SSH session on the
+    /// laptop runs elevated, DECISIONS.md) enables it; a plain token is skipped.
+    #[test]
+    fn rt6w01_sedebug_privilege_enables_when_elevated() {
+        use super::super::install::enable_privilege;
+        if !token_is_elevated() {
+            println!("not elevated: SeDebugPrivilege is not in the token; enable assert skipped");
+            return;
+        }
+        enable_privilege("SeDebugPrivilege").expect("an elevated token enables SeDebugPrivilege");
     }
 
     #[test]
