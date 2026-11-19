@@ -64,7 +64,6 @@ fn apply_change<P: Platform>(e: &mut Engine<P>, change: Change) -> Response {
     let boot_id = e.platform.boot_id();
     let now = e.trusted_now();
     let change = fill_boot_id(change, &boot_id);
-    let change = fill_boot_id(change, &boot_id);
     let change = backfill_change(e, change);
     match lock::apply(&mut e.state, change, now, &boot_id) {
         Ok(()) => {
