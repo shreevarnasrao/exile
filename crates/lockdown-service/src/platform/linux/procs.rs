@@ -21,12 +21,22 @@ const PROC_DIR: &str = "/proc";
 const CHROME_BIN: &str = "/opt/google/chrome/chrome";
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
-/// RTF5: how many arguments after argv[0] are read for named files.
-const MAX_ARG_ARGS: usize = 16;
-/// RTF5: how many arg files one process reports at most.
-const MAX_ARG_FILES: usize = 8;
+/// RTF5: how many arguments after argv[0] are read for named files. A scan bound, not
+/// a positional window (RT4W-02): filler words cannot push a named file out of the read.
+const MAX_ARG_ARGS: usize = 1024;
+/// RTF5: how many arg files one process reports at most (RT4W-02: 64, and the cap is
+/// reached only by files that exist, so it costs nothing on a hostile command line).
+const MAX_ARG_FILES: usize = 64;
 /// RTF5: only a file of at most 32 MiB is hashed; a bigger one keeps `sha256: None`.
 const MAX_ARG_HASH_BYTES: u64 = 32 * 1024 * 1024;
+/// RT4W-01: the shell characters that cut one compound argument into path pieces.
+const ARG_SPLIT_CHARS: &[char] = &['\'', '"', ';', '&', '|', '(', ')', '<', '>', ',', '`'];
+/// RT4W-01: how many candidates one process's scan reads in total, whole-argument
+/// values and split pieces together; after this the scan of the process stops.
+const MAX_ARG_CANDIDATES: usize = 4096;
+/// RTF7 part 2: a process's resolved arg-file paths are reused for this many
+/// milliseconds; an older list is resolved again by the next snapshot.
+const ARG_PATHS_TTL_MS: i64 = 5_000;
 
 /// Cache key of a SHA-256: (path, size, mtime seconds, mtime nanoseconds, ctime seconds,
 /// ctime nanoseconds, inode) (R38, R43). A user can fake mtime, but not ctime or the inode,
@@ -39,6 +49,11 @@ type ShaKey = (String, u64, i64, i64, i64, i64, u64);
 /// Wired into `run()` by the enforcer task; the unit tests below construct it until then.
 pub struct LinuxPlatform {
     sha_cache: HashMap<ShaKey, String>,
+    /// RTF7 part 2: the resolved arg-file paths per (pid, start time from
+    /// /proc/<pid>/stat field 22), with the mono time in ms they were resolved. The
+    /// command line and cwd of a process never change; files named on it are
+    /// re-checked every 5 s so one created after start is still found within 5 s.
+    arg_paths_cache: HashMap<(u32, u64), (Vec<String>, i64)>,
     /// RTF5: arg files are computed only while a block can act; `true` so a platform
     /// built directly and snapshotted (the unit tests) still reports arg files.
     arg_files_on: bool,
@@ -48,6 +63,7 @@ impl Default for LinuxPlatform {
     fn default() -> Self {
         Self {
             sha_cache: HashMap::new(),
+            arg_paths_cache: HashMap::new(),
             arg_files_on: true,
         }
     }
@@ -76,59 +92,113 @@ impl LinuxPlatform {
     }
 
     /// The existing regular files the command line names, resolved to absolute paths
-    /// (RTF5). Each argument after argv[0], up to the first [`MAX_ARG_ARGS`], is one
-    /// candidate: an `--name=value` or `-X=value` option hands over its value, quotes
-    /// come off, a relative path resolves against the process's cwd, and only a real
-    /// regular file stays. The process's own exe never counts as its own argument
-    /// file. Hashes come from the same SHA cache the exe hash uses, and only for files
-    /// of at most [`MAX_ARG_HASH_BYTES`]; bigger files keep their path with no hash.
-    /// Paths dedupe; at most [`MAX_ARG_FILES`] files per process. The cwd link is read
-    /// only when some argument is relative.
+    /// (RTF5), plus their SHA-256. The first [`MAX_ARG_ARGS`] arguments after argv[0]
+    /// are read — a scan bound, not a positional window (RT4W-02) — and only a real
+    /// regular file stays; the process's own exe never counts as its own argument
+    /// file. At most [`MAX_ARG_FILES`] files per process.
+    ///
+    /// RTF7 part 2: the resolving half is cached per (pid, start time) for
+    /// [`ARG_PATHS_TTL_MS`] (see [`Self::resolved_arg_paths`]); every snapshot then
+    /// only stats each cached path for its size and time and answers the hash from
+    /// the SHA cache, so a changed file is still re-hashed.
     fn arg_files_from_cmdline(
         &mut self,
         pid: u32,
         cmdline: &[String],
         own_exe: &str,
     ) -> Vec<ArgFile> {
+        let paths = self.resolved_arg_paths(pid, cmdline, own_exe);
         let mut out: Vec<ArgFile> = Vec::new();
-        let mut seen: Vec<String> = Vec::new();
-        // Read /proc/<pid>/cwd once, and only when a relative argument needs it.
-        let mut cwd: Option<PathBuf> = None;
-        for arg in cmdline.iter().skip(1).take(MAX_ARG_ARGS) {
-            let mut candidate = arg_value_of(arg);
-            if candidate.is_empty() {
-                continue;
-            }
-            if !candidate.starts_with('/') {
-                if cwd.is_none() {
-                    cwd = fs::read_link(status_path(pid, "cwd")).ok();
-                }
-                // A relative argument with no readable cwd is skipped, not guessed.
-                let Some(base) = &cwd else { continue };
-                candidate = base.join(&candidate).to_string_lossy().into_owned();
-            }
-            if candidate == own_exe {
-                continue; // the process's own exe is not its argument file
-            }
-            let Ok(meta) = fs::metadata(&candidate) else {
+        for path in paths {
+            let Ok(meta) = fs::metadata(&path) else {
                 continue;
             };
-            if !meta.is_file() || seen.contains(&candidate) {
+            if !meta.is_file() {
                 continue;
             }
             // Only a file of at most 32 MiB is hashed; a bigger one stays with no hash.
             let sha256 = if meta.len() <= MAX_ARG_HASH_BYTES {
-                self.cached_sha256(Path::new(&candidate))
+                self.cached_sha256(Path::new(&path))
             } else {
                 None
             };
-            seen.push(candidate.clone());
-            out.push(ArgFile {
-                path: candidate,
-                sha256,
-            });
-            if out.len() >= MAX_ARG_FILES {
-                break;
+            out.push(ArgFile { path, sha256 });
+        }
+        out
+    }
+
+    /// RTF7 part 2: the resolved arg-file paths of one process, from the candidate
+    /// scan of [`Self::scan_arg_paths`], cached per (pid, start time from
+    /// /proc/<pid>/stat field 22) with the mono time in ms of the scan; a list
+    /// younger than [`ARG_PATHS_TTL_MS`] is reused as it stands, an older one is
+    /// resolved again.
+    fn resolved_arg_paths(&mut self, pid: u32, cmdline: &[String], own_exe: &str) -> Vec<String> {
+        let key = (pid, proc_start(pid));
+        let now = self.mono_ms();
+        if let Some((paths, at)) = self.arg_paths_cache.get(&key) {
+            if now - *at < ARG_PATHS_TTL_MS {
+                return paths.clone();
+            }
+        }
+        let paths = self.scan_arg_paths(pid, cmdline, own_exe);
+        if self.arg_paths_cache.len() >= 20_000 {
+            self.arg_paths_cache.clear();
+        }
+        self.arg_paths_cache.insert(key, (paths.clone(), now));
+        paths
+    }
+
+    /// The resolving half of the arg-file scan (RTF5, RT4W-01): the first
+    /// [`MAX_ARG_ARGS`] arguments after argv[0] are read — a scan bound, not a
+    /// positional window (RT4W-02). Each argument hands over the candidates of
+    /// [`arg_candidates`] (RT4W-01: the argument's own value first, then the pieces
+    /// of a compound or quoted argument); an `--name=value` or `-X=value` option
+    /// hands over its value, quotes come off, a relative path resolves against the
+    /// process's cwd, and only a real regular file stays. The scan stops after
+    /// [`MAX_ARG_CANDIDATES`] candidates in total. The process's own exe never
+    /// counts as its own argument file. Paths dedupe; at most [`MAX_ARG_FILES`]
+    /// files per process. The cwd link is read only when some candidate is
+    /// relative. No hashing here: [`Self::arg_files_from_cmdline`] answers it from
+    /// the SHA cache.
+    fn scan_arg_paths(&mut self, pid: u32, cmdline: &[String], own_exe: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        // Read /proc/<pid>/cwd once, and only when a relative candidate needs it.
+        let mut cwd: Option<PathBuf> = None;
+        let mut read = 0usize;
+        'args: for arg in cmdline.iter().skip(1).take(MAX_ARG_ARGS) {
+            for mut candidate in arg_candidates(arg) {
+                if candidate.is_empty() {
+                    continue;
+                }
+                // RT4W-01: after MAX_ARG_CANDIDATES candidates in total, the scan of
+                // this process stops.
+                if read >= MAX_ARG_CANDIDATES {
+                    break 'args;
+                }
+                read += 1;
+                if !candidate.starts_with('/') {
+                    if cwd.is_none() {
+                        cwd = fs::read_link(status_path(pid, "cwd")).ok();
+                    }
+                    // A relative candidate with no readable cwd is skipped, not guessed.
+                    let Some(base) = &cwd else { continue };
+                    candidate = base.join(&candidate).to_string_lossy().into_owned();
+                }
+                if candidate == own_exe {
+                    continue; // the process's own exe is not its argument file
+                }
+                let Ok(meta) = fs::metadata(&candidate) else {
+                    continue;
+                };
+                if !meta.is_file() || seen.contains(&candidate) {
+                    continue;
+                }
+                seen.push(candidate.clone());
+                out.push(candidate);
+                if out.len() >= MAX_ARG_FILES {
+                    break 'args;
+                }
             }
         }
         out
@@ -230,6 +300,34 @@ fn arg_value_of(arg: &str) -> String {
     }
 }
 
+/// RT4W-01: the candidate files one argument may name. The argument's own value, read
+/// today by [`arg_value_of`], goes first. When the argument carries whitespace or one
+/// of the shell characters in [`ARG_SPLIT_CHARS`], the pieces of the split on all of
+/// those are candidates too, each passed through [`arg_value_of`] and trimmed: a
+/// `-c` script body like `sleep 30; : game.sh` holds the file inside one argument.
+/// A split piece reads like a word, not like an argument: a piece that starts with
+/// `-` or carries neither `/` nor `.` never names a file and drops here, while whole
+/// arguments keep today's behaviour. Empty candidates drop.
+fn arg_candidates(arg: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    out.push(arg_value_of(arg));
+    if !arg
+        .chars()
+        .any(|c| c.is_whitespace() || ARG_SPLIT_CHARS.contains(&c))
+    {
+        return out;
+    }
+    for piece in arg.split(|c: char| c.is_whitespace() || ARG_SPLIT_CHARS.contains(&c)) {
+        let through = arg_value_of(piece);
+        let piece = through.trim();
+        if piece.is_empty() || piece.starts_with('-') || !piece.contains(['/', '.']) {
+            continue;
+        }
+        out.push(piece.to_string());
+    }
+    out
+}
+
 /// (PPid, real Uid, real Gid) from /proc/<pid>/status. 0 for a field the file does not give.
 fn read_status(pid: u32) -> (u32, u32, u32) {
     let text = match fs::read_to_string(status_path(pid, "status")) {
@@ -257,6 +355,26 @@ fn read_status(pid: u32) -> (u32, u32, u32) {
         }
     }
     (ppid, uid, gid)
+}
+
+/// Start time in clock ticks since boot, from /proc/<pid>/stat field 22: with the
+/// pid it names the process instance, so a reused pid never inherits a stale
+/// arg-path list. 0 when the file cannot be read or parsed.
+fn proc_start(pid: u32) -> u64 {
+    let Ok(text) = fs::read_to_string(status_path(pid, "stat")) else {
+        return 0;
+    };
+    // comm (field 2) sits in parentheses and may itself hold spaces and parentheses,
+    // so the numbered fields start after the LAST ')'.
+    let Some((_, after)) = text.rsplit_once(')') else {
+        return 0;
+    };
+    // Field 22 (starttime) is the 19th token after comm, whose state (field 3) is 0th.
+    after
+        .split_whitespace()
+        .nth(19)
+        .and_then(|field| field.parse().ok())
+        .unwrap_or(0)
 }
 
 /// POSIX "may this process write this": owner with the write bit for the real uid, the
@@ -918,6 +1036,72 @@ mod tests {
         assert!(
             arg.sha256.is_none(),
             "a file over 32 MiB is not hashed (sha256 stays None)"
+        );
+    }
+
+    /// RTF7 (RT4W-01): the candidate pieces one argument yields.
+    #[test]
+    fn rtf7_arg_candidates_split_a_compound_argument() {
+        // A POSIX shell '-c' body holds the next statement's file in one argument.
+        let got = arg_candidates("./game.sh; echo");
+        assert!(
+            got.iter().any(|c| c == "./game.sh"),
+            "the statement's path is a candidate: {got:?}"
+        );
+        // A PowerShell -Command call string (same split characters hold on Linux).
+        let got = arg_candidates("& 'C:\\x\\game.ps1'");
+        assert!(
+            got.iter().any(|c| c == "C:\\x\\game.ps1"),
+            "the quoted path is a candidate: {got:?}"
+        );
+        // A cmd /c compound keeps its path in one argument with a tail command.
+        let got = arg_candidates("C:\\x\\game.bat & rem");
+        assert!(
+            got.iter().any(|c| c == "C:\\x\\game.bat"),
+            "the compound's path is a candidate: {got:?}"
+        );
+        // A plain path stays one candidate, whole and alone.
+        assert_eq!(
+            arg_candidates("/tmp/only/game"),
+            vec!["/tmp/only/game".to_string()]
+        );
+    }
+
+    /// RTF7 (RT4W-01): the file named inside ONE compound `-c` argument — a statement
+    /// list body — lands in arg_files through its split piece, resolved against the
+    /// process cwd, as `dash -c "sleep 30; : blocked.sh"` runs it.
+    #[test]
+    fn rtf7_arg_file_found_inside_one_compound_argument() {
+        let work = std::env::temp_dir().join(format!("lockdown-rtf7-ar-{}", std::process::id()));
+        fs::create_dir_all(&work).expect("the temp folder is creatable");
+        let script = work.join("blocked.sh");
+        fs::write(&script, b"echo blocked\n").expect("the temp file writes");
+        let expected_abs = script.canonicalize().expect("the temp path canonicalizes");
+        let shell = work.join("mysh");
+        fs::copy(dash_bin(), &shell).expect("copying the shell works");
+        // The whole body is ONE argument; sleep holds the shell for the snapshot.
+        let mut child = Command::new(&shell)
+            .args(["-c", "sleep 30; : blocked.sh"])
+            .current_dir(&work)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawning the shell works");
+        let mut platform = LinuxPlatform::default();
+        let row =
+            find_process(&mut platform, child.id()).expect("the shell appears in the snapshot");
+        let _ = platform.kill(child.id());
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&work);
+
+        assert!(
+            row.arg_files
+                .iter()
+                .any(|a| Path::new(&a.path) == expected_abs.as_path()),
+            "the compound's file resolved: arg_files={:?} cmdline={:?}",
+            row.arg_files,
+            row.cmdline
         );
     }
 }
