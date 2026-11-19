@@ -1342,7 +1342,7 @@ fn read_env_args(pid: u32) -> Option<(Vec<String>, bool)> {
     }
     let block = read_env_block(process);
     let _ = unsafe { CloseHandle(process) };
-    let block = block?;
+    let (block, truncated) = block?;
     let mut out: Vec<String> = Vec::new();
     let mut start = 0usize;
     // The block is a run of NUL-terminated UTF-16 `NAME=value` entries; the empty
