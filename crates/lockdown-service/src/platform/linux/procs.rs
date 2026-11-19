@@ -813,4 +813,91 @@ mod tests {
             .expect("sudo runs on the test machine");
         assert!(status.success(), "sudo -n {} failed", args.join(" "));
     }
+
+    /// The dash binary of this system (RTF5's wrapper: it keeps the command line).
+    fn dash_bin() -> PathBuf {
+        if Path::new("/bin/dash").is_file() {
+            PathBuf::from("/bin/dash")
+        } else {
+            PathBuf::from("/usr/bin/dash")
+        }
+    }
+
+    /// RTF5: a relative argument resolves against /proc/<pid>/cwd and lands in arg_files
+    /// with its absolute path and the sha of the file bytes; the file stays a regular file.
+    #[test]
+    fn rtf5_arg_file_resolves_relative_and_hashes() {
+        let work = std::env::temp_dir().join(format!("lockdown-rtf5-ar-{}", std::process::id()));
+        fs::create_dir_all(&work).expect("the temp folder is creatable");
+        let script = work.join("blocked.sh");
+        fs::write(&script, b"echo blocked\n").expect("the temp file writes");
+        let expected = sha256_file(&script).expect("hashing works");
+        let expected_abs = script.canonicalize().expect("the temp path canonicalizes");
+        // GNU sleep rejects an extra non-time operand at once (checked: rc=1 in 0.006 s
+        // on the test VM), so the wrapper is a byte copy of dash: it forks its sleep
+        // child and keeps the command line with the relative file argument.
+        let shell = work.join("mysh");
+        fs::copy(dash_bin(), &shell).expect("copying the shell works");
+        let mut child = Command::new(&shell)
+            .args(["-c", "sleep 30", "blocked.sh"])
+            .current_dir(&work)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawning the shell works");
+        let mut platform = LinuxPlatform::default();
+        let row = find_process(&mut platform, child.id())
+            .expect("the child appears in the snapshot");
+        let _ = platform.kill(child.id());
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&work);
+
+        assert_eq!(row.arg_files.len(), 1, "one arg file: {:?}", row.arg_files);
+        let arg = &row.arg_files[0];
+        assert_eq!(
+            Path::new(&arg.path),
+            expected_abs.as_path(),
+            "the relative argument resolved to the absolute temp path"
+        );
+        assert_eq!(
+            arg.sha256.as_deref(),
+            Some(expected.as_str()),
+            "the sha is the one the exe's cache computes for the same bytes"
+        );
+    }
+
+    /// RTF5: a file of over 32 MiB keeps its arg-file path but no sha is hashed for it.
+    #[test]
+    fn rtf5_big_arg_file_keeps_path_without_sha() {
+        let work = std::env::temp_dir().join(format!("lockdown-rtf5-big-{}", std::process::id()));
+        fs::create_dir_all(&work).expect("the temp folder is creatable");
+        let big = work.join("big.bin");
+        let file = fs::File::create(&big).expect("the sparse file is creatable");
+        file.set_len(33 * 1024 * 1024).expect("the sparse file grows");
+        drop(file);
+        let shell = work.join("mysh2");
+        fs::copy(dash_bin(), &shell).expect("copying the shell works");
+        let mut child = Command::new(&shell)
+            .args(["-c", "sleep 30", "big.bin"])
+            .current_dir(&work)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawning the wrapper works");
+        let mut platform = LinuxPlatform::default();
+        let row = find_process(&mut platform, child.id())
+            .expect("the wrapper appears in the snapshot");
+        let _ = platform.kill(child.id());
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&work);
+
+        let arg = &row.arg_files[0];
+        assert_eq!(Path::new(&arg.path), big.as_path(), "the big file is named");
+        assert!(
+            arg.sha256.is_none(),
+            "a file over 32 MiB is not hashed (sha256 stays None)"
+        );
+    }
 }

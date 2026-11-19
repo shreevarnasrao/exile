@@ -30,7 +30,6 @@ use super::super::api::Platform;
 use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
 };
-use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FALSE,
     FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, TRUE, UNICODE_STRING,
@@ -49,6 +48,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE,
     FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_WRITE_DATA,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -865,11 +865,7 @@ unsafe extern "system" fn minimize_windows(hwnd: HWND, lparam: LPARAM) -> i32 {
 /// cmdline cache; `None` when Windows does not answer.
 fn read_process_cwd(pid: u32, creation: u64) -> Option<String> {
     unsafe {
-        let process = OpenProcess(
-            PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
-            FALSE,
-            pid,
-        );
+        let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
         if process.is_null() || process == INVALID_HANDLE_VALUE {
             return None;
         }
@@ -950,9 +946,7 @@ struct ProcessBasicInformation_block {
 /// (`\\…`), or a rooted path (`\…`). A relative candidate joins the cwd.
 fn is_absolute_windows(path: &str) -> bool {
     let bytes = path.as_bytes();
-    (bytes.len() >= 2 && bytes[1] == b':')
-        || path.starts_with("\\\\")
-        || path.starts_with('\\')
+    (bytes.len() >= 2 && bytes[1] == b':') || path.starts_with("\\\\") || path.starts_with('\\')
 }
 
 /// Path compare, case-insensitive on Windows and exact on Linux.
@@ -1231,5 +1225,46 @@ mod tests {
                 "System32 notepad.exe is not user-writable for a plain token (R43)"
             );
         }
+    }
+
+    /// RTF5: a RELATIVE temp file named as an extra argument resolves against the
+    /// process's PEB cwd and lands in arg_files with the absolute path and the sha.
+    /// Ping runs for 30 s, so cmd.exe stays put until the test kills it.
+    #[test]
+    fn rtf5_arg_file_resolves_from_peb_cwd() {
+        let dir = std::env::temp_dir().join(format!("lockdown-rtf5-w{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp folder is creatable");
+        let script = dir.join("blocked-arg.txt");
+        std::fs::write(&script, b"data\n").expect("the temp file writes");
+        let child = std::process::Command::new("cmd.exe")
+            .args(["/c", "ping", "-n", "30", "127.0.0.1", "&&", "blocked-arg.txt"])
+            .current_dir(&dir)
+            .spawn()
+            .expect("can start cmd.exe");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let pid = child.id();
+        let mut platform = WinPlatform::new();
+        let row = platform
+            .snapshot()
+            .into_iter()
+            .find(|p| p.pid == pid)
+            .expect("cmd.exe child is in the snapshot");
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let arg = row
+            .arg_files
+            .iter()
+            .find(|a| a.path.eq_ignore_ascii_case(&script.to_string_lossy()))
+            .expect("the relative arg resolved to the absolute temp path");
+        let expected =
+            file_sha256(&script.to_string_lossy()).expect("the temp file of 5 bytes hashes");
+        assert_eq!(
+            arg.sha256.as_deref(),
+            Some(expected.as_str()),
+            "the arg file's sha comes from the same file cache"
+        );
     }
 }

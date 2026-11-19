@@ -4,8 +4,8 @@
 use lockdown_core::enforce::{plan, Action};
 use lockdown_core::ist;
 use lockdown_core::model::{
-    AppEntry, AppList, BlockAction, EndRule, ListKind, Millis, Os, ProcessInfo, Schedule, Settings,
-    State,
+    AppEntry, AppList, ArgFile, BlockAction, EndRule, ListKind, Millis, Os, ProcessInfo, Schedule,
+    Settings, State,
 };
 use lockdown_core::policy::{any_enforcing, decide, PolicyInput, Verdict};
 
@@ -570,6 +570,31 @@ fn r12_minimize_or_close() {
     st.settings.action = BlockAction::Close;
     let ip = input(&st);
     assert_eq!(plan(&ip, &procs), vec![Action::Kill(11), Action::Kill(22)],);
+}
+
+// ---------------------------------------------------------------- r26
+
+/// RTF5, R45: Lockdown's own install dir is decided before the block match, so a process
+/// running from it that names a blocked path among its arg files (lockdownctl opening a
+/// blocked file, say) is not killed.
+#[test]
+fn r45_install_dir_process_with_blocked_arg_file() {
+    let mut st = state();
+    st.lists.push(block_list("games", &[r"C:\Games\game.txt"]));
+    st.schedules.push(sched("s1", "games", at(9, 0), at(12, 0)));
+
+    let ctl = with_cmdline(
+        with_arg_files(
+            proc(r"C:\Program Files\Lockdown\bin\lockdownctl.exe"),
+            &[(r"C:\Games\game.txt", Some("aa11"))],
+        ),
+        &[r"lockdownctl.exe", r"C:\Games\game.txt"],
+    );
+    assert_eq!(
+        decide(&input(&st), &ctl),
+        Verdict::Allow,
+        "a file in the install dir stays exempt even when its command line names a blocked path"
+    );
 }
 
 // ---------------------------------------------------------------- r26

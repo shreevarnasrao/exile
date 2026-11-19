@@ -158,6 +158,86 @@ fn r02_blocklist_allows_other_apps() {
     );
 }
 
+/// RTF5 (RT3-02 + RT3-03 + RT3-04 live): a blocked script renamed to another file name
+/// (a hard link, byte-identical) is still killed when a host that is no longer
+/// recognized (a patched dash copy) names it on its command line: the arg files of the
+/// process carry the file's path and sha, and the block rule reads them (R2, R43).
+#[test]
+fn r02_blocked_script_by_arg_files_killed() {
+    let _fixture = FixtureGuard::new("rtf5");
+    let state = DirGuard::at("rtf5-state");
+    let run = DirGuard::at("rtf5-run");
+    let mut daemon = spawn_daemon(&state, &run);
+    let mut client = connect_daemon(&run);
+    wait_time_ok(&mut client);
+
+    // The blocked script file. Its run must keep the host busy, so that the assert
+    // below proves a kill and never a self-exit.
+    let dir = PathBuf::from(FIXTURE_ROOT).join("rtf5");
+    let script = dir.join("script.sh");
+    fs::write(&script, "#!/bin/sh\nsleep 300\n").expect("the blocked script writes");
+    // The hard link is the same file under a new name: one inode, same bytes, same SHA.
+    let renamed = dir.join("renamed.sh");
+    fs::hard_link(&script, &renamed).expect("hard-linking the blocked script works");
+    // A byte copy of dash with one appended byte: its sha is outside the hosts hashed
+    // at start, its name is no host name, so only the arg files can see the script.
+    let patched = dir.join("patched");
+    fs::copy(dash_bin(), &patched).expect("copying dash works");
+    let marked = fs::OpenOptions::new()
+        .append(true)
+        .open(&patched)
+        .expect("the patched copy opens");
+    marked.write_all(b"\xff").expect("one appended byte works");
+    drop(marked);
+
+    let mut kids = Children::default();
+    ok(
+        &mut client,
+        Change::CreateList {
+            list: AppList {
+                id: "rtf5l".to_string(),
+                name: "t23 rtf5 arg files".to_string(),
+                kind: ListKind::Block,
+                apps: vec![app_entry_of(&script)],
+            },
+        },
+    );
+    ok(
+        &mut client,
+        Change::StartTest {
+            list_id: "rtf5l".to_string(),
+            minutes: 5,
+            id: "rtf5t".to_string(),
+        },
+    );
+
+    // `patched -o vi renamed.sh`: -o has its value in the next word, and the script
+    // carries only its new name; the sha of the arg file matches the entry (RT3-02).
+    let host = kids.spawn_args(&patched, &["-o", "vi", renamed.to_str().unwrap()]);
+    assert!(
+        exits_within(kids.child(host), KILL_LIMIT),
+        "the renamed blocked script named on the command line must cost the host its life"
+    );
+
+    // Control: the same patched host, running nothing, is left alone while the block is on.
+    let idle = kids.spawn_args(&patched, &["-c", "sleep 300"]);
+    assert!(
+        !exits_within(kids.child(idle), STAY_LIMIT),
+        "the patched host without a named blocked file must keep running (no over-kill)"
+    );
+
+    ok(
+        &mut client,
+        Change::CancelTest {
+            id: "rtf5t".to_string(),
+        },
+    );
+    assert!(
+        stop_gracefully(&mut daemon),
+        "the daemon must exit 0 on SIGTERM"
+    );
+}
+
 /// R12: the Close action stops a blocked app. Linux reports no windows (v1), so the Minimize
 /// half of the setting has no Linux case; the Windows file covers it.
 #[test]
@@ -781,6 +861,16 @@ fn sleep_bin() -> PathBuf {
     }
 }
 
+/// The dash binary of the test VM: the e2e host of the renamed-script case (RT3-02 uses
+/// a hard link; the run goes through a copy of dash, patched with one byte).
+fn dash_bin() -> PathBuf {
+    if Path::new("/bin/dash").is_file() {
+        PathBuf::from("/bin/dash")
+    } else {
+        PathBuf::from("/usr/bin/dash")
+    }
+}
+
 /// One fixture app: a copy of `/bin/sleep` at `<FIXTURE_ROOT>/<dir>/<name>`, with the name
 /// appended to the bytes so no two fixtures share a SHA-256 (R43; see the module comment).
 fn fixture_copy(dir: &str, name: &str) -> PathBuf {
@@ -913,6 +1003,19 @@ impl Children {
             .stderr(Stdio::null())
             .spawn()
             .expect("the fixture app starts");
+        self.0.push(child);
+        self.0.len() - 1
+    }
+
+    /// Start one fixture process with explicit arguments (RTF5: `patched -o vi <link>`).
+    fn spawn_args(&mut self, path: &Path, args: &[&str]) -> usize {
+        let child = Command::new(path)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the fixture process starts");
         self.0.push(child);
         self.0.len() - 1
     }
