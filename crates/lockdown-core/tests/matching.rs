@@ -784,14 +784,15 @@ fn r01_arg_files_never_allow() {
     );
     assert!(!allow_entry_matches(&e, &stranger, LIN));
 
-    // Windows: an entry naming a folder-mate stays about the exe, not the command line.
+    // Windows: an entry naming another app's file stays about the exe, not the command
+    // line: the stranger runs elsewhere, so the helper grouping cannot reach it either.
     let e_win = pe(
         entry("C:\\Users\\bob\\Apps\\MyApp\\app.exe"),
         "App.exe",
         "MyApp",
     );
     let p_win = with_arg_files(
-        proc("C:\\Users\\bob\\Apps\\MyApp\\stranger.exe"),
+        proc("C:\\Users\\bob\\OtherPlace\\stranger.exe"),
         &[(r"C:\Users\bob\Apps\MyApp\app.exe", Some("aa11"))],
     );
     assert!(!allow_entry_matches(&e_win, &p_win, WIN));
