@@ -403,10 +403,13 @@ fn store(app: &App, ui: &LockdownUI) {
         .into(),
     );
 
-    // Duration tab: the Breaks minutes (R9). A schedule keeps its end on the Schedules tab
-    // now (issue 1 of UX round 2); the Duration pane says where ends live.
+    // Duration tab: the Breaks minutes (R9) and the defaults of every new block (issue 2 of
+    // UX round 3); a change to a default fills both forms' Ends rows in the view-model.
     ui.set_work_min(vm.work_min.clone().into());
     ui.set_break_min(vm.break_min.clone().into());
+    ui.set_duration_lasts_h(vm.def_lasts_h.clone().into());
+    ui.set_duration_lasts_m(vm.def_lasts_m.clone().into());
+    ui.set_duration_end_kind(vm.def_end_kind as i32);
 
     // Start tab: the same list picker, the minutes (R21).
     ui.set_start_lists(ModelRc::from(Rc::new(VecModel::from(
@@ -429,7 +432,12 @@ fn store(app: &App, ui: &LockdownUI) {
             .map(|l| SharedString::from(l.name.clone()))
             .collect::<Vec<SharedString>>(),
     ))));
-    ui.set_start_minutes(vm.minutes.clone().into());
+    // The Ends row of Start now (issue 1 of UX round 3).
+    ui.set_start_end_kind(vm.start_end_kind as i32);
+    ui.set_start_lasts_h(vm.start_lasts_h.clone().into());
+    ui.set_start_lasts_m(vm.start_lasts_m.clone().into());
+    ui.set_start_end_date(vm.start_end_date.clone().into());
+    ui.set_start_end_time(vm.start_end_time.clone().into());
 
     // The clock the live answers hold now at: the trusted one when it exists (R12, R35),
     // else the wall clock of this machine.
@@ -716,7 +724,29 @@ fn wire(app: &App, ui: &LockdownUI) {
     ui.on_break_min_changed(on1_str(app, ui, |vm, _ui, s| {
         vm.set_breaks(vm.work_min.clone(), s.to_string())
     }));
-    ui.on_start_minutes_changed(on1_str(app, ui, |vm, _ui, s| vm.set_minutes(s.to_string())));
+    // The Duration tab's defaults (issue 2 of UX round 3): one change fills both Ends rows.
+    ui.on_duration_lasts_h_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_def_lasts_h(s.to_string())
+    }));
+    ui.on_duration_lasts_m_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_def_lasts_m(s.to_string())
+    }));
+    ui.on_duration_end_changed(on1_i32(app, ui, |vm, _ui, i| vm.set_def_end_kind(i)));
+    // The Ends row of Start now (issue 1 of UX round 3): the kind switch and the fields of
+    // each kind, the same shape the Schedules form's row has.
+    ui.on_start_end_changed(on1_i32(app, ui, |vm, _ui, i| vm.set_start_end_kind(i)));
+    ui.on_start_lasts_h_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_start_lasts_h(s.to_string())
+    }));
+    ui.on_start_lasts_m_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_start_lasts_m(s.to_string())
+    }));
+    ui.on_start_end_date_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_start_end_date(s.to_string())
+    }));
+    ui.on_start_end_time_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_start_end_time(s.to_string())
+    }));
     ui.on_list_picked(on1_i32(app, ui, |vm, _ui, i| vm.pick_list(i)));
     ui.on_start_picked(on1_i32(app, ui, |vm, _ui, i| vm.set_start_list(i)));
 
@@ -739,9 +769,10 @@ fn wire(app: &App, ui: &LockdownUI) {
 
     // Start and schedules: a save that cannot be undone waits for the dialog (R19, R21, R31).
     ui.on_start_now(on0(app, ui, |vm, _ui| vm.start_now()));
-    ui.on_start_test(on0(app, ui, |vm, ui| {
-        let minutes = ui.get_start_minutes().parse::<u32>().unwrap_or(25);
-        vm.start_test(minutes);
+    // Test mode rides the Start tab's Lasts fields (issue 1 of UX round 3); start_test
+    // clamps the total into its 5 to 10 minutes (R31).
+    ui.on_start_test(on0(app, ui, |vm, _ui| {
+        vm.start_test(vm.start_lasts_minutes().unwrap_or(25));
     }));
     ui.on_do_new_schedule(on0(app, ui, |vm, ui| {
         vm.set_schedule_list_index(ui.get_schedule_list_index());

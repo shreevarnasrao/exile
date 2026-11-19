@@ -32,6 +32,25 @@ pub fn read_token() -> Result<String, BackendError> {
         .map_err(|e| BackendError::Pipe(format!("cannot read {}: {e}", path.display())))
 }
 
+/// The boot id of this boot (R8), the same value the service reads. Linux reads
+/// `/proc/sys/kernel/random/boot_id`, the service's own source (world-readable). Windows
+/// holds its boot id in an HKLM registry value; reading it needs an unsafe FFI call or a new
+/// dependency, and this crate has neither, so there the UI cannot know the id and hands the
+/// empty one the lock accepts (issue 1 of UX round 3).
+#[cfg(target_os = "linux")]
+pub fn boot_id() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// The Windows side of `boot_id` (see above): the empty id the lock accepts.
+#[cfg(not(target_os = "linux"))]
+pub fn boot_id() -> String {
+    String::new()
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum BackendError {
     /// The pipe is down, or the token cannot read.
@@ -300,14 +319,21 @@ pub fn ist_clock_words(t: Millis, use_24h: bool) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// The time left of a running block in words: `42 min left`, `2 h 5 min left`, or
-/// `under a minute left`.
+/// The time left of a running block in words (issue 2 of UX round 3): `45 min left`,
+/// `3 h left`, `1 h 30 min left`, or `under a minute left`. A whole hour never shows
+/// its zero minutes.
 pub fn time_left(end: Millis, now: Millis) -> String {
     let mins = end.saturating_sub(now) / 60_000;
     if mins < 1 {
         "under a minute left".to_string()
     } else if mins >= 60 {
-        format!("{} h {} min left", mins / 60, mins % 60)
+        let h = mins / 60;
+        let m = mins % 60;
+        if m == 0 {
+            format!("{h} h left")
+        } else {
+            format!("{h} h {m} min left")
+        }
     } else {
         format!("{mins} min left")
     }
@@ -392,6 +418,22 @@ mod tests {
             use_24h: true,
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn r07_time_left_text() {
+        // The time left reads as the user counts (issue 2 of UX round 3): plain minutes,
+        // whole hours with no zero minutes, and hours with minutes (R7).
+        let now = 1_771_900_000_000;
+        let min = 60_000;
+        assert_eq!(time_left(now + 45 * min, now), "45 min left");
+        assert_eq!(time_left(now + 180 * min, now), "3 h left");
+        assert_eq!(time_left(now + 90 * min, now), "1 h 30 min left");
+        assert_eq!(time_left(now + 125 * min, now), "2 h 5 min left");
+        assert_eq!(time_left(now + 59 * min, now), "59 min left");
+        assert_eq!(time_left(now + 30_000, now), "under a minute left");
+        // A past end (the tick is late) reads as under a minute, never a negative (R7).
+        assert_eq!(time_left(now - 5 * min, now), "under a minute left");
     }
 
     #[test]
