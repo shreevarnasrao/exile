@@ -58,10 +58,25 @@ RequestExecutionLevel admin
 
 !insertmacro MUI_LANGUAGE "English"
 
+;; Move a file of a running install aside (rename is allowed while it runs).
+!macro MoveAside NAME
+  Delete "$INSTDIR\${NAME}.old"
+  IfFileExists "$INSTDIR\${NAME}" 0 +3
+    Rename "$INSTDIR\${NAME}" "$INSTDIR\${NAME}.old"
+    Delete /REBOOTOK "$INSTDIR\${NAME}.old"
+!macroend
+
 ; --- Install section ---
 Section "Install"
   SetShellVarContext all
   SetOutPath "$INSTDIR"
+
+  ; An update over a running Lockdown: Windows lets a running exe be renamed but not
+  ; overwritten, so each running file moves aside first (the old copy goes at the next
+  ; restart). The running service restarts into the new lockdownd.exe by itself.
+  !insertmacro MoveAside "lockdown.exe"
+  !insertmacro MoveAside "lockdownd.exe"
+  !insertmacro MoveAside "lockdownctl.exe"
 
   File "/oname=lockdown.exe" "${EXES_SRC}/lockdown.exe"
   File "/oname=lockdownd.exe" "${EXES_SRC}/lockdownd.exe"
@@ -74,7 +89,7 @@ Section "Install"
   ExecWait '"$INSTDIR\lockdownd.exe" install' $R0
   DetailPrint "lockdownd install exit code: $R0"
   StrCmp "$R0" "0" install_service_ok
-    MessageBox MB_ICONEXCLAMATION \
+    MessageBox MB_ICONEXCLAMATION /SD IDOK \
       "The Lockdown service could not be installed (exit code $R0).$\nLockdown will not enforce anything until it is installed.$\nRun install-service.cmd in $INSTDIR as administrator, or run the installer again."
   install_service_ok:
 
@@ -117,15 +132,15 @@ Section "Uninstall"
   StrCmp "$R0" "3" un_locked
   StrCmp "$R0" "4" un_unreachable
     ; Any other non-zero exit (or the file could not run): cannot remove, fail closed.
-    MessageBox MB_ICONSTOP \
+    MessageBox MB_ICONSTOP /SD IDOK \
       "Lockdown cannot be removed right now (exit code $R0).$\nStart the Lockdown service and try again."
     Abort
   un_locked:
-    MessageBox MB_ICONSTOP \
+    MessageBox MB_ICONSTOP /SD IDOK \
       "A block is active or scheduled. Lockdown cannot be removed until every block has ended."
     Abort
   un_unreachable:
-    MessageBox MB_ICONSTOP \
+    MessageBox MB_ICONSTOP /SD IDOK \
       "The Lockdown service does not answer. Start it and try again.$\n(When it is stopped by hand, run install-service.cmd in $INSTDIR as administrator.)"
     Abort
   un_ok:
@@ -140,5 +155,6 @@ Section "Uninstall"
   Delete "$INSTDIR\lockdownctl.exe"
   Delete "$INSTDIR\lockdownd.exe"
   Delete "$INSTDIR\lockdown.exe"
+  Delete "$INSTDIR\*.old"
   RMDir "$INSTDIR"
 SectionEnd
