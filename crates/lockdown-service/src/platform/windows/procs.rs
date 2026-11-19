@@ -639,6 +639,10 @@ fn parent_folder(path: &str) -> Option<String> {
 fn process_open_cmdline(pid: u32) -> Vec<String> {
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
     if process.is_null() || process == INVALID_HANDLE_VALUE {
+        eprintln!(
+            "[rtf5-probe] c0: OpenProcess-QLI({pid}) failed, GetLastError()={}",
+            unsafe { GetLastError() }
+        );
         return Vec::new();
     }
     let line = process_cmdline(process);
@@ -677,6 +681,7 @@ fn process_cmdline(handle: HANDLE) -> Vec<String> {
         )
     };
     if status < 0 {
+        eprintln!("[rtf5-probe] c1: NtQueryInformationProcess(60) status={status:#x}");
         return Vec::new();
     }
     // UNICODE_STRING at the front: the line's bytes and a Buffer pointer into this
