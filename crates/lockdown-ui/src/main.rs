@@ -79,6 +79,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // The window opens on Status while a block runs, else on its first step.
         let mut vm = app.borrow_mut();
         vm.refresh();
+        vm.follow_last_block();
         let running = vm
             .status
             .as_ref()

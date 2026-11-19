@@ -310,6 +310,33 @@ pub struct AppVM {
 }
 
 impl AppVM {
+    /// The choices the newest block used: its list on Start and Lists, and the newest real
+    /// block's kind of breaks and their minutes. The window calls this after its first status read, since the
+    /// state it opens with is empty until then.
+    pub fn follow_last_block(&mut self) {
+        let Some(last) = self.state.schedules.last() else {
+            return;
+        };
+        if let Some(i) = self.state.lists.iter().position(|l| l.id == last.list_id) {
+            self.start_index = i;
+            self.list_index = i;
+        }
+        // A test block has no breaks of its own: the choice follows the newest real block.
+        let Some(last) = self.state.schedules.iter().rev().find(|s| !s.test_mode) else {
+            return;
+        };
+        if let Some(b) = last.breaks {
+            self.break_mode = 1;
+            self.work_min = b.work_min.to_string();
+            self.break_min = b.break_min.to_string();
+        } else if let Some(m) = last.allowance_min {
+            self.break_mode = 2;
+            self.allowance_min = m.to_string();
+        } else {
+            self.break_mode = 0;
+        }
+    }
+
     /// The bar picks a pane from the index (R42).
     pub fn open_tab(&mut self, i: i32) {
         self.tab = Tab::from_index(i);
@@ -2948,9 +2975,22 @@ mod tests {
             cancelled: false,
             allowance_min: None,
         });
-        let vm = AppVM::new(Box::new(FakeBackend::default()), state);
+        let vm = AppVM::new(Box::new(FakeBackend::default()), state.clone());
         assert_eq!(vm.start_index, 1);
         assert_eq!(vm.list_index, 1);
+        // The window opens with an empty state and reads the real one after.
+        let mut vm = AppVM::new(
+            Box::new(FakeBackend {
+                state,
+                ..Default::default()
+            }),
+            State::default(),
+        );
+        vm.refresh();
+        assert_eq!(vm.start_index, 0, "nothing known before the first read");
+        vm.follow_last_block();
+        assert_eq!(vm.start_index, 1);
+        assert_eq!(vm.break_mode, 0);
         let vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
         assert_eq!(vm.start_index, 0, "no block yet: the first list");
     }
