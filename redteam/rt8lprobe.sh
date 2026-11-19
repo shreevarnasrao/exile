@@ -392,6 +392,8 @@ phase_caps() {
     mkfix; start_daemon; wait_time || { stop_daemon; exit 4; }
     blocked_sh "$ATK/bscript.sh" cs1
     chmod 644 "$ATK/bscript.sh"
+    printf '#!/bin/sh\nsleep 300\n' > "$ATK/sleeper.sh"   # dash runs its first non-option arg
+    chmod 644 "$ATK/sleeper.sh"
     ld_create "$(mk_list l1 block "$(entry "$ATK/bscript.sh")")" >/dev/null
     ld_startnow l1 c1 >/dev/null
     mkdir -p "$ATK/capfiles" "$ATK/capsmall"
@@ -401,28 +403,32 @@ d = "/var/lib/lockdown-test/fixtures/rt8l/attacker/capfiles"
 for i in range(4096):
     open(os.path.join(d, "f%05d" % i), "w").write("# pad\n")
 d2 = "/var/lib/lockdown-test/fixtures/rt8l/attacker/capsmall"
-for i in range(3000):
+for i in range(2999):
     open(os.path.join(d2, "g%05d" % i), "w").write("# pad\n")
 PY
     chmod 644 "$ATK/capfiles/"* "$ATK/capsmall/"*
-    local cappaths=() small=() i
-    for i in $(seq 0 4095); do cappaths+=("$ATK/capfiles/f$(printf %05d "$i")"); done
-    for i in $(seq 0 2999); do small+=("$ATK/capsmall/g$(printf %05d "$i")"); done
-    echo "EVID: [caps] 4096 + 3000 filler arg files exist"
-    # the blocked file sits beyond the 4096-file cap and the scan bounds
-    run_att CAP-file-beyond-cap 15 $NOBODY "$FX/host/mydash" "${cappaths[@]}" "$ATK/bscript.sh"
-    # an innocent process AT the cap: RTF9 fail-closed treats the overflow as blocked
-    run_att CAP-innocent-at-cap 15 $NOBODY "$FX/host/mydash" "${cappaths[@]}"
-    run_att CAP-innocent-3000 15 $NOBODY "$FX/host/mydash" "${small[@]}"
+    local atcap=() beyond=() innocent=() small=() i
+    for i in $(seq 0 4093); do atcap+=("$ATK/capfiles/f$(printf %05d "$i")"); done
+    for i in $(seq 0 4094); do beyond+=("$ATK/capfiles/f$(printf %05d "$i")"); done
+    for i in $(seq 0 4094); do innocent+=("$ATK/capfiles/f$(printf %05d "$i")"); done
+    for i in $(seq 0 2998); do small+=("$ATK/capsmall/g$(printf %05d "$i")"); done
+    echo "EVID: [caps] fillers ready: sleeper + 4094 (at-cap) / 4095 (beyond, innocent) / 2999 (small)"
+    # the blocked file is the 4096th distinct arg file: resolved, sha-matched, overflow flagged
+    run_att CAP-file-at-cap 15 $NOBODY "$FX/host/mydash" "$ATK/sleeper.sh" "${atcap[@]}" "$ATK/bscript.sh"
+    # the blocked file would be the 4097th: never resolved, but the RTF9 overflow flag blocks it
+    run_att CAP-file-beyond-cap 15 $NOBODY "$FX/host/mydash" "$ATK/sleeper.sh" "${beyond[@]}" "$ATK/bscript.sh"
+    # an innocent process AT the file cap: RTF9 fail-closed treats the overflow as blocked
+    run_att CAP-innocent-at-cap 15 $NOBODY "$FX/host/mydash" "$ATK/sleeper.sh" "${innocent[@]}"
+    run_att CAP-innocent-3000 15 $NOBODY "$FX/host/mydash" "$ATK/sleeper.sh" "${small[@]}"
     # beyond the 16384-argument scan bound
     python3 - <<'PY'
-open("/tmp/rt8l-manyargs.txt","w").write("\n".join("a%d" % i for i in range(16386)))
+open("/tmp/rt8l-manyargs.txt","w").write("\n".join("a%d" % i for i in range(16385)))
 open("/tmp/rt8l-fewargs.txt","w").write("\n".join("b%d" % i for i in range(8000)))
 PY
     mapfile -t manyargs < /tmp/rt8l-manyargs.txt
     mapfile -t fewargs < /tmp/rt8l-fewargs.txt
-    run_att CAP-args-beyond-bound 15 $NOBODY "$FX/host/mydash" "${manyargs[@]}" "$ATK/bscript.sh"
-    run_att CAP-args-8000-innocent 15 $NOBODY "$FX/host/mydash" "${fewargs[@]}"
+    run_att CAP-args-beyond-bound 15 $NOBODY "$FX/host/mydash" "$ATK/sleeper.sh" "${manyargs[@]}"
+    run_att CAP-args-8000-innocent 15 $NOBODY "$FX/host/mydash" "$ATK/sleeper.sh" "${fewargs[@]}"
     ld_escape >/dev/null
     stop_daemon
 }
