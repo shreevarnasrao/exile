@@ -6,7 +6,9 @@
 use crate::model::{AppEntry, Os, ProcessInfo};
 
 /// On Windows paths compare after replacing `/` with `\` and lower-casing; on Linux exactly.
-fn path_eq(a: &str, b: &str, os: Os) -> bool {
+/// Public so the service can compare a change's entry paths with the stored ones the same
+/// way the matching here does (RT6W-03).
+pub fn path_eq(a: &str, b: &str, os: Os) -> bool {
     match os {
         Os::Windows => norm_windows(a) == norm_windows(b),
         Os::Linux => a == b,
