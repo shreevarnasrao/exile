@@ -128,6 +128,18 @@ fn run_screenshots(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Erro
     std::fs::create_dir_all(dir)?;
     let backend: Box<dyn Backend> = Box::new(FakeBackend {
         time_ok: true,
+        blocked: vec![
+            lockdown_core::ipc::BlockedApp {
+                name: "steam.exe".into(),
+                path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+                at: now_millis() - 4 * 60_000,
+            },
+            lockdown_core::ipc::BlockedApp {
+                name: "game.exe".into(),
+                path: r"C:\apps\game.exe".into(),
+                at: now_millis() - 11 * 60_000,
+            },
+        ],
         ..Default::default()
     });
     // AppVM::new copies the demo state into the fake, so the poll answers with the demo data
@@ -277,7 +289,7 @@ fn demo_state() -> State {
                 breaks: None,
                 test_mode: false,
                 cancelled: false,
-                allowance_min: None,
+                allowance_min: Some(15),
             },
             // The repeating schedule (R46): every weekday until four weeks from today.
             Schedule {

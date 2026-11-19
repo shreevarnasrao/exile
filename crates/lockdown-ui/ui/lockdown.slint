@@ -301,6 +301,47 @@ component Pill inherits Rectangle {
     }
 }
 
+// The main action of a page, in Lockdown's accent. Tab reaches it; Space or Enter presses it.
+component AccentButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    min-width: t.preferred-width + 32px;
+    height: 32px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 6px;
+    background: !root.enabled ? Theme.line : (ta.has-hover || ta.pressed ? Theme.accent-strong : Theme.accent);
+    border-width: af.has-focus ? 2px : 0px;
+    border-color: Theme.text;
+    t := Text {
+        text: root.text;
+        color: root.enabled ? Theme.on-accent : Theme.muted;
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    af := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
 // A banner line: tinted panel with one text.
 component Banner inherits Rectangle {
     in property <string> text;
@@ -828,9 +869,8 @@ export component LockdownUI inherits Window {
                                 text: "Cancel";
                                 clicked => { root.new-list-open = false; }
                             }
-                            Button {
+                            AccentButton {
                                 text: "Make the list";
-                                primary: true;
                                 clicked => { root.do-new-list(root.new-list-name, root.new-list-kind); root.new-list-open = false; }
                             }
                         }
@@ -887,6 +927,7 @@ export component LockdownUI inherits Window {
                                 }
                                 VerticalLayout {
                                     alignment: center;
+                                    horizontal-stretch: 1;
                                     Text {
                                         text: app.name;
                                         font-size: 14px;
@@ -901,9 +942,13 @@ export component LockdownUI inherits Window {
                                         overflow: elide;
                                     }
                                 }
-                                Button {
-                                    text: "Remove";
-                                    clicked => { root.remove-app(i); }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 0;
+                                    Button {
+                                        text: "Remove";
+                                        clicked => { root.remove-app(i); }
+                                    }
                                 }
                             }
                             Rule { }
@@ -911,9 +956,8 @@ export component LockdownUI inherits Window {
                         Heading { text: "Add an app"; }
                         HorizontalLayout {
                             spacing: 8px;
-                            if root.has-dialogs: Button {
+                            if root.has-dialogs: AccentButton {
                                 text: "Add app…";
-                                primary: true;
                                 clicked => { root.browse-app(); }
                             }
                             LineEdit {
@@ -1175,9 +1219,8 @@ export component LockdownUI inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
-                    Button {
+                    AccentButton {
                         text: "Start block";
-                        primary: true;
                         clicked => { root.start-now(); }
                     }
                     Button {
@@ -1331,9 +1374,8 @@ export component LockdownUI inherits Window {
                     Body { text: root.schedule-summary; }
                     HorizontalLayout {
                         alignment: start;
-                        Button {
+                        AccentButton {
                             text: "Save schedule";
-                            primary: true;
                             clicked => { root.do-new-schedule(); }
                         }
                     }
@@ -1399,9 +1441,8 @@ export component LockdownUI inherits Window {
                         Text { text: a.name; font-size: 14px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
                         Text { text: a.running ? "free now · " + a.left : a.left; font-size: 14px; color: a.running ? Theme.ok : Theme.muted; vertical-alignment: center; }
                         Rectangle { }
-                        if !a.running: Button {
+                        if !a.running: AccentButton {
                             text: "Use allowance";
-                            primary: true;
                             enabled: a.can-start;
                             clicked => { root.start-allowance(i); }
                         }
@@ -1486,9 +1527,8 @@ export component LockdownUI inherits Window {
                     clicked => { root.tab-index = root.tab-index - 1; root.tab-picked(root.tab-index); }
                 }
                 Rectangle { }
-                if root.tab-index <= 3: Button {
+                if root.tab-index <= 3: AccentButton {
                     text: root.tab-index == 1 ? "Continue to duration ›" : (root.tab-index == 2 ? "Continue to breaks ›" : "Continue to start ›");
-                    primary: true;
                     clicked => { root.tab-index = root.tab-index + 1; root.tab-picked(root.tab-index); }
                 }
             }
@@ -1534,9 +1574,8 @@ export component LockdownUI inherits Window {
                         text: "Cancel";
                         clicked => { root.cancel(); }
                     }
-                    Button {
+                    AccentButton {
                         text: "Yes, lock it";
-                        primary: true;
                         clicked => { root.confirm(); }
                     }
                 }

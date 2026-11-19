@@ -444,7 +444,7 @@ impl AppVM {
             }
             for a in &list.apps {
                 self.enforcing_apps
-                    .push((format!("{} ({})", a.name, list.name), a.clone()));
+                    .push((format!("{} ({})", entry_label(a), list.name), a.clone()));
             }
         }
         if self.list_index >= self.state.lists.len() {
@@ -2702,5 +2702,48 @@ mod tests {
         vm.add_by_name("no-such-app-xyz");
         assert!(matches!(vm.message.as_deref(), Some(m) if m.contains("cannot find")));
         assert_eq!(vm.state.lists[0].apps.len(), 1);
+    }
+
+    #[test]
+    fn ux_allowance_buttons() {
+        let now = ist::from_ist(2026, 11, 19, 15, 0);
+        let mut state = state_one_list_trusted(now);
+        state.schedules.push(Schedule {
+            id: "s1".into(),
+            list_id: "l1".into(),
+            start: now - 60_000,
+            end: EndRule::At { end: now + 3_600_000 },
+            repeat: None,
+            breaks: None,
+            test_mode: false,
+            cancelled: false,
+            allowance_min: Some(10),
+        });
+        let mut vm = AppVM::new(
+            Box::new(FakeBackend {
+                now: Some(now),
+                time_ok: true,
+                ..Default::default()
+            }),
+            state,
+        );
+        vm.refresh();
+        let rows = vm.allowance_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "Coding");
+        assert_eq!(rows[0].1, "10 min left");
+        assert!(!rows[0].2 && rows[0].3, "not running, can start");
+        vm.start_allowance(0);
+        assert!(matches!(
+            last_sent(&mut vm),
+            Some(Request::GetStatus) | Some(Request::Recent)
+        ));
+        let rows = vm.allowance_rows();
+        assert!(rows[0].2, "the piece runs");
+        assert!(vm.status.as_ref().unwrap().enforcing_ids.is_empty(), "the block pauses");
+        vm.stop_allowance(0);
+        let rows = vm.allowance_rows();
+        assert!(!rows[0].2, "the piece ended");
+        assert_eq!(vm.status.as_ref().unwrap().enforcing_ids, vec!["s1".to_string()]);
     }
 }
