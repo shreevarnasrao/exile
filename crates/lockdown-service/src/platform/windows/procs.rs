@@ -309,6 +309,18 @@ impl WinPlatform {
             if candidate.is_empty() {
                 continue;
             }
+            // RTF5: a word an argument parser eats is never a file. An option
+            // ("-k", "/c") or a bare word ("netsvcs", or the value of
+            // "--type=renderer") cannot name a file a user would run: a real
+            // path carries a separator or an extension. Skip it before the cwd
+            // read or the metadata call below, which made the first snapshot
+            // of the service read the cwd of hundreds of option words.
+            if candidate.starts_with('-')
+                || candidate.starts_with('/')
+                || !candidate.contains(['\\', '/', '.'])
+            {
+                continue;
+            }
             if !is_absolute_windows(&candidate) {
                 if cwd.is_none() {
                     cwd = self.process_cwd(pid);
