@@ -14,7 +14,7 @@ cp /bin/sleep "$FX/game"
 printf '#!/bin/sh\ntouch %s/ran-by-script\n' "$FX" > "$FX/script.sh"
 chmod 755 "$FX/game" "$FX/script.sh"
 
-"$DM" run >"$FX/daemon.log" 2>&1 &
+LOCKDOWN_STATE_DIR="$ST" LOCKDOWN_RUN_DIR="$RUN" "$DM" run >"$FX/daemon.log" 2>&1 &
 DPID=$!
 for i in $(seq 1 100); do [ -S "$RUN/lockdown.sock" ] && break; sleep 0.2; done
 echo "EVID: daemon up (pid $DPID), sock=$RUN/lockdown.sock"
