@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # RT4L probe (pass 4 worker rt4l): re-test RT3-01..04 live, then attack the RTF5 arg-file rule.
 set -u
-DM=$1
-if [ -z "$DM" ] ]; then
+DM=${1:-}
+if [ -z "$DM" ]; then
   CTD=${CARGO_TARGET_DIR:-target}
   DM="$CTD/debug/lockdownd"
   if [ ! -x "$DM" ]; then
