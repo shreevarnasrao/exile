@@ -259,7 +259,10 @@ fn arg_value_of(arg: &str) -> String {
 fn arg_candidates(arg: &str) -> Vec<String> {
     let mut out = Vec::new();
     out.push(arg_value_of(arg));
-    if !arg.chars().any(|c| c.is_whitespace() || ARG_SPLIT_CHARS.contains(&c)) {
+    if !arg
+        .chars()
+        .any(|c| c.is_whitespace() || ARG_SPLIT_CHARS.contains(&c))
+    {
         return out;
     }
     for piece in arg.split(|c: char| c.is_whitespace() || ARG_SPLIT_CHARS.contains(&c)) {
