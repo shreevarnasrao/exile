@@ -28,6 +28,8 @@ const JUMP_MS: Millis = 30_000;
 const SAVE_PERIOD_MS: Millis = 60_000;
 /// At most 50 recent apps are kept (R3).
 const MAX_RECENT: usize = 50;
+/// Part 2 (Micromanager parity): the last 20 closed or minimized apps, in memory only.
+const MAX_RECENT_BLOCKED: usize = 20;
 /// R38: while idle the process snapshot is taken at most every 5 s instead of every tick; the
 /// recent-apps list (R3) then follows the same 5 s rhythm.
 const IDLE_SNAPSHOT_MS: Millis = 5_000;
@@ -49,6 +51,8 @@ pub enum Event {
     BlockEnded { id: String },
     BreakStarted { id: String },
     BreakEnded { id: String },
+    /// An app was closed or minimized (part 2). One per pid, at its first close.
+    AppBlocked { name: String, path: String },
     TimeSynced,
     Tampered,
 }
@@ -77,6 +81,9 @@ pub struct Engine<P: Platform> {
     prev_break: BTreeSet<String>,
     /// Monotonic time of the last periodic save of `last_trusted`.
     last_saved_trusted: i64,
+    /// Part 2: the apps closed or minimized recently, newest first, at most 20, in memory
+    /// only — never in the saved state. The pid rides with the row, so one pid is one row.
+    recent_blocked: Vec<(u32, ipc::BlockedApp)>,
     /// R38: the boot id, read once in `new`. A boot id cannot change while the process lives
     /// (R8), so every later use in the engine reads this field, not the platform.
     boot_id: String,
@@ -120,6 +127,7 @@ impl<P: Platform> Engine<P> {
             prev_enforcing: BTreeSet::new(),
             prev_break: BTreeSet::new(),
             last_saved_trusted: 0,
+            recent_blocked: Vec::new(),
             boot_id,
             last_snapshot_mono: -1,
             scope: dev_scope_from_env(),
@@ -139,6 +147,7 @@ impl<P: Platform> Engine<P> {
             prev_enforcing: BTreeSet::new(),
             prev_break: BTreeSet::new(),
             last_saved_trusted: 0,
+            recent_blocked: Vec::new(),
             boot_id,
             last_snapshot_mono: -1,
         };
@@ -257,22 +266,25 @@ impl<P: Platform> Engine<P> {
                 let input = self.policy_input(now, &boot_id);
                 enforce::plan(&input, &procs)
             };
-            for action in actions {
+            for action in &actions {
                 match action {
                     // R12: minimize a windowed app; when it has no window, close it.
                     Action::Minimize(pid) => {
-                        if !self.platform.minimize(pid) {
-                            self.platform.kill(pid);
+                        if !self.platform.minimize(*pid) {
+                            self.platform.kill(*pid);
                         }
                     }
                     Action::Kill(pid) => {
-                        self.platform.kill(pid);
+                        self.platform.kill(*pid);
                     }
                 }
             }
 
             let os = self.platform.os();
             self.update_recent(&procs, os);
+            // Part 2: remember what was closed or minimized, one row per pid, and fire one
+            // AppBlocked per pid new to the list.
+            self.record_blocked(&actions, &procs, now, &mut events);
         }
 
         // Events fire on set transitions, flags or not; the runner checks the notify flags (R14).
@@ -311,7 +323,11 @@ impl<P: Platform> Engine<P> {
             time_ok: now.is_some(),
             tampered: self.tampered,
             allowance: Vec::new(),
-            recent_blocked: Vec::new(),
+            recent_blocked: self
+                .recent_blocked
+                .iter()
+                .map(|(_, row)| row.clone())
+                .collect(),
         }
     }
 
@@ -382,6 +398,63 @@ impl<P: Platform> Engine<P> {
             recent.push(entry);
         }
         self.state.recent = recent;
+    }
+
+    /// Part 2 (Micromanager parity): the apps closed or minimized now, newest first, at most
+    /// [`MAX_RECENT_BLOCKED`], one row per pid. In memory only: the saved state never holds
+    /// them. One `AppBlocked` for the journal, at the pid's first close.
+    fn record_blocked(
+        &mut self,
+        actions: &[Action],
+        procs: &[ProcessInfo],
+        now: Option<Millis>,
+        events: &mut Vec<Event>,
+    ) {
+        let at = now.unwrap_or(0);
+        // One tick can touch a pid once (the plan names each blocked process once); the
+        // dedup keeps a repeated pid in the same tick from moving its own row twice.
+        let mut acted: Vec<u32> = Vec::new();
+        for action in actions {
+            let pid = match action {
+                Action::Minimize(pid) | Action::Kill(pid) => *pid,
+            };
+            if !acted.contains(&pid) {
+                acted.push(pid);
+            }
+        }
+        for pid in acted {
+            let Some(p) = procs.iter().find(|p| p.pid == pid) else {
+                continue;
+            };
+            let row = ipc::BlockedApp {
+                name: p.name.clone(),
+                path: p.path.clone(),
+                at,
+            };
+            let known = self
+                .recent_blocked
+                .iter()
+                .position(|(kept, _)| *kept == pid);
+            match known {
+                Some(index) => {
+                    // The pid was closed before (its window reappeared, or the same pid
+                    // re-enforced): the row refreshes and moves to the front, and the
+                    // journal keeps its first line.
+                    self.recent_blocked.remove(index);
+                    self.recent_blocked.insert(0, (pid, row));
+                }
+                None => {
+                    self.recent_blocked.insert(0, (pid, row));
+                    if self.recent_blocked.len() > MAX_RECENT_BLOCKED {
+                        self.recent_blocked.pop();
+                    }
+                    events.push(Event::AppBlocked {
+                        name: p.name.clone(),
+                        path: p.path.clone(),
+                    });
+                }
+            }
+        }
     }
 
     /// Schedule ids whose block is running now: an occurrence that has not ended. With no trusted
@@ -1289,6 +1362,196 @@ mod tests {
         e.platform.mono += 4_500;
         e.tick();
         assert_eq!(e.platform.killed, vec![3]);
+    }
+
+    /// Part 2 (Micromanager parity): the apps the engine closes or minimized land in
+    /// `recent_blocked`, newest first, one row per pid, with one `AppBlocked` per pid for the
+    /// journal. System-exempt apps never appear.
+    #[test]
+    fn part2_recent_blocked_lists_closed_apps_newest_first() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
+            st.lists.push(block_list("lb", &["/opt/games", "/opt/apps"]));
+            st.schedules
+                .push(at_schedule("s1", "lb", T0, T0 + 30 * MIN));
+        });
+        let mut e = engine_with(
+            &dir,
+            BOOT1,
+            vec![
+                proc(3, "/opt/games/game"),
+                proc(4, "/opt/apps/other"),
+                proc(5, "/usr/bin/gnome-shell"),
+            ],
+        );
+        anchor_now(&mut e, T0);
+
+        let events = e.tick();
+
+        let rows = &e.status().recent_blocked;
+        assert_eq!(rows.len(), 2, "exactly one row per pid");
+        // plan fills by pid, so the lower pid acts first and sits at the front.
+        assert_eq!(
+            rows[0],
+            ipc::BlockedApp {
+                name: "game".to_string(),
+                path: "/opt/games/game".to_string(),
+                at: T0,
+            }
+        );
+        assert_eq!(rows[1].name, "other");
+        assert_eq!(rows[1].path, "/opt/apps/other");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|ev| matches!(ev, Event::AppBlocked { .. }))
+                .count(),
+            2,
+            "one AppBlocked per pid"
+        );
+        assert_eq!(e.platform.minimized, Vec::<u32>::new());
+        assert_eq!(e.platform.killed, vec![3, 4]);
+
+        // The rows live in memory only: the saved state (R3's list included) never holds them.
+        assert!(e.state.recent.is_empty());
+        let sealed = lockdown_core::state::seal(&e.state, b"engine-part2-key");
+        assert!(!sealed.contains("recent_blocked"), "the sealed state leaked");
+    }
+
+    /// Part 2: a pid closed before keeps one row: when it is touched again its row refreshes
+    /// and moves to the front, and the journal gets no second line for it.
+    #[test]
+    fn part2_one_row_and_one_event_per_pid() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
+            st.lists.push(block_list("lb", &["/opt/games", "/opt/apps"]));
+            st.schedules
+                .push(at_schedule("s1", "lb", T0, T0 + 30 * MIN));
+            // Minimize first, so the re-touch below is a minimize and not a kill.
+            st.settings.action = BlockAction::Minimize;
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(3, "/opt/games/game")]);
+        anchor_now(&mut e, T0);
+        let events = e.tick();
+        assert_eq!(e.status().recent_blocked.len(), 1);
+        assert_eq!(e.platform.minimized, vec![3]);
+
+        // The same pid, one minute later: the row refreshes, no second event.
+        e.platform.mono += MIN;
+        let events = e.tick();
+        let rows = &e.status().recent_blocked;
+        assert_eq!(rows.len(), 1, "still one row per pid");
+        assert_eq!(rows[0].name, "game");
+        assert_eq!(rows[0].at, T0 + MIN, "the row carries the newest instant");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|ev| matches!(ev, Event::AppBlocked { .. }))
+                .count(),
+            0,
+            "one AppBlocked per pid, never two"
+        );
+    }
+
+    /// Part 2: the ring keeps the newest 20 and drops the oldest.
+    #[test]
+    fn part2_recent_blocked_keeps_the_newest_20() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            // The block entry names the folder, so every process under it matches (RT6W-04).
+            st.lists.push(block_list("lb", &["/opt/games"]));
+            st.schedules
+                .push(at_schedule("s1", "lb", T0, T0 + 30 * MIN));
+        });
+        let mut procs: Vec<ProcessInfo> = Vec::new();
+        for i in 0..30 {
+            procs.push(proc(
+                100 + u32::try_from(i).expect("pid fits"),
+                &format!("/opt/games/app-{i:02}"),
+            ));
+        }
+        let mut e = engine_with(&dir, BOOT1, procs);
+        anchor_now(&mut e, T0);
+
+        let events = e.tick();
+
+        let rows = &e.status().recent_blocked;
+        assert_eq!(rows.len(), 20);
+        assert_eq!(rows[0].name, "app-29");
+        assert_eq!(rows[19].name, "app-10");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|ev| matches!(ev, Event::AppBlocked { .. }))
+                .count(),
+            30,
+            "the journal holds one line per closed pid, capped or not"
+        );
+    }
+
+    /// Part 2: with trusted time unknown (no anchor for this boot) a row's `at` is 0, and the
+    /// block still enforces (R26: the policy fail-closes), so the rows are still filled.
+    #[test]
+    fn part2_rows_at_0_when_trusted_time_is_unknown() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(block_list("lb", &["/opt/games"]));
+            st.schedules
+                .push(at_schedule("s1", "lb", T0, T0 + 30 * MIN));
+            st.last_trusted = Some(T0);
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(3, "/opt/games/game")]);
+        // No anchor for this boot: trusted time stays unknown after a reboot (R27).
+
+        let events = e.tick();
+
+        let status = e.status();
+        assert!(status.locked);
+        assert!(!status.time_ok);
+        assert_eq!(status.trusted_now, None);
+        assert_eq!(status.recent_blocked[0].at, 0);
+        assert_eq!(status.recent_blocked[0].name, "game");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|ev| matches!(ev, Event::AppBlocked { .. }))
+                .count(),
+            1
+        );
+    }
+
+    /// Part 2: allowed and system-exempt apps are never closed, so they never get a row.
+    #[test]
+    fn part2_allowed_and_exempt_apps_get_no_row() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
+            st.schedules
+                .push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
+        });
+        let mut e = engine_with(
+            &dir,
+            BOOT1,
+            vec![
+                proc(6, "/home/u/ide"),          // allowed
+                proc(7, "/usr/bin/gnome-shell"), // system exempt (R45)
+            ],
+        );
+        anchor_now(&mut e, T0);
+
+        let events = e.tick();
+
+        assert!(e.status().recent_blocked.is_empty());
+        assert!(e.platform.killed.is_empty());
+        assert!(e.platform.minimized.is_empty());
+        assert!(!events.iter().any(|ev| matches!(ev, Event::AppBlocked { .. })));
     }
 }
 
