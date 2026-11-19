@@ -553,6 +553,13 @@ fn r02_loader_runs_blocked_app_is_blocked() {
     );
     assert!(block_entry_matches(&e, &loader, LIN, &[]));
 
+    // The musl loader is a host too.
+    let musl = with_cmdline(
+        proc("/lib/ld-musl-x86_64.so.1"),
+        &["/lib/ld-musl-x86_64.so.1", "/home/u/game"],
+    );
+    assert!(block_entry_matches(&e, &musl, LIN, &[]));
+
     // The --argv0 option takes a value; the program comes after it.
     let loader0 = with_cmdline(
         proc("/lib64/ld-linux-x86-64.so.2"),

@@ -263,7 +263,7 @@ fn host_kind_by_name(name: &str, os: Os) -> Option<HostKind> {
     }
 }
 
-/// The GNU ELF loader (RT2-01): a program exec'd through the loader reports the loader as
+/// The ELF loader, GNU or musl (RT2-01): a program exec'd through the loader reports the loader as
 /// the exe, so the loader is a script host and its target is the program file it would run.
 fn is_loader_name(name: &str) -> bool {
     matches!(
@@ -273,7 +273,7 @@ fn is_loader_name(name: &str) -> bool {
             | "ld-linux.so.2"
             | "ld-linux-aarch64.so.1"
             | "ld-linux-armhf.so.3"
-    ) || (name.starts_with("ld-linux") && name.contains(".so"))
+    ) || ((name.starts_with("ld-linux") || name.starts_with("ld-musl")) && name.contains(".so"))
 }
 
 /// Loader options that take a value (RT2-01); the target search skips them with their value.

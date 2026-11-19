@@ -1244,12 +1244,14 @@ fn host_files(os: Os) -> Vec<String> {
                     }
                 }
             }
-            // The GNU loaders (RT2-01).
+            // The GNU and musl loaders (RT2-01).
             files.extend(
                 [
                     "/lib64/ld-linux-x86-64.so.2",
                     "/lib/ld-linux-aarch64.so.1",
                     "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+                    "/lib/ld-musl-x86_64.so.1",
+                    "/lib/ld-musl-aarch64.so.1",
                 ]
                 .iter()
                 .map(|s| s.to_string()),
@@ -1268,6 +1270,9 @@ fn host_files(os: Os) -> Vec<String> {
                     files.push(format!("{root}\\{dir}\\{name}"));
                 }
             }
+            // PowerShell 7 installs outside System32.
+            let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".to_string());
+            files.push(format!("{pf}\\PowerShell\\7\\pwsh.exe"));
         }
     }
     files
