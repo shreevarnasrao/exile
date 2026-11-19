@@ -4,6 +4,7 @@
 # process folders are SEPARATE, so the R30 block-side helper rule cannot explain a kill:
 # the only lanes that can fire are sha (backfilled) and the arg-file/overflow rules.
 set -u
+case "${1:?lockdownd binary}" in /*) ;; *) set -- "$PWD/$1" ;; esac
 cd "$(dirname "$0")" || exit 2
 source ./rt9l-common.sh "$1"
 cd - >/dev/null
