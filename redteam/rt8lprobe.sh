@@ -324,8 +324,13 @@ PY
 phase_match() {
     mkfix; start_daemon; wait_time || { stop_daemon; exit 4; }
     blocked_sh "$ATK/bscript.sh" ms1
-    chmod 644 "$ATK/bscript.sh"
-    ld_create "$(mk_list l1 block "$(entry "$FX/bins/game")" "$(entry "$ATK/bscript.sh")")" >/dev/null
+    blocked_py "$FX/scripts/bscript2.py" ms2
+    printf '#!%s\ntouch %s/sheb2-ran\nsleep 120\n' "$FX/host/mydash" "$MARK" > "$ATK/shebang.sh"
+    printf '#!/bin/sh\nsleep 12\n' > "$ATK/fine.sh"
+    cp /bin/sleep "$FX/bins/unsleep"
+    chmod 644 "$ATK/bscript.sh" "$FX/scripts/bscript2.py" "$ATK/shebang.sh" "$ATK/fine.sh"
+    chmod 755 "$ATK/shebang.sh" "$FX/bins/unsleep"
+    ld_create "$(mk_list l1 block "$(entry "$FX/bins/game")" "$(entry "$FX/bins/unsleep")" "$(entry "$ATK/bscript.sh")" "$(entry "$FX/scripts/bscript2.py")" "$(entry "$ATK/shebang.sh")")" >/dev/null
     ld_startnow l1 m1 >/dev/null
     $NOBODY cp "$FX/bins/game" "$ATK/game-renamed" 2>/dev/null || cp "$FX/bins/game" "$ATK/game-renamed"
     chmod 755 "$ATK/game-renamed"
@@ -336,12 +341,12 @@ phase_match() {
     run_att M-hardlink 12 $NOBODY "$ATK/game-hardlink" 120
     run_att M-symlink 12 $NOBODY "$ATK/game-symlink" 120
     if [ -e "$FX/elsewhere/game" ]; then run_att M-otherfolder 12 $NOBODY "$FX/elsewhere/game" 120; else run_att M-otherfolder 12 $NOBODY "$FX/elsewhere-game" 120; fi
-    run_att M-innocent 12 $NOBODY "$FX/bins/fine" 120
-    # running exe unlinked while the process lives
-    ( $NOBODY "$FX/bins/game" 300 >/dev/null 2>&1 ) & local upid=$!
+    run_att M-innocent 12 $NOBODY "$FX/host/mydash" "$ATK/fine.sh"
+    # running exe unlinked while the process lives (a separate entry's file: game stays)
+    ( $NOBODY "$FX/bins/unsleep" 300 >/dev/null 2>&1 ) & local upid=$!
     sleep 0.5
-    local gchild; gchild=$(pgrep -f 'bins/game 300' | tail -1)
-    rm -f "$FX/bins/game"
+    local gchild; gchild=$(pgrep -f 'bins/unsleep 300' | tail -1)
+    rm -f "$FX/bins/unsleep"
     sleep 3
     if [ -n "$gchild" ] && kill -0 "$gchild" 2>/dev/null; then
         echo "EVID: [M-unlink-deleted] ALIVE 3 s with the exe unlinked (the (deleted) channels leak)"
@@ -349,7 +354,7 @@ phase_match() {
     else
         echo "EVID: [M-unlink-deleted] killed even with the exe unlinked while running"
     fi
-    pkill -f 'bins/game 300' 2>/dev/null
+    pkill -f 'bins/unsleep 300' 2>/dev/null
     wait "$upid" 2>/dev/null
     # blocked script through hosts, decoys and renames
     cp "$ATK/bscript.sh" "$FX/scripts/"; chmod 644 "$FX/scripts/bscript.sh"
@@ -358,9 +363,9 @@ phase_match() {
     echo filler > "$ATK/decoy.txt"; chmod 644 "$ATK/decoy.txt"
     run_att M-script-by-host 12 $NOBODY "$FX/host/mydash" "$FX/scripts/bscript.sh"
     run_att M-script-renamed-by-host 12 $NOBODY "$FX/host/mybash" "$ATK/bscript-renamed.sh"
-    run_att M-script-option-decoys 12 $NOBODY "$FX/host/mybash" -o "$ATK/decoy.txt" -X decoy "$FX/scripts/bscript.sh"
+    run_att M-script-bash-option-decoy 12 $NOBODY "$FX/host/mybash" -o allexport "$ATK/decoy.txt" "$FX/scripts/bscript.sh"
+    run_att M-script-python-option-decoy 12 $NOBODY "$FX/host/mypy" -X utf8 "$ATK/decoy.txt" "$FX/scripts/bscript2.py"
     # loader forms
-    ld_escape >/dev/null; sleep 1
     cp "$FX/bins/game" "$FX/bins/game2"; chmod 755 "$FX/bins/game2"
     ld_create "$(mk_list l2 block "$(entry "$FX/bins/game2")")" >/dev/null
     ld_startnow l2 m2 >/dev/null
@@ -376,11 +381,9 @@ phase_match() {
     else
         echo "EVID: [L-loader-musl] no musl loader on this VM (code-read only: is_loader_name covers ld-musl*)"
     fi
-    # shebang re-exec: script's interpreter line points inside the fixtures
-    printf '#!%s\ntouch %s/sheb-ran\nsleep 60\n' "$FX/host/mydash" "$MARK" > "$FX/scripts/shb.sh"
-    chmod 755 "$FX/scripts/shb.sh"
-    run_att M-shebang-direct 12 $NOBODY "$FX/scripts/shb.sh"
-    echo "EVID: [M-shebang-direct] marker: $(marker sheb-ran)"
+    # the blocked shebang script run directly (its interpreter line points in scope)
+    run_att M-shebang-direct 12 $NOBODY "$ATK/shebang.sh"
+    echo "EVID: [M-shebang-direct] marker sheb2-ran: $(marker sheb2-ran)"
     ld_escape >/dev/null
     stop_daemon
 }
