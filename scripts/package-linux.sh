@@ -55,6 +55,9 @@ if [ "${1-}" = "--inner" ]; then
     )
   fi
   [ -n "$depends" ] || depends="$fixed_depends"
+  # The window loads these at run time (dlopen), so dpkg-shlibdeps cannot see them:
+  # without libxkbcommon-x11 the window panics on X11 at start.
+  depends="$depends, libxkbcommon-x11-0, libx11-xcb1, libxcursor1, libxi6"
   echo "[pkg] inner: deb Depends: $depends"
 
   root="$PWD/build/deb-root/lockdown"
