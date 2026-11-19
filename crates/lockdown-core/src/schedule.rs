@@ -1,6 +1,6 @@
 //! Schedule validation, occurrences, breaks (R7 to R9, R16, R21, R31, R46).
 
-use crate::model::{EndRule, Millis, Repeat, Schedule};
+use crate::model::{AllowanceUse, EndRule, Millis, Repeat, Schedule};
 
 const MIN_MS: Millis = 60_000;
 const DAY_MS: Millis = 86_400_000;
@@ -23,6 +23,12 @@ pub enum ScheduleError {
     NoSuchList,
     #[error("a repeat needs at least one weekday")]
     NoWeekdays,
+    #[error("an allowance is 1 to 1440 minutes and fits inside the block")]
+    BadAllowance,
+    #[error("use breaks or an allowance, not both")]
+    BreaksAndAllowance,
+    #[error("test mode has no allowance")]
+    TestAllowance,
 }
 
 /// Floor division and the least non-negative remainder. Every caller passes a positive `b`
@@ -246,6 +252,18 @@ pub fn validate(s: &Schedule, list_exists: bool) -> Result<(), ScheduleError> {
             return Err(ScheduleError::BadBreaks);
         }
     }
+    if let Some(a) = s.allowance_min {
+        if s.test_mode {
+            return Err(ScheduleError::TestAllowance);
+        }
+        if s.breaks.is_some() {
+            return Err(ScheduleError::BreaksAndAllowance);
+        }
+        let fits = len.is_none_or(|l| (a as Millis).saturating_mul(MIN_MS) <= l);
+        if !allowance_bound_ok(a) || !fits {
+            return Err(ScheduleError::BadAllowance);
+        }
+    }
     if let Some(rep) = &s.repeat {
         if matches!(s.end, EndRule::UntilRestart { .. }) {
             return Err(ScheduleError::RepeatNeedsEnd);
@@ -304,6 +322,67 @@ pub fn has_ended(s: &Schedule, now: Millis, boot_id: &str) -> bool {
             },
         },
     }
+}
+
+/// The allowance bounds: 1 minute to one day.
+pub fn allowance_bound_ok(min: u32) -> bool {
+    (1..=1440).contains(&min)
+}
+
+/// The allowance budget of one occurrence in ms.
+pub fn allowance_budget_ms(min: u32) -> u64 {
+    u64::from(min) * MIN_MS as u64
+}
+
+/// Allowance used by `u` at `now`, the running piece included (never negative).
+pub fn allowance_used_at(u: &AllowanceUse, now: Millis) -> u64 {
+    let running = u
+        .running_since
+        .map(|rs| now.saturating_sub(rs).max(0) as u64)
+        .unwrap_or(0);
+    u.used_ms.saturating_add(running)
+}
+
+/// Start of the occurrence that contains `now`: an `At` occurrence, or an `UntilRestart`
+/// block of the current boot. Breaks do not matter here; a cancelled schedule has none.
+pub fn current_occurrence_start(s: &Schedule, now: Millis, boot_id: &str) -> Option<Millis> {
+    if s.cancelled {
+        return None;
+    }
+    match &s.end {
+        EndRule::UntilRestart { boot_id: saved } => {
+            (now >= s.start && boot_id == saved).then_some(s.start)
+        }
+        EndRule::At { .. } => at_occurrence(s, now),
+    }
+}
+
+/// The allowance row of the occurrence that contains `now`, if one exists.
+pub fn current_allowance<'a>(
+    s: &Schedule,
+    uses: &'a [AllowanceUse],
+    now: Millis,
+    boot_id: &str,
+) -> Option<&'a AllowanceUse> {
+    let occ = current_occurrence_start(s, now, boot_id)?;
+    uses.iter()
+        .find(|u| u.schedule_id == s.id && u.occurrence_start == occ)
+}
+
+/// True while an allowance piece of the current occurrence runs with budget left: the
+/// schedule then does not enforce. A piece that started "after" now, a bad stored budget or
+/// a used-up budget counts as not running (the schedule enforces: fail closed).
+pub fn allowance_running(s: &Schedule, uses: &[AllowanceUse], now: Millis, boot_id: &str) -> bool {
+    let Some(min) = s.allowance_min else {
+        return false;
+    };
+    if !allowance_bound_ok(min) || s.test_mode || s.breaks.is_some() {
+        return false;
+    }
+    current_allowance(s, uses, now, boot_id).is_some_and(|u| {
+        u.running_since.is_some_and(|rs| rs <= now)
+            && allowance_used_at(u, now) < allowance_budget_ms(min)
+    })
 }
 
 /// True when `now` is inside a break of the current occurrence (R9).

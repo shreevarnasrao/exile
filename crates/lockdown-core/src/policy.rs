@@ -4,7 +4,7 @@ use crate::chrome::{chrome_is_allowed, is_chrome};
 use crate::exempt::{is_settings_app, is_system_exempt, is_task_manager};
 use crate::matching::{allow_entry_matches, block_entry_matches};
 use crate::model::{AppList, EndRule, ListKind, Millis, Os, ProcessInfo, State};
-use crate::schedule::is_enforcing;
+use crate::schedule::{allowance_running, is_enforcing};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -33,7 +33,12 @@ fn schedule_enforcing(s: &crate::model::Schedule, input: &PolicyInput) -> bool {
         return false;
     }
     match input.now {
-        Some(t) => is_enforcing(s, t, input.boot_id),
+        // A running allowance piece pauses this schedule only (other schedules on the same
+        // list still enforce). With no trusted time the piece does not count (fail closed).
+        Some(t) => {
+            is_enforcing(s, t, input.boot_id)
+                && !allowance_running(s, &input.state.allowance_use, t, input.boot_id)
+        }
         None => now_unknown_enforcing(s, input.boot_id),
     }
 }

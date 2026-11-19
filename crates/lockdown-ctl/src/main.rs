@@ -84,6 +84,12 @@ fn ask(cmd: Command, client: &mut Client) -> Result<Response, String> {
         Command::CancelTest { id } => Request::Change {
             change: Change::CancelTest { id },
         },
+        Command::StartAllowance { schedule_id } => Request::Change {
+            change: Change::StartAllowance { schedule_id },
+        },
+        Command::StopAllowance { schedule_id } => Request::Change {
+            change: Change::StopAllowance { schedule_id },
+        },
         Command::StartNow { list_id, minutes } => Request::Change {
             change: Change::StartNow {
                 list_id,
@@ -209,6 +215,12 @@ enum Command {
     Lists,
     UninstallCheck,
     Quit,
+    StartAllowance {
+        schedule_id: String,
+    },
+    StopAllowance {
+        schedule_id: String,
+    },
     CreateList {
         name: String,
         kind: ListKind,
@@ -290,6 +302,12 @@ fn parse(args: &[String]) -> Result<Command, String> {
         }
         "cancel-test" => Ok(Command::CancelTest {
             id: one_word(rest, "the test id")?,
+        }),
+        "start-allowance" => Ok(Command::StartAllowance {
+            schedule_id: one_word(rest, "the schedule id")?,
+        }),
+        "stop-allowance" => Ok(Command::StopAllowance {
+            schedule_id: one_word(rest, "the schedule id")?,
         }),
         "remove-schedule" => Ok(Command::RemoveSchedule {
             id: one_word(rest, "the schedule id")?,
