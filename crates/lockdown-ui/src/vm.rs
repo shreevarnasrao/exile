@@ -2224,7 +2224,10 @@ mod tests {
             .first()
             .and_then(|l| l.apps.last())
             .expect("the typed path joined the list");
-        assert_eq!(added.name, file.file_name().and_then(|n| n.to_str()));
+        assert_eq!(
+            Some(added.name.as_str()),
+            file.file_name().and_then(|n| n.to_str())
+        );
         assert_eq!(
             added.sha256.as_deref(),
             Some("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"),
