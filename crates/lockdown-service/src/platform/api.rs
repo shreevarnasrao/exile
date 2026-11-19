@@ -9,6 +9,9 @@ pub trait Platform {
     /// Windows: Toolhelp32 + QueryFullProcessImageNameW + PE version info + session id + visible top window.
     /// Linux: /proc/<pid>/exe, status (PPid, Uid), cmdline; session = 1 when uid >= 1000 else 0.
     fn snapshot(&mut self) -> Vec<ProcessInfo>;
+    /// RTF5: arg files are needed only while a block can act; when false, snapshot()
+    /// leaves every `arg_files` empty and reads no cwd for them (R38).
+    fn set_arg_files(&mut self, _on: bool) {}
     /// Minimize every visible top-level window of `pid`. False when it has none (the engine then kills).
     fn minimize(&mut self, pid: u32) -> bool;
     /// Stop the process. Windows TerminateProcess; Linux SIGKILL.
