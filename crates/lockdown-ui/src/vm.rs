@@ -2979,13 +2979,12 @@ mod tests {
         assert_eq!(vm.start_index, 1);
         assert_eq!(vm.list_index, 1);
         // The window opens with an empty state and reads the real one after.
-        let mut vm = AppVM::new(
-            Box::new(FakeBackend {
-                state,
-                ..Default::default()
-            }),
-            State::default(),
-        );
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), State::default());
+        vm.backend
+            .as_any_mut()
+            .downcast_mut::<FakeBackend>()
+            .unwrap()
+            .state = state;
         vm.refresh();
         assert_eq!(vm.start_index, 0, "nothing known before the first read");
         vm.follow_last_block();
