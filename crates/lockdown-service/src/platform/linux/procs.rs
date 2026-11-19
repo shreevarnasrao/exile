@@ -37,9 +37,20 @@ type ShaKey = (String, u64, i64, i64, i64, i64, u64);
 /// readable; a test user sees only its own processes.
 ///
 /// Wired into `run()` by the enforcer task; the unit tests below construct it until then.
-#[derive(Default)]
 pub struct LinuxPlatform {
     sha_cache: HashMap<ShaKey, String>,
+    /// RTF5: arg files are computed only while a block can act; `true` so a platform
+    /// built directly and snapshotted (the unit tests) still reports arg files.
+    arg_files_on: bool,
+}
+
+impl Default for LinuxPlatform {
+    fn default() -> Self {
+        Self {
+            sha_cache: HashMap::new(),
+            arg_files_on: true,
+        }
+    }
 }
 
 impl LinuxPlatform {
@@ -149,8 +160,12 @@ impl LinuxPlatform {
             })
             .unwrap_or_default();
         // RTF5: files named on the command line, resolved to absolute paths here so the
-        // matching rule can block a listed one.
-        let arg_files = self.arg_files_from_cmdline(pid, &cmdline, &path);
+        // matching rule can block a listed one; computed only while a block can act.
+        let arg_files = if self.arg_files_on {
+            self.arg_files_from_cmdline(pid, &cmdline, &path)
+        } else {
+            Vec::new()
+        };
         let file_stat = fs::metadata(&path).ok();
         let file_user_writable = if deleted {
             // A deleted exe is fully in the hands of whoever unlinked it: count it
@@ -311,6 +326,10 @@ fn clock_ms(clock: libc::clockid_t) -> i64 {
 impl Platform for LinuxPlatform {
     fn os(&self) -> Os {
         Os::Linux
+    }
+
+    fn set_arg_files(&mut self, on: bool) {
+        self.arg_files_on = on;
     }
 
     fn snapshot(&mut self) -> Vec<ProcessInfo> {

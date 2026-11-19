@@ -108,6 +108,9 @@ pub struct WinPlatform {
     /// RTF5: the process cwd per (pid, creation time), read from its PEB when the
     /// command line names a relative path; `None` when Windows does not answer.
     cwd_cache: HashMap<(u32, u64), Option<String>>,
+    /// RTF5: arg files are computed only while a block can act; `true` so a platform
+    /// built directly and snapshotted (the unit tests) still reports arg files.
+    arg_files_on: bool,
 }
 
 impl Default for WinPlatform {
@@ -124,6 +127,7 @@ impl WinPlatform {
             ancestor_cache: HashMap::new(),
             cmdline_cache: HashMap::new(),
             cwd_cache: HashMap::new(),
+            arg_files_on: true,
         }
     }
 
@@ -350,6 +354,10 @@ impl Platform for WinPlatform {
         Os::Windows
     }
 
+    fn set_arg_files(&mut self, on: bool) {
+        self.arg_files_on = on;
+    }
+
     fn snapshot(&mut self) -> Vec<ProcessInfo> {
         // Pass 1: pid, ppid and name for every process (R30).
         let mut raw: Vec<(u32, u32, String)> = Vec::new();
@@ -410,7 +418,12 @@ impl Platform for WinPlatform {
             p.sha256 = n.sha256;
             p.file_user_writable = n.user_writable;
             p.cmdline = self.cached_cmdline(p.pid);
-            p.arg_files = self.arg_files_from_cmdline(p.pid, &p.cmdline, &p.path);
+            // RTF5: arg files only while a block can act; an idle snapshot reads no cwd.
+            p.arg_files = if self.arg_files_on {
+                self.arg_files_from_cmdline(p.pid, &p.cmdline, &p.path)
+            } else {
+                Vec::new()
+            };
         }
 
         // Pass 3: which process owns a visible top-level window (R30).
