@@ -748,14 +748,17 @@ mod tests {
     fn rt7w02_pipe_loop_serves_after_the_squatter_leaves() {
         use std::io::{BufRead, BufReader, Write};
 
+        use crate::platform::windows::pipe::new_token;
         use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_FIRST_PIPE_INSTANCE;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+        };
         use windows_sys::Win32::System::Pipes::{
-            CreateNamedPipeW, PIPE_ACCESS_DUPLEX, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
+            CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
         };
 
         // A unique test name, never the real ipc::WINDOWS_PIPE.
-        let name = format!(r"\\.\pipe\lockdown-test-{}", &super::pipe::new_token()[..16]);
+        let name = format!(r"\\.\pipe\lockdown-test-{}", &new_token()[..16]);
         let name_w: Vec<u16> = name.encode_utf16().chain([0]).collect();
         // The squatter: a plain first pipe instance on the loop's name.
         let squatter = unsafe {
