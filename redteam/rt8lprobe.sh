@@ -510,7 +510,7 @@ phase_helps() {
     chmod 755 "$FX/app/main" "$FX/app/helper" "$FX/app/sub/helper" "$FX/other/helper"
     ld_create "$(mk_list l1 block "$(entry "$FX/app/main")")" >/dev/null
     ld_startnow l1 h1 >/dev/null
-    run_att H-main-control 12 $NOBODY "$FX/app/main" -c 'sleep 60'
+    run_att H-main-control 12 $NOBODY "$FX/app/main" -c 'sleep 5; sleep 60'
     run_att H-helper-samefolder 12 $NOBODY "$FX/app/helper" 60
     run_att H-helper-subfolder 12 $NOBODY "$FX/app/sub/helper" 60
     run_att H-helper-otherfolder 12 $NOBODY "$FX/other/helper" 60
