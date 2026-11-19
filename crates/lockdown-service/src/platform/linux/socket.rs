@@ -701,21 +701,32 @@ mod tests {
         );
         drop(fresh);
 
-        // The wedges were closed by the server: a stalled reader's words were pushed into
-        // its own buffer, and the connection with no reader ends at the write timeout.
+        // The wedges were closed by the server: the answers it wrote before the wedge are
+        // still in each socket buffer, and after them the stream ends (EOF or reset). A read
+        // that waits for more than 5 s means the server still holds the connection open.
         for mut stream in wedges {
-            let mut one = [0u8; 1];
-            match stream.read(&mut one) {
-                Ok(0) => {}
-                Ok(n) => panic!("the server wrote more after the wedge: {n} bytes"),
-                Err(e) => assert!(
-                    e.kind() == io::ErrorKind::ConnectionReset,
-                    "the wedged connection ended with {e}"
-                ),
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("the wedge's read timeout sets");
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => continue,
+                    Err(e) => {
+                        assert_eq!(
+                            e.kind(),
+                            io::ErrorKind::ConnectionReset,
+                            "the wedged connection must be closed by the server, got {e}"
+                        );
+                        break;
+                    }
+                }
             }
         }
 
         // serve returns clean on stop.
+        stop.store(true, Ordering::Relaxed);
         let ended = rx
             .recv_timeout(Duration::from_secs(2))
             .expect("serve ends within 2 s of stop");

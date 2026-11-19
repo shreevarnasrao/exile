@@ -1004,7 +1004,11 @@ mod tests {
                 &mut e,
                 Request::Change {
                     change: Change::CreateList {
-                        list: allow_list("la", &[]),
+                        list: {
+                            let mut l = allow_list("la", &[]);
+                            l.apps = vec![given];
+                            l
+                        },
                     },
                 },
             ),

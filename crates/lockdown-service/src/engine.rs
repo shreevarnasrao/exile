@@ -1056,9 +1056,15 @@ mod tests {
         anchor_now(&mut e, T0);
         assert_eq!(
             e.tick(),
-            vec![Event::BlockStarted {
-                id: "s1".to_string()
-            }]
+            vec![
+                Event::AppBlocked {
+                    name: "game".to_string(),
+                    path: "/opt/games/game".to_string()
+                },
+                Event::BlockStarted {
+                    id: "s1".to_string()
+                }
+            ]
         );
         assert_eq!(e.status().trusted_now, Some(T0));
 
@@ -1558,7 +1564,7 @@ mod tests {
         save_seed(&dir, |st| {
             st.lists.push(allow_list("l1", &["/home/u/ide"]));
             st.lists
-                .push(block_list("lb", &["/opt/games", "/opt/apps"]));
+                .push(block_list("lb", &["/opt/games/game", "/opt/apps/other"]));
             st.schedules
                 .push(at_schedule("s1", "lb", T0, T0 + 30 * MIN));
         });
@@ -1617,7 +1623,7 @@ mod tests {
         save_seed(&dir, |st| {
             st.lists.push(allow_list("l1", &["/home/u/ide"]));
             st.lists
-                .push(block_list("lb", &["/opt/games", "/opt/apps"]));
+                .push(block_list("lb", &["/opt/games/game", "/opt/apps/other"]));
             st.schedules
                 .push(at_schedule("s1", "lb", T0, T0 + 30 * MIN));
             // Minimize first, so the re-touch below is a minimize and not a kill.
@@ -1660,8 +1666,10 @@ mod tests {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
-            // The block entry names the folder, so every process under it matches (RT6W-04).
-            st.lists.push(block_list("lb", &["/opt/games"]));
+            // One block entry per app file: 30 processes, each on the list.
+            let paths: Vec<String> = (0..30).map(|i| format!("/opt/games/app-{i:02}")).collect();
+            let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+            st.lists.push(block_list("lb", &refs));
             st.schedules
                 .push(at_schedule("s1", "lb", T0, T0 + 30 * MIN));
         });
@@ -1698,7 +1706,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
-            st.lists.push(block_list("lb", &["/opt/games"]));
+            st.lists.push(block_list("lb", &["/opt/games/game"]));
             st.schedules
                 .push(at_schedule("s1", "lb", T0, T0 + 30 * MIN));
             st.last_trusted = Some(T0);
