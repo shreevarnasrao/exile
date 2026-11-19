@@ -279,6 +279,8 @@ fn describe(event: &Event) -> String {
         Event::BlockEnded { id } => format!("block ended: {id}"),
         Event::BreakStarted { id } => format!("break started: {id}"),
         Event::BreakEnded { id } => format!("break ended: {id}"),
+        Event::AllowanceStarted { id } => format!("allowance started: {id}"),
+        Event::AllowanceEnded { id } => format!("allowance ended: {id}"),
         Event::TimeSynced => "trusted time synced".to_string(),
         Event::Tampered => "the stored state was tampered with".to_string(),
     }

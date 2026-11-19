@@ -49,6 +49,8 @@ pub enum Event {
     BlockEnded { id: String },
     BreakStarted { id: String },
     BreakEnded { id: String },
+    AllowanceStarted { id: String },
+    AllowanceEnded { id: String },
     TimeSynced,
     Tampered,
 }
@@ -75,6 +77,7 @@ pub struct Engine<P: Platform> {
     prev_enforcing: BTreeSet<String>,
     /// Schedule ids that were in a break at the last tick.
     prev_break: BTreeSet<String>,
+    prev_allowance: BTreeSet<String>,
     /// Monotonic time of the last periodic save of `last_trusted`.
     last_saved_trusted: i64,
     /// R38: the boot id, read once in `new`. A boot id cannot change while the process lives
@@ -119,6 +122,7 @@ impl<P: Platform> Engine<P> {
             resync_due: false,
             prev_enforcing: BTreeSet::new(),
             prev_break: BTreeSet::new(),
+            prev_allowance: BTreeSet::new(),
             last_saved_trusted: 0,
             boot_id,
             last_snapshot_mono: -1,
@@ -138,6 +142,7 @@ impl<P: Platform> Engine<P> {
             resync_due: false,
             prev_enforcing: BTreeSet::new(),
             prev_break: BTreeSet::new(),
+            prev_allowance: BTreeSet::new(),
             last_saved_trusted: 0,
             boot_id,
             last_snapshot_mono: -1,
@@ -228,6 +233,10 @@ impl<P: Platform> Engine<P> {
         let boot_id = self.boot_id.clone();
         let now = self.trusted_now();
 
+        // Allowance: close used-up pieces and drop rows of ended occurrences before the plan,
+        // so a used-up allowance enforces in this very tick.
+        self.allowance_housekeeping(now, &boot_id);
+
         // R38: while idle (nothing enforcing or in a break, and none starting within the
         // start lookahead) the process snapshot waits until 5 s have passed; the recent-apps
         // list (R3) follows. An enforcing or about-to-enforce tick snapshots every time
@@ -291,8 +300,16 @@ impl<P: Platform> Engine<P> {
         for id in self.prev_break.difference(&in_break) {
             events.push(Event::BreakEnded { id: id.clone() });
         }
+        let allowance = self.allowance_ids(now, &boot_id);
+        for id in allowance.difference(&self.prev_allowance) {
+            events.push(Event::AllowanceStarted { id: id.clone() });
+        }
+        for id in self.prev_allowance.difference(&allowance) {
+            events.push(Event::AllowanceEnded { id: id.clone() });
+        }
         self.prev_enforcing = active;
         self.prev_break = in_break;
+        self.prev_allowance = allowance;
 
         self.periodic_save(mono, now);
         events
@@ -310,8 +327,89 @@ impl<P: Platform> Engine<P> {
             in_break_ids: self.break_ids(now).into_iter().collect(),
             time_ok: now.is_some(),
             tampered: self.tampered,
-            allowance: Vec::new(),
+            allowance: self.allowance_views(now),
             recent_blocked: Vec::new(),
+        }
+    }
+
+    /// Schedule ids whose allowance piece runs now (no trusted time: none, fail closed).
+    fn allowance_ids(&self, now: Option<Millis>, boot_id: &str) -> BTreeSet<String> {
+        let Some(t) = now else {
+            return BTreeSet::new();
+        };
+        self.state
+            .schedules
+            .iter()
+            .filter(|s| schedule::allowance_running(s, &self.state.allowance_use, t, boot_id))
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    /// One row per schedule in an occurrence now that has an allowance (R34 status).
+    fn allowance_views(&self, now: Option<Millis>) -> Vec<ipc::AllowanceView> {
+        let Some(t) = now else {
+            return Vec::new();
+        };
+        self.state
+            .schedules
+            .iter()
+            .filter(|s| !s.cancelled && schedule::current_occurrence_start(s, t, &self.boot_id).is_some())
+            .filter_map(|s| {
+                let min = s.allowance_min?;
+                let budget = schedule::allowance_budget_ms(min);
+                let used = schedule::current_allowance(s, &self.state.allowance_use, t, &self.boot_id)
+                    .map(|u| schedule::allowance_used_at(u, t).min(budget))
+                    .unwrap_or(0);
+                Some(ipc::AllowanceView {
+                    schedule_id: s.id.clone(),
+                    budget_ms: budget,
+                    used_ms: used,
+                    running: schedule::allowance_running(
+                        s,
+                        &self.state.allowance_use,
+                        t,
+                        &self.boot_id,
+                    ),
+                })
+            })
+            .collect()
+    }
+
+    /// Close allowance pieces whose budget is used up, and drop rows whose schedule is gone
+    /// or whose occurrence has ended. Saves when anything changed. Needs trusted time.
+    fn allowance_housekeeping(&mut self, now: Option<Millis>, boot_id: &str) {
+        let Some(t) = now else {
+            return;
+        };
+        if self.state.allowance_use.is_empty() {
+            return;
+        }
+        let before = self.state.allowance_use.clone();
+        let schedules = &self.state.schedules;
+        self.state.allowance_use.retain(|u| {
+            schedules.iter().any(|s| {
+                s.id == u.schedule_id
+                    && schedule::current_occurrence_start(s, t, boot_id) == Some(u.occurrence_start)
+            })
+        });
+        for u in self.state.allowance_use.iter_mut() {
+            let Some(rs) = u.running_since else {
+                continue;
+            };
+            let budget = schedules
+                .iter()
+                .find(|s| s.id == u.schedule_id)
+                .and_then(|s| s.allowance_min)
+                .map(schedule::allowance_budget_ms)
+                .unwrap_or(0);
+            if rs > t || schedule::allowance_used_at(u, t) >= budget {
+                u.used_ms = budget;
+                u.running_since = None;
+            }
+        }
+        if self.state.allowance_use != before && self.store.save(&self.state).is_err() {
+            // A failed save keeps the in-memory change; the policy already enforces from
+            // memory, and the next change or periodic save writes it.
         }
     }
 
