@@ -2010,7 +2010,7 @@ mod tests {
             1,
             "the enforcing allow list lists its apps"
         );
-        assert_eq!(vm.enforcing_apps[0].0, "code.exe (Coding)");
+        assert_eq!(vm.enforcing_apps[0].0, "Code (Coding)");
         // The Restart button sends the exact entry (R32) and shows the reply in words.
         vm.restart_app(0);
         let fake = vm
