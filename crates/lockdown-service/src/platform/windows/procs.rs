@@ -73,7 +73,9 @@ const MAX_ARG_ARGS: usize = 1024;
 /// RTF5: how many arg files one process reports at most (RT4W-02: 64, and the cap is
 /// reached only by files that exist, so it costs nothing on a hostile command line).
 const MAX_ARG_FILES: usize = 64;
-/// RTF5: only a file of at most 32 MiB is hashed; a bigger one keeps `sha256: None`.
+/// RTF5, RTF8 (RT4L-01): a file is hashed when its size is one of the enforcing
+/// block entries' sizes; when some entry has no known size (`hash_any`), every
+/// file of at most this size is hashed as before, a bigger one keeps no hash.
 const MAX_ARG_HASH_BYTES: u64 = 32 * 1024 * 1024;
 /// RT4W-01: the shell characters that cut one compound argument into path pieces.
 const ARG_SPLIT_CHARS: &[char] = &['\'', '"', ';', '&', '|', '(', ')', '<', '>', ',', '`'];
@@ -86,6 +88,34 @@ const CMDLINE_FAIL_TRIES: u32 = 3;
 /// RTF7 part 2: a process's resolved arg-file paths are reused for this many
 /// milliseconds; an older list is resolved again by the next snapshot.
 const ARG_PATHS_TTL_MS: i64 = 5_000;
+/// RTF8 (RT4L-02): the environment variables whose values are extra arguments for
+/// the arg-file candidates, with the same splitting and filters as command-line
+/// arguments. An interpreter takes the blocked file's path from one of these
+/// (BASH_ENV, PYTHONSTARTUP, NODE_OPTIONS=--require <file>, and their class), so
+/// no command line names it (RT4L-02).
+const ENV_ARG_VARS: &[&str] = &[
+    "BASH_ENV",
+    "ENV",
+    "PYTHONSTARTUP",
+    "PYTHONPATH",
+    "NODE_OPTIONS",
+    "PERL5OPT",
+    "PERL5LIB",
+    "RUBYOPT",
+    "RUBYLIB",
+];
+/// RTF8 (RT4L-02): the watched variables whose value is a path list, split on the
+/// path-list separator first; every other watched value is one extra argument.
+const ENV_PATH_LIST_VARS: &[&str] = &["PYTHONPATH", "PERL5LIB", "RUBYLIB"];
+/// RTF8 (RT4L-02): the separator of a path-list value on Windows.
+const ENV_PATH_LIST_SEP: char = ';';
+/// RTF8 (RT4L-02): at most this much of a process's environment block is read: far
+/// above a normal block, so junk variables put before a watched one cannot push it out.
+const ENV_READ_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// RTF8 (RT4L-02): the PEB read needs a 64-bit target; the offsets below (the
+/// `RTL_USER_PROCESS_PARAMETERS.Environment` pointer at 0x80 and its
+/// `EnvironmentSize` at 0x3F0) are x64 layouts. This fails the build elsewhere.
+const _: () = assert!(std::mem::size_of::<usize>() == 8);
 
 /// PE names and SHA-256 for one file, from a blizzard of version-resource reads, plus
 /// the `file_user_writable` answer computed for the process that this entry served (R43).
@@ -137,6 +167,17 @@ pub struct WinPlatform {
     /// RTF5: arg files are computed only while a block can act; `true` so a platform
     /// built directly and snapshotted (the unit tests) still reports arg files.
     arg_files_on: bool,
+    /// RTF8 (RT4L-01): the sizes of the enforcing block entries that carry a SHA-256,
+    /// set by `set_arg_files`; a named file is hashed only when its size is one of
+    /// these, since equal hashes need equal sizes. Sizes are sorted and deduped.
+    arg_hash_sizes: Vec<u64>,
+    /// RTF8 (RT4L-01): set when some enforcing block entry carries a SHA-256 but no
+    /// size, so every named file of at most 32 MiB is hashed as before.
+    arg_hash_any: bool,
+    /// RTF8 (RT4L-02): the extra arg-file arguments the watched environment variables
+    /// carry, per (pid, creation time) like the cwd cache; read once per process
+    /// instance, a failed read is not cached (the next snapshot retries).
+    env_args_cache: HashMap<(u32, u64), Vec<String>>,
 }
 
 impl Default for WinPlatform {
@@ -157,6 +198,9 @@ impl WinPlatform {
             arg_sha_cache: HashMap::new(),
             arg_paths_cache: HashMap::new(),
             arg_files_on: true,
+            arg_hash_sizes: Vec::new(),
+            arg_hash_any: true,
+            env_args_cache: HashMap::new(),
         }
     }
 
@@ -326,15 +370,13 @@ impl WinPlatform {
         cwd
     }
 
-    /// RTF5: SHA-256 of one arg file of at most [`MAX_ARG_HASH_BYTES`], cached by
-    /// (lowercased path, size, modified time in ns) so the second snapshot reads no
-    /// bytes. Block side only, so no per-process salt and no PE names or AccessCheck
-    /// walk ([`Self::file_names`]) are spent on an arg file. See the limit on the
-    /// field above.
+    /// SHA-256 of one arg file, cached by (lowercased path, size, modified time in ns)
+    /// so the second snapshot reads no bytes. Block side only, so no per-process salt
+    /// and no PE names or AccessCheck walk ([`Self::file_names`]) are spent on an arg
+    /// file. RTF8 (RT4L-01): the size gate lives in the caller
+    /// ([`Self::arg_files_from_cmdline`]), so a file of any size is hashed here when
+    /// its size matches an enforcing entry.
     fn arg_file_sha256(&mut self, path: &str, size: u64, mtime_ns: u64) -> Option<String> {
-        if size > MAX_ARG_HASH_BYTES {
-            return None;
-        }
         let key = (path.to_lowercase(), size, mtime_ns);
         if let Some(hash) = self.arg_sha_cache.get(&key) {
             return hash.clone();
@@ -372,11 +414,20 @@ impl WinPlatform {
             if !meta.is_file() {
                 continue;
             }
-            // RTF5: only a file of at most 32 MiB is hashed, from the plain arg-file
-            // hash cache, not from [`Self::file_names`]: an arg file needs no PE
-            // names and no per-process writable walk; bigger files keep their path
-            // with no hash.
-            let sha256 = self.arg_file_sha256(&path, meta.len(), meta_mtime_ns(&meta));
+            // RTF8 (RT4L-01): hash the file only when its size is one of the enforcing
+            // block entries' sizes (equal hashes need equal sizes), or when some
+            // enforcing entry has no known size (`hash_any`) and the file is at most
+            // 32 MiB, as before; any other file keeps its path with no hash. The hash
+            // comes from the plain arg-file cache, not from [`Self::file_names`]: an
+            // arg file needs no PE names and no per-process writable walk.
+            let size = meta.len();
+            let sha256 = if self.arg_hash_sizes.contains(&size)
+                || (self.arg_hash_any && size <= MAX_ARG_HASH_BYTES)
+            {
+                self.arg_file_sha256(&path, size, meta_mtime_ns(&meta))
+            } else {
+                None
+            };
             out.push(ArgFile { path, sha256 });
         }
         out
@@ -402,6 +453,27 @@ impl WinPlatform {
         paths
     }
 
+    /// RTF8 (RT4L-02): the extra arg-file arguments the process's watched environment
+    /// variables carry, read from its PEB environment block once per (pid, creation
+    /// time) like the cwd cache; a failed read is not cached, so the next snapshot
+    /// tries again. A path-list value splits on ';' first, every other watched value
+    /// is one extra argument, and the same splitting and filters as command-line
+    /// arguments apply to each ([`Self::scan_arg_paths`]).
+    fn env_extra_args(&mut self, pid: u32) -> Vec<String> {
+        let key = (pid, process_creation(pid));
+        if let Some(args) = self.env_args_cache.get(&key) {
+            return args.clone();
+        }
+        let Some(args) = read_env_args(pid) else {
+            return Vec::new();
+        };
+        if self.env_args_cache.len() >= 20_000 {
+            self.env_args_cache.clear();
+        }
+        self.env_args_cache.insert(key, args.clone());
+        args
+    }
+
     /// The resolving half of the arg-file scan (RTF5, RT4W-01): the first
     /// [`MAX_ARG_ARGS`] arguments after argv[0] are read — a scan bound, not a
     /// positional window (RT4W-02). Each argument hands over the candidates of
@@ -414,13 +486,26 @@ impl WinPlatform {
     /// [`MAX_ARG_CANDIDATES`] candidates in total. Paths dedupe (case-insensitive
     /// on Windows); at most [`MAX_ARG_FILES`] files per process. No hashing here:
     /// [`Self::arg_files_from_cmdline`] answers it from the hash cache.
+    ///
+    /// RTF8 (RT4L-02): the values of the watched environment variables ride in as
+    /// extra arguments behind the command line ([`Self::env_extra_args`]), so the
+    /// same [`arg_candidates`] splitting and the same filters apply to them.
     fn scan_arg_paths(&mut self, pid: u32, cmdline: &[String], own_exe: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
+        // RTF8 (RT4L-02): the watched environment variables' values, read (and
+        // cached) once per process instance.
+        let env_args = self.env_extra_args(pid);
         // The PEB cwd is read lazily, once, and only when a relative candidate needs it.
         let mut cwd: Option<String> = None;
         let mut read = 0usize;
-        'args: for arg in cmdline.iter().skip(1).take(MAX_ARG_ARGS) {
+        'args: for arg in cmdline
+            .iter()
+            .skip(1)
+            .take(MAX_ARG_ARGS)
+            .map(String::as_str)
+            .chain(env_args.iter().map(String::as_str))
+        {
             for mut candidate in arg_candidates(arg) {
                 if candidate.is_empty() {
                     continue;
@@ -481,8 +566,14 @@ impl Platform for WinPlatform {
         Os::Windows
     }
 
-    fn set_arg_files(&mut self, on: bool) {
+    /// RTF5/RTF8: arg files are read only while a block can act; the enforcing block
+    /// entries' sizes gate the hashing and `hash_any` marks an entry without a size.
+    fn set_arg_files(&mut self, on: bool, hash_sizes: &[u64], hash_any: bool) {
         self.arg_files_on = on;
+        self.arg_hash_sizes = hash_sizes.to_vec();
+        self.arg_hash_sizes.sort_unstable();
+        self.arg_hash_sizes.dedup();
+        self.arg_hash_any = hash_any;
     }
 
     fn snapshot(&mut self) -> Vec<ProcessInfo> {
@@ -1165,6 +1256,138 @@ fn read_process_cwd(pid: u32) -> Option<String> {
     }
 }
 
+/// RTF8 (RT4L-02): the watched environment values of process `pid` as extra
+/// argument candidates, read from its PEB environment block; `None` when the read
+/// fails, so the caller does not cache anything for the process. Names match
+/// case-insensitively; a path-list value splits on ';' first.
+fn read_env_args(pid: u32) -> Option<Vec<String>> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid) };
+    if process.is_null() || process == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let block = read_env_block(process);
+    let _ = unsafe { CloseHandle(process) };
+    let block = block?;
+    let mut out: Vec<String> = Vec::new();
+    let mut start = 0usize;
+    // The block is a run of NUL-terminated UTF-16 `NAME=value` entries; the empty
+    // entry (the double NUL) ends it.
+    while start < block.len() {
+        let Some(len) = block[start..].iter().position(|&c| c == 0) else {
+            break;
+        };
+        let entry = &block[start..start + len];
+        start += len + 1;
+        if entry.is_empty() {
+            break;
+        }
+        let text = String::from_utf16_lossy(entry);
+        let Some((name, value)) = text.split_once('=') else {
+            continue;
+        };
+        if !ENV_ARG_VARS
+            .iter()
+            .any(|name_known| name_known.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        if ENV_PATH_LIST_VARS
+            .iter()
+            .any(|name_known| name_known.eq_ignore_ascii_case(name))
+        {
+            out.extend(
+                value
+                    .split(ENV_PATH_LIST_SEP)
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_string),
+            );
+        } else {
+            out.push(value.to_string());
+        }
+    }
+    Some(out)
+}
+
+/// The environment block of an open process handle, at most
+/// [`ENV_READ_MAX_BYTES`] bytes: the `RTL_USER_PROCESS_PARAMETERS.Environment`
+/// pointer (x64 offset 0x80 in the parameters the PEB names at 0x20) and its
+/// `EnvironmentSize` (`SIZE_T` at offset 0x3F0), read with `ReadProcessMemory`
+/// the way the cwd is read. `None` when any read fails.
+fn read_env_block(process: HANDLE) -> Option<Vec<u16>> {
+    unsafe {
+        let mut pbi: ProcessBasicInformation_block = std::mem::zeroed();
+        let status = NtQueryInformationProcess(
+            process,
+            ProcessBasicInformation,
+            std::ptr::addr_of_mut!(pbi).cast(),
+            std::mem::size_of::<ProcessBasicInformation_block>() as u32,
+            std::ptr::null_mut(),
+        );
+        let peb = if status < 0 {
+            return None;
+        } else {
+            pbi.peb_base_address
+        };
+        if peb.is_null() {
+            return None;
+        }
+        // x64 PEB: RTL_USER_PROCESS_PARAMETERS sits at offset 0x20.
+        let mut params: *mut u8 = std::ptr::null_mut();
+        let ok = ReadProcessMemory(
+            process,
+            (peb as usize + 0x20) as *const u8 as *const core::ffi::c_void,
+            std::ptr::addr_of_mut!(params).cast(),
+            std::mem::size_of::<*mut u8>(),
+            std::ptr::null_mut(),
+        );
+        if ok == FALSE || params.is_null() {
+            return None;
+        }
+        // RTL_USER_PROCESS_PARAMETERS + 0x80 (x64): the Environment pointer.
+        let mut env: *mut u16 = std::ptr::null_mut();
+        let ok = ReadProcessMemory(
+            process,
+            (params as usize + 0x80) as *const u8 as *const core::ffi::c_void,
+            std::ptr::addr_of_mut!(env).cast(),
+            std::mem::size_of::<*mut u16>(),
+            std::ptr::null_mut(),
+        );
+        if ok == FALSE || env.is_null() {
+            return None;
+        }
+        // RTL_USER_PROCESS_PARAMETERS + 0x3F0 (x64): EnvironmentSize, a SIZE_T.
+        let mut size: usize = 0;
+        let ok = ReadProcessMemory(
+            process,
+            (params as usize + 0x3F0) as *const u8 as *const core::ffi::c_void,
+            std::ptr::addr_of_mut!(size).cast(),
+            std::mem::size_of::<usize>(),
+            std::ptr::null_mut(),
+        );
+        if ok == FALSE || size == 0 {
+            return None;
+        }
+        // Whole UTF-16 units only, and never more than ENV_READ_MAX_BYTES.
+        let take = (size.min(ENV_READ_MAX_BYTES) / 2) * 2;
+        let mut buf = vec![0u8; take];
+        let ok = ReadProcessMemory(
+            process,
+            env as *const u8 as *const core::ffi::c_void,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            std::ptr::null_mut(),
+        );
+        if ok == FALSE {
+            return None;
+        }
+        Some(
+            (0..buf.len() / 2)
+                .map(|unit| u16::from_le_bytes([buf[2 * unit], buf[2 * unit + 1]]))
+                .collect(),
+        )
+    }
+}
+
 /// Local layout of `PROCESS_BASIC_INFORMATION` (x64); Windows does not answer without
 /// the right access, and the service runs as SYSTEM, so this holds.
 #[repr(C)]
@@ -1390,13 +1613,19 @@ mod tests {
     fn r38_second_snapshot_is_cached() {
         let mut platform = WinPlatform::new();
         let _ = platform.snapshot();
-        let start = std::time::Instant::now();
-        let _ = platform.snapshot();
-        let elapsed = start.elapsed();
+        // The fastest of three warm snapshots: the cost of the warm path, not the time
+        // the parallel test load keeps this thread off the CPU.
+        let elapsed = (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                let _ = platform.snapshot();
+                start.elapsed()
+            })
+            .min()
+            .expect("three runs");
         println!("second snapshot: {} ms", elapsed.as_millis());
         // The warm path still opens each process once for its creation time (the cache
-        // key, R43), so the bound allows for the test laptop under the parallel test
-        // load; a cold walk with token and ACL checks is tens of times slower.
+        // key, R43); a cold walk with token and ACL checks is tens of times slower.
         assert!(
             elapsed.as_millis() < 250,
             "a warm snapshot stays cheap, took {} ms",
@@ -1665,6 +1894,71 @@ mod tests {
             arg.sha256.as_deref(),
             Some(expected.as_str()),
             "the arg file's sha comes from the same file cache"
+        );
+    }
+
+    /// RTF8 (RT4L-02): `NODE_OPTIONS=--require <temp file>` points the interpreter at
+    /// the file so no command line names it. The cmd.exe host (the 300-count ping of
+    /// the PEB cwd test) keeps the value in its environment; the watched value is an
+    /// extra argument for the arg-file candidates and the file lands in arg_files
+    /// with its sha, read from the PEB environment block like the cwd.
+    #[test]
+    fn rtf8_env_var_value_names_arg_file() {
+        let dir = std::env::temp_dir().join(format!("lockdown-rtf8-w{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the temp folder is creatable");
+        let env_file = dir.join("temp.js");
+        std::fs::write(&env_file, b"// required through NODE_OPTIONS\n")
+            .expect("the temp file writes");
+        let expected =
+            file_sha256(&env_file.to_string_lossy()).expect("the temp file of a comment hashes");
+        let bogus = dir.join("bogus.cmd");
+        // The first snapshot hashes every exe on a cold cache and can take over 30 s, so
+        // the host stays alive for 300 s and is killed right after the snapshot.
+        std::fs::write(&bogus, "@echo off\r\nping -n 300 127.0.0.1 > nul\r\n")
+            .expect("the busy script writes");
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/c", bogus.to_str().unwrap()])
+            .env(
+                "NODE_OPTIONS",
+                format!("--require {}", env_file.to_str().unwrap()),
+            )
+            .spawn()
+            .expect("can start cmd.exe");
+        let pid = child.id();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let mut platform = WinPlatform::new();
+        let snap = platform.snapshot();
+        let row = snap.iter().find(|p| p.pid == pid).unwrap_or_else(|| {
+            let pids: Vec<u32> = snap.iter().map(|p| p.pid).take(20).collect();
+            panic!(
+                "cmd.exe child {pid} not in snapshot ({} rows): first pids {:?}",
+                snap.len(),
+                pids
+            )
+        });
+        // Kill the whole tree: the ping under cmd.exe would outlive a plain kill.
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .output();
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let arg = row
+            .arg_files
+            .iter()
+            .find(|a| a.path.eq_ignore_ascii_case(&env_file.to_string_lossy()));
+        let arg = match arg {
+            Some(a) => a,
+            None => panic!(
+                "the NODE_OPTIONS file did not resolve: arg_files={:?} cmdline={:?}",
+                row.arg_files, row.cmdline
+            ),
+        };
+        assert_eq!(
+            arg.sha256.as_deref(),
+            Some(expected.as_str()),
+            "the NODE_OPTIONS file is hashed like any other arg file"
         );
     }
 }

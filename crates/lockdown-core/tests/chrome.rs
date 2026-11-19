@@ -33,6 +33,7 @@ fn entry(path: &str, name: &str) -> AppEntry {
         original_filename: None,
         product_name: None,
         sha256: None,
+        size: None,
     }
 }
 

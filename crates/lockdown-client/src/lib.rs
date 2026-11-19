@@ -232,12 +232,13 @@ pub fn read_token() -> std::io::Result<String> {
     Ok(text.trim().to_string())
 }
 
-/// Build one `AppEntry` for `path`: the file name, its lower-case SHA-256 (R43), and on Windows
-/// the PE `OriginalFilename`/`ProductName` strings when the file carries them. A file with no
-/// version block still gets a name and a hash.
+/// Build one `AppEntry` for `path`: the file name, its lower-case SHA-256 (R43), its
+/// size in bytes (RTF8), and on Windows the PE `OriginalFilename`/`ProductName` strings
+/// when the file carries them. A file with no version block still gets a name and a hash.
 pub fn app_entry(path: &str) -> std::io::Result<AppEntry> {
     let name = file_name(path);
     let sha256 = sha256_file(path)?;
+    let size = std::fs::metadata(path).ok().map(|meta| meta.len());
     #[cfg(windows)]
     let (original_filename, product_name) = pe_strings(path);
     #[cfg(not(windows))]
@@ -248,6 +249,7 @@ pub fn app_entry(path: &str) -> std::io::Result<AppEntry> {
         original_filename,
         product_name,
         sha256: Some(sha256),
+        size,
     })
 }
 

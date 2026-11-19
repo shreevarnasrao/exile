@@ -12,8 +12,8 @@ use lockdown_core::enforce::{self, Action};
 use lockdown_core::exempt::is_system_exempt;
 use lockdown_core::ipc;
 use lockdown_core::lock;
-use lockdown_core::model::{AppEntry, EndRule, Millis, Os, ProcessInfo, Schedule, State};
-use lockdown_core::policy::PolicyInput;
+use lockdown_core::model::{AppEntry, EndRule, ListKind, Millis, Os, ProcessInfo, Schedule, State};
+use lockdown_core::policy::{enforcing_lists, PolicyInput};
 use lockdown_core::schedule;
 use lockdown_core::time::{self, Anchor};
 
@@ -231,7 +231,13 @@ impl<P: Platform> Engine<P> {
             || self.last_snapshot_mono < 0
             || mono - self.last_snapshot_mono >= IDLE_SNAPSHOT_MS;
         let procs: Vec<ProcessInfo> = if snapshot_due {
-            self.platform.set_arg_files(!idle);
+            // RTF8 (RT4L-01): the sizes of the enforcing block entries gate the arg-file
+            // hashing: a named file is hashed only when its size equals a blocked
+            // entry's size, since equal hashes need equal sizes; `hash_any` set means
+            // some such entry has no known size, so every named file of at most 32 MiB
+            // is hashed as before.
+            let (hash_sizes, hash_any) = self.arg_hash_sizes(now, &boot_id);
+            self.platform.set_arg_files(!idle, &hash_sizes, hash_any);
             let mut procs = self.platform.snapshot();
             self.apply_scope(&mut procs);
             self.last_snapshot_mono = mono;
@@ -354,6 +360,7 @@ impl<P: Platform> Engine<P> {
                 original_filename: p.original_filename.clone(),
                 product_name: p.product_name.clone(),
                 sha256: p.sha256.clone(),
+                size: None,
             });
         }
         let old = std::mem::take(&mut self.state.recent);
@@ -393,6 +400,36 @@ impl<P: Platform> Engine<P> {
                 .collect(),
             None => BTreeSet::new(),
         }
+    }
+
+    /// RTF8 (RT4L-01): the file sizes the arg-file hashing may match: for every block
+    /// entry with a SHA-256 in a list that enforces now, its size when known — a named
+    /// file is hashed only when its size equals one of these, since equal hashes need
+    /// equal sizes (a padded copy of a blocked script is hashed the same way). An
+    /// entry with a SHA but no size sets the `hash_any` flag instead: then every named
+    /// file of at most 32 MiB is hashed as before.
+    fn arg_hash_sizes(&self, now: Option<Millis>, boot_id: &str) -> (Vec<u64>, bool) {
+        let input = self.policy_input(now, boot_id);
+        let mut sizes: Vec<u64> = Vec::new();
+        let mut hash_any = false;
+        for list in enforcing_lists(&input) {
+            if list.kind != ListKind::Block {
+                continue;
+            }
+            for entry in &list.apps {
+                if entry.sha256.is_none() {
+                    continue;
+                }
+                // Only the size recorded when the entry was added counts: the file on
+                // disk may have changed since, while a copy keeps the old bytes. With
+                // no recorded size, `hash_any` hashes everything as before.
+                match entry.size {
+                    Some(size) => sizes.push(size),
+                    None => hash_any = true,
+                }
+            }
+        }
+        (sizes, hash_any)
     }
 
     /// R38: true when the process snapshot may wait for the 5 s idle cadence: no schedule is
@@ -612,6 +649,7 @@ pub(crate) mod testutil {
             original_filename: None,
             product_name: None,
             sha256: None,
+            size: None,
         }
     }
 

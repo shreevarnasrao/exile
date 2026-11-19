@@ -16,6 +16,7 @@ fn entry(
         original_filename: original.map(|s| s.to_string()),
         product_name: product.map(|s| s.to_string()),
         sha256: sha.map(|s| s.to_string()),
+        size: None,
     }
 }
 

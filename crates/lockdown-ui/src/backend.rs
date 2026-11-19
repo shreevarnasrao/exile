@@ -401,6 +401,7 @@ mod tests {
             original_filename: None,
             product_name: None,
             sha256: None,
+            size: None,
         }
     }
 

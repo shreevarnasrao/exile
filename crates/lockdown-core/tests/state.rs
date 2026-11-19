@@ -18,6 +18,7 @@ fn sample(generation: u64) -> State {
                 original_filename: None,
                 product_name: None,
                 sha256: None,
+                size: None,
             }],
         }],
         schedules: vec![],

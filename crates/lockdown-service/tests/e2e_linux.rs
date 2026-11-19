@@ -238,6 +238,79 @@ fn r02_blocked_script_by_arg_files_killed() {
     );
 }
 
+/// RTF8 (RT4L-02): the interpreter takes the blocked file's path from its environment
+/// (BASH_ENV), so no command line names it and every command-line rule is blind to the
+/// run. The service reads the watched environment values as extra arg-file candidates:
+/// the renamed copy of the blocked script (same bytes, so the same sha and size as the
+/// entry) is matched through the size-gated hash channel and the host is killed
+/// (R2, R43; the entry carries path, sha and size).
+#[test]
+fn rtf8_blocked_script_by_env_killed() {
+    let _fixture = FixtureGuard::new("rtf8");
+    let state = DirGuard::at("rtf8-state");
+    let run = DirGuard::at("rtf8-run");
+    let mut daemon = spawn_daemon(&state, &run);
+    let mut client = connect_daemon(&run);
+    wait_time_ok(&mut client);
+
+    let dir = PathBuf::from(FIXTURE_ROOT).join("rtf8");
+    let script = dir.join("script.sh");
+    fs::write(&script, "#!/bin/sh\nsleep 300\n").expect("the blocked script writes");
+    // The renamed copy: a different file with the same bytes, so the same SHA and
+    // size; the block entry names the original by path, sha and size.
+    let renamed = dir.join("renamed.sh");
+    fs::copy(&script, &renamed).expect("copying the blocked script works");
+    // A bash copy in the fixture folder, so the dev scope sees the host (R47).
+    let bash = dir.join("host-bash");
+    fs::copy(bash_bin(), &bash).expect("copying bash works");
+
+    let mut kids = Children::default();
+    ok(
+        &mut client,
+        Change::CreateList {
+            list: AppList {
+                id: "rtf8l".to_string(),
+                name: "t23 rtf8 env".to_string(),
+                kind: ListKind::Block,
+                apps: vec![app_entry_of(&script)],
+            },
+        },
+    );
+    ok(
+        &mut client,
+        Change::StartTest {
+            list_id: "rtf8l".to_string(),
+            minutes: 5,
+            id: "rtf8t".to_string(),
+        },
+    );
+
+    // `bash -c "sleep 60"` with BASH_ENV=renamed.sh: bash sources that file first,
+    // whose `sleep 300` keeps it alive as the fixture path long enough for the
+    // kill; the blocked file's path rides in no command line argument.
+    let host = kids.spawn_env(
+        &bash,
+        &["-c", "sleep 60"],
+        &[("BASH_ENV", renamed.to_str().unwrap())],
+    );
+    assert!(
+        exits_within(kids.child(host), KILL_LIMIT),
+        "the interpreter pointed at the blocked file through BASH_ENV must be \
+         killed within 3 s (RT4L-02)"
+    );
+
+    ok(
+        &mut client,
+        Change::CancelTest {
+            id: "rtf8t".to_string(),
+        },
+    );
+    assert!(
+        stop_gracefully(&mut daemon),
+        "the daemon must exit 0 on SIGTERM"
+    );
+}
+
 /// R12: the Close action stops a blocked app. Linux reports no windows (v1), so the Minimize
 /// half of the setting has no Linux case; the Windows file covers it.
 #[test]
@@ -871,6 +944,16 @@ fn dash_bin() -> PathBuf {
     }
 }
 
+/// The bash binary of the test VM: the e2e host of the env case (RTF8 copies it into
+/// the fixture folder, so the dev scope sees it; BASH_ENV carries the blocked file).
+fn bash_bin() -> PathBuf {
+    if Path::new("/bin/bash").is_file() {
+        PathBuf::from("/bin/bash")
+    } else {
+        PathBuf::from("/usr/bin/bash")
+    }
+}
+
 /// One fixture app: a copy of `/bin/sleep` at `<FIXTURE_ROOT>/<dir>/<name>`, with the name
 /// appended to the bytes so no two fixtures share a SHA-256 (R43; see the module comment).
 fn fixture_copy(dir: &str, name: &str) -> PathBuf {
@@ -1011,6 +1094,23 @@ impl Children {
     fn spawn_args(&mut self, path: &Path, args: &[&str]) -> usize {
         let child = Command::new(path)
             .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the fixture process starts");
+        self.0.push(child);
+        self.0.len() - 1
+    }
+
+    /// Start one fixture process with extra environment values (RTF8: BASH_ENV).
+    fn spawn_env(&mut self, path: &Path, args: &[&str], env: &[(&str, &str)]) -> usize {
+        let mut command = Command::new(path);
+        command.args(args);
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

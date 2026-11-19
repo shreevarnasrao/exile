@@ -215,6 +215,7 @@ fn demo_state() -> State {
         original_filename: None,
         product_name: None,
         sha256: None,
+        size: None,
     };
     State {
         generation: 3,
