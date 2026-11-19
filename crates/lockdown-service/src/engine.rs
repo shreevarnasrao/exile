@@ -1452,7 +1452,7 @@ mod tests {
         });
         let mut e = engine_with(&dir, BOOT1, vec![proc(3, "/opt/games/game")]);
         anchor_now(&mut e, T0);
-        let events = e.tick();
+        let first = e.tick();
         assert_eq!(e.status().recent_blocked.len(), 1);
         assert_eq!(e.platform.minimized, vec![3]);
 
