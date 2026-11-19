@@ -5,9 +5,11 @@
 # The laptop keeps a checkout and a cargo target dir per branch in C:\lockdown-ci\<branch>.
 # Lock tests must use a debug build with the test scope (docs/DECISIONS.md, R41, R47). Never start a
 # release block here. Host: LOCKDOWN_WIN (default shree@shreevarna), key ~/.ssh/win_build.
-# CPU: every run joins ONE named Windows job object with a hard 95% CPU cap (the owner's limit),
-# so all runs at the same time together stay under 95% while cargo uses all cores. LOCKDOWN_WIN_SLOT=<name> gives a run
-# its own checkout and target dir, so two runs of the same branch can go at the same time.
+# CPU: every run sits in its own Windows job object with a hard CPU cap. The owner's limit is
+# 95% of the laptop in total: each run takes 95% divided by the number of runs alive now
+# (C:\lockdown-ci\running\<pid>), and rechecks every 3 s, so runs together stay under 95%.
+# LOCKDOWN_WIN_SLOT=<name> gives a run its own checkout and target dir, so two runs of the same
+# branch can go at the same time.
 # Exit: the command's exit code; 75 when the laptop does not answer; 70 when the copy fails.
 set -u
 [ $# -eq 2 ] || { echo "usage: win-run.sh <branch> '<powershell command>'" >&2; exit 2; }
@@ -23,18 +25,37 @@ ssh "${opts[@]}" "$host" 'powershell -NoProfile -Command "New-Item -ItemType Dir
   scp -q "${opts[@]}" "$tmp/b.bundle" "$host:C:/lockdown-ci/bundles/$safe.bundle" || { echo "copy to the laptop failed" >&2; exit 70; }
 ps="\$ErrorActionPreference='Continue'; \$ProgressPreference='SilentlyContinue'
 Add-Type -TypeDefinition @'
-using System; using System.Runtime.InteropServices;
+using System; using System.IO; using System.Runtime.InteropServices; using System.Threading;
 public static class LdCpuCap {
   [StructLayout(LayoutKind.Sequential)] struct Rate { public uint Flags; public uint CpuRate; }
   [DllImport(\"kernel32.dll\", SetLastError=true)] static extern IntPtr CreateJobObject(IntPtr a, string n);
   [DllImport(\"kernel32.dll\", SetLastError=true)] static extern bool SetInformationJobObject(IntPtr j, int c, ref Rate i, uint l);
   [DllImport(\"kernel32.dll\", SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);
   [DllImport(\"kernel32.dll\")] static extern IntPtr GetCurrentProcess();
+  static IntPtr job; static uint total; static Timer timer; static string dir = @\"C:\\lockdown-ci\\running\";
+  static int LiveRuns() {
+    int n = 0;
+    foreach (string f in Directory.GetFiles(dir)) {
+      int pid; bool alive = false;
+      if (int.TryParse(Path.GetFileName(f), out pid)) {
+        try { alive = !System.Diagnostics.Process.GetProcessById(pid).HasExited; } catch { alive = false; }
+      }
+      if (alive) { n++; } else { try { File.Delete(f); } catch { } }
+    }
+    return Math.Max(n, 1);
+  }
+  static bool SetRate(uint pct) {
+    Rate r = new Rate(); r.Flags = 0x1 | 0x4; r.CpuRate = Math.Max(pct * 100, 100);
+    return SetInformationJobObject(job, 15, ref r, (uint)Marshal.SizeOf(r));
+  }
   public static string Apply(uint pct) {
-    IntPtr j = CreateJobObject(IntPtr.Zero, \"Global\\\\LockdownCiCpuCap\");
-    Rate r = new Rate(); r.Flags = 0x1 | 0x4; r.CpuRate = pct * 100;
-    if (!SetInformationJobObject(j, 15, ref r, (uint)Marshal.SizeOf(r))) return \"set failed \" + Marshal.GetLastWin32Error();
-    if (!AssignProcessToJobObject(j, GetCurrentProcess())) return \"assign failed \" + Marshal.GetLastWin32Error();
+    total = pct;
+    Directory.CreateDirectory(dir);
+    File.WriteAllText(Path.Combine(dir, System.Diagnostics.Process.GetCurrentProcess().Id.ToString()), \"\");
+    job = CreateJobObject(IntPtr.Zero, null);
+    if (!SetRate(total / (uint)LiveRuns())) return \"set failed \" + Marshal.GetLastWin32Error();
+    if (!AssignProcessToJobObject(job, GetCurrentProcess())) return \"assign failed \" + Marshal.GetLastWin32Error();
+    timer = new Timer(delegate(object o) { try { SetRate(total / (uint)LiveRuns()); } catch { } }, null, 3000, 3000);
     return \"ok\";
   }
 }
