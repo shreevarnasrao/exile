@@ -15,6 +15,8 @@ pub enum ScheduleError {
     RepeatNeedsEnd,
     #[error("one occurrence of a repeat lasts at most 24 hours")]
     OccurrenceTooLong,
+    #[error("work and break minutes must be 1 to 1440 (one day)")]
+    BadBreaks,
     #[error("test mode lasts 5 to 10 minutes")]
     BadTestLength,
     #[error("the list does not exist")]
@@ -23,27 +25,28 @@ pub enum ScheduleError {
     NoWeekdays,
 }
 
+/// Floor division and the least non-negative remainder. Every caller passes a positive `b`
+/// (`DAY_MS` or `7`), where these are the plain floor forms. RT7L-01: `a` carries instants
+/// that came over the pipe, so the Euclidean forms are used; the hand-rolled
+/// `a - floordiv(a, b) * b` could overflow its own multiply near `i64::MIN`, and only the
+/// IST offset shift keeps `ist_tod`'s argument away from that window.
 fn floordiv(a: Millis, b: Millis) -> Millis {
-    let q = a / b;
-    if (a % b != 0) && ((a < 0) != (b < 0)) {
-        q - 1
-    } else {
-        q
-    }
+    a.div_euclid(b)
 }
 
 fn floormod(a: Millis, b: Millis) -> Millis {
-    a - floordiv(a, b) * b
+    a.rem_euclid(b)
 }
 
-/// IST day number (days since the epoch, in IST days) of an instant.
+/// IST day number (days since the epoch, in IST days) of an instant. RT7L-01: `t` can be a
+/// hostile stored instant, so the offset add saturates instead of overflowing.
 fn ist_day(t: Millis) -> Millis {
-    floordiv(t + crate::IST_OFFSET_MS, DAY_MS)
+    floordiv(t.saturating_add(crate::IST_OFFSET_MS), DAY_MS)
 }
 
-/// Milliseconds since IST midnight of the IST day of `t`.
+/// Milliseconds since IST midnight of the IST day of `t` (saturating at the extremes).
 fn ist_tod(t: Millis) -> Millis {
-    floormod(t + crate::IST_OFFSET_MS, DAY_MS)
+    floormod(t.saturating_add(crate::IST_OFFSET_MS), DAY_MS)
 }
 
 /// Weekday (0 = Monday) of an IST day number.
@@ -51,9 +54,22 @@ fn ist_weekday(day: Millis) -> u8 {
     floormod(day + 3, 7) as u8
 }
 
-/// The instant of an IST day number at `tod` ms past IST midnight.
+/// The instant of an IST day number at `tod` ms past IST midnight (saturating at the
+/// extremes; a hostile day number can never overflow).
 fn day_instant(day: Millis, tod: Millis) -> Millis {
-    day * DAY_MS + tod - crate::IST_OFFSET_MS
+    day.saturating_mul(DAY_MS)
+        .saturating_add(tod)
+        .saturating_sub(crate::IST_OFFSET_MS)
+}
+
+/// The longest break cycle a schedule may hold: at most one day on each side (R9).
+const MAX_BREAK_MIN: u32 = 1440;
+
+/// True when the break fields cannot hold a break cycle at all (RT7L-01): a minute of 0,
+/// or one over the one-day cap, would overflow the u32 cycle sum or divide by zero.
+/// Such a schedule is never in a break: it enforces straight through.
+fn break_bound_ok(b: &crate::model::Breaks) -> bool {
+    b.work_min > 0 && b.break_min > 0 && b.work_min <= MAX_BREAK_MIN && b.break_min <= MAX_BREAK_MIN
 }
 
 fn repeat_until(rep: &Repeat) -> Millis {
@@ -81,11 +97,13 @@ fn repeat_starts(s: &Schedule, rep: &Repeat, low: Option<Millis>, upper: Millis)
     }
     match rep {
         Repeat::Daily { .. } => {
+            // RT7L-01: the start and stop instants come over the pipe, so each difference
+            // saturates instead of overflowing (the checked ops in the walk skip the rest).
             let first_k = match low {
-                Some(l) if l >= s.start => (l - s.start) / DAY_MS + 1,
+                Some(l) if l >= s.start => l.saturating_sub(s.start) / DAY_MS + 1,
                 _ => 0,
             };
-            let last_k = (stop - 1 - s.start) / DAY_MS;
+            let last_k = (stop - 1).saturating_sub(s.start) / DAY_MS;
             (first_k.max(0)..=last_k)
                 .filter_map(|k| s.start.checked_add(k.checked_mul(DAY_MS)?))
                 .collect()
@@ -97,10 +115,20 @@ fn repeat_starts(s: &Schedule, rep: &Repeat, low: Option<Millis>, upper: Millis)
             let start_day = ist_day(s.start);
             let tod = ist_tod(s.start);
             let first_day = start_day.max(match low {
-                Some(l) => floordiv(l + crate::IST_OFFSET_MS - tod, DAY_MS) + 1,
+                Some(l) => {
+                    floordiv(
+                        l.saturating_add(crate::IST_OFFSET_MS).saturating_sub(tod),
+                        DAY_MS,
+                    ) + 1
+                }
                 None => start_day,
             });
-            let last_day = floordiv(stop - 1 + crate::IST_OFFSET_MS - tod, DAY_MS);
+            let last_day = floordiv(
+                (stop - 1)
+                    .saturating_add(crate::IST_OFFSET_MS)
+                    .saturating_sub(tod),
+                DAY_MS,
+            );
             let mut out = Vec::new();
             let mut d = first_day;
             while d <= last_day {
@@ -122,7 +150,7 @@ fn last_repeat_start(s: &Schedule, rep: &Repeat) -> Option<Millis> {
     }
     match rep {
         Repeat::Daily { .. } => {
-            let k = (until - 1 - s.start) / DAY_MS;
+            let k = (until - 1).saturating_sub(s.start) / DAY_MS;
             s.start.checked_add(k.checked_mul(DAY_MS)?)
         }
         Repeat::Weekdays { days, .. } => {
@@ -132,7 +160,12 @@ fn last_repeat_start(s: &Schedule, rep: &Repeat) -> Option<Millis> {
             let start_day = ist_day(s.start);
             let tod = ist_tod(s.start);
             // The last candidate day whose occurrence can start before until.
-            let mut d = floordiv(until - 1 + crate::IST_OFFSET_MS - tod, DAY_MS);
+            let mut d = floordiv(
+                (until - 1)
+                    .saturating_add(crate::IST_OFFSET_MS)
+                    .saturating_sub(tod),
+                DAY_MS,
+            );
             let mut steps = 0;
             while steps < 8 {
                 if d < start_day {
@@ -164,27 +197,31 @@ fn at_occurrence(s: &Schedule, now: Millis) -> Option<Millis> {
     match &s.repeat {
         None => (now < *end).then_some(s.start),
         Some(rep) => {
-            let len = *end - s.start;
+            // RT7L-01: end and start come over the pipe; the length saturates and the low
+            // bound of the walk cannot underflow.
+            let len = end.saturating_sub(s.start);
             if len <= 0 {
                 return None;
             }
-            repeat_starts(s, rep, Some(now - len), now.saturating_add(1))
+            repeat_starts(s, rep, Some(now.saturating_sub(len)), now.saturating_add(1))
                 .into_iter()
                 .last()
         }
     }
 }
 
-/// True when minute `m` since `occ_start` falls in a break cycle (R9).
+/// True when minute `m` since `occ_start` falls in a break cycle (R9). RT7L-01: the fields
+/// come over the pipe, so the cycle is added in Millis and a schedule stored with break
+/// numbers outside the `validate` bounds is treated as never in a break (it enforces).
 fn break_at(s: &Schedule, occ_start: Millis, now: Millis) -> bool {
     let Some(b) = s.breaks else {
         return false;
     };
-    if b.work_min == 0 || b.break_min == 0 || now < occ_start {
+    if !break_bound_ok(b) || now < occ_start {
         return false;
     }
-    let cycle_min = (b.work_min + b.break_min) as Millis;
-    let m = (now - occ_start) / MIN_MS;
+    let cycle_min = b.work_min as Millis + b.break_min as Millis;
+    let m = now.saturating_sub(occ_start) / MIN_MS;
     m % cycle_min >= b.work_min as Millis
 }
 
@@ -202,6 +239,11 @@ pub fn validate(s: &Schedule, list_exists: bool) -> Result<(), ScheduleError> {
             len.is_some_and(|l| (TEST_MIN_MS..=TEST_MAX_MS).contains(&l)) && s.repeat.is_none();
         if !fits {
             return Err(ScheduleError::BadTestLength);
+        }
+    }
+    if let Some(b) = &s.breaks {
+        if !break_bound_ok(b) {
+            return Err(ScheduleError::BadBreaks);
         }
     }
     if let Some(rep) = &s.repeat {
@@ -289,7 +331,9 @@ pub fn occurrences(s: &Schedule, from: Millis, to: Millis) -> Vec<(Millis, Milli
             }
         }
         EndRule::At { end } => {
-            let len = *end - s.start;
+            // RT7L-01: the length saturates so hostile instants cannot overflow, and the
+            // low bound of the walk cannot go below `from` by more than one occurrence.
+            let len = end.saturating_sub(s.start);
             match &s.repeat {
                 None => {
                     if s.start < to && *end > from {
@@ -302,7 +346,8 @@ pub fn occurrences(s: &Schedule, from: Millis, to: Millis) -> Vec<(Millis, Milli
                     if len <= 0 {
                         return Vec::new();
                     }
-                    repeat_starts(s, rep, Some(from - len), to)
+                    // The low bound saturates: one repeat span earlier than `to`.
+                    repeat_starts(s, rep, Some(from.saturating_sub(len)), to)
                         .into_iter()
                         .filter_map(|st| st.checked_add(len).map(|en| (st, en)))
                         .collect()
