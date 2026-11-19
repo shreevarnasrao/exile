@@ -590,7 +590,7 @@ case "${1:-}" in
         ld_startnow l1 k1 >/dev/null
         run_att K-import-by-module 15 $NOBODY env PYTHONPATH="$ATK" "$FX/host/mypy" -c 'import blockedmod, time; time.sleep(60)'
         echo "EVID: [K-import-by-module] marker kmod: $(marker kmod) (yes = ran; the watched PYTHONPATH names the folder, never the file: the documented script-hiding limit)"
-        run_att K-piped-text 15 $NOBODY "$FX/host/mybash" -c "sleep 5; $(cat "$ATK/pipeblocked.sh" | tr '\n' ';')"
+        run_att K-piped-text 15 $NOBODY "$FX/host/mybash" -c "sleep 5; $(tail -n +2 "$ATK/pipeblocked.sh" | tr '\n' ';')"
         echo "EVID: [K-piped-text] marker kpipe: $(marker kpipe) (yes = ran: the RT2-02 piped-text known limit)"
         ld_escape >/dev/null
         stop_daemon ;;
