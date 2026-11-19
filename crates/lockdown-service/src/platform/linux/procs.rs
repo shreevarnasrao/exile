@@ -60,8 +60,9 @@ const ENV_ARG_VARS: &[&str] = &[
 const ENV_PATH_LIST_VARS: &[&str] = &["PYTHONPATH", "PERL5LIB", "RUBYLIB"];
 /// RTF8 (RT4L-02): the separator of a path-list value on Linux.
 const ENV_PATH_LIST_SEP: char = ':';
-/// RTF8 (RT4L-02): at most this much of /proc/<pid>/environ is read.
-const ENV_READ_MAX: u64 = 64 * 1024;
+/// RTF8 (RT4L-02): at most this much of /proc/<pid>/environ is read: far above
+/// ARG_MAX, so junk variables put before a watched one cannot push it out of the read.
+const ENV_READ_MAX: u64 = 16 * 1024 * 1024;
 
 /// Cache key of a SHA-256: (path, size, mtime seconds, mtime nanoseconds, ctime seconds,
 /// ctime nanoseconds, inode) (R38, R43). A user can fake mtime, but not ctime or the inode,

@@ -420,13 +420,10 @@ impl<P: Platform> Engine<P> {
                 if entry.sha256.is_none() {
                     continue;
                 }
-                // The entry's size when it carries one, else the size of the file on
-                // disk right now (nothing cached; entries are few). With neither, the
-                // size gate cannot close and `hash_any` hashes everything as before.
-                let size = entry
-                    .size
-                    .or_else(|| std::fs::metadata(&entry.path).ok().map(|m| m.len()));
-                match size {
+                // Only the size recorded when the entry was added counts: the file on
+                // disk may have changed since, while a copy keeps the old bytes. With
+                // no recorded size, `hash_any` hashes everything as before.
+                match entry.size {
                     Some(size) => sizes.push(size),
                     None => hash_any = true,
                 }

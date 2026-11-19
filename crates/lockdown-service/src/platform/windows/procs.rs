@@ -109,8 +109,9 @@ const ENV_ARG_VARS: &[&str] = &[
 const ENV_PATH_LIST_VARS: &[&str] = &["PYTHONPATH", "PERL5LIB", "RUBYLIB"];
 /// RTF8 (RT4L-02): the separator of a path-list value on Windows.
 const ENV_PATH_LIST_SEP: char = ';';
-/// RTF8 (RT4L-02): at most this much of a process's environment block is read.
-const ENV_READ_MAX_BYTES: usize = 64 * 1024;
+/// RTF8 (RT4L-02): at most this much of a process's environment block is read: far
+/// above a normal block, so junk variables put before a watched one cannot push it out.
+const ENV_READ_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// RTF8 (RT4L-02): the PEB read needs a 64-bit target; the offsets below (the
 /// `RTL_USER_PROCESS_PARAMETERS.Environment` pointer at 0x80 and its
 /// `EnvironmentSize` at 0x3F0) are x64 layouts. This fails the build elsewhere.
