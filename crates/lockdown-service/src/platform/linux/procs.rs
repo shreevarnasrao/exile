@@ -301,14 +301,26 @@ mod tests {
         }
     }
 
+    /// Runs `bin 30`. Another test thread may fork while a fresh copy is still open
+    /// for writing; that child holds the fd until it execs, so exec of the copy gets
+    /// ETXTBSY for a moment. Retry that error only.
     fn spawn_sleep(bin: &Path) -> Child {
-        Command::new(bin)
-            .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawning sleep works on the test machine")
+        let mut tries = 0;
+        loop {
+            match Command::new(bin)
+                .arg("30")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 100 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                other => return other.expect("spawning sleep works on the test machine"),
+            }
+        }
     }
 
     fn find_process(platform: &mut LinuxPlatform, pid: u32) -> Option<ProcessInfo> {
@@ -408,13 +420,7 @@ mod tests {
         let bin = work.join("game");
         fs::copy(sleep_bin(), &bin).expect("copying sleep works");
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o555)).expect("chmod works");
-        let mut child = Command::new(&bin)
-            .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawning the copy works");
+        let mut child = spawn_sleep(&bin);
         let mut platform = LinuxPlatform::default();
         let row = find_process(&mut platform, child.id())
             .expect("the owned copy must appear in the snapshot");
@@ -603,13 +609,7 @@ mod tests {
         fs::create_dir_all(&work).expect("the temp folder is creatable");
         let bin = work.join(name);
         fs::copy(sleep_bin(), &bin).expect("copying sleep works");
-        let child = Command::new(&bin)
-            .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawning the copy works");
+        let child = spawn_sleep(&bin);
         (work, child, bin)
     }
 
