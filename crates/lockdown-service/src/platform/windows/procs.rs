@@ -1381,8 +1381,8 @@ fn read_env_block(process: HANDLE) -> Option<Vec<u16>> {
             return None;
         }
         Some(
-            buf.chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            (0..buf.len() / 2)
+                .map(|unit| u16::from_le_bytes([buf[2 * unit], buf[2 * unit + 1]]))
                 .collect(),
         )
     }
