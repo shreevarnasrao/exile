@@ -280,6 +280,25 @@ group_e() {
   echo "== group E done"
 }
 
+# ---------- group F: foreground BASH_ENV (bg bash never sources it: groups A/B were inert) ----------
+group_f() {
+  mkfix; start_daemon; wait_time || return
+  addlist lsh block  "$(entry $FX/script.sh)"
+  startnow lsh
+  sleep 1
+  printf '#!/bin/sh\ntouch %s/m9\nsleep 300\n' "$FX" > "$FX/eu.sh"; chmod 755 "$FX/eu.sh"
+  markers >/dev/null
+  timeout 8 env BASH_ENV="$FX/script.sh" /bin/bash -c 'sleep 30' >/dev/null 2>&1
+  echo "EVID: F1 rc=$? (137=SIGKILL, 124=timeout surviver) m2=$([ -f "$FX/m2" ] && echo yes || echo no) [RT4L-02: BASH_ENV=blocked, foreground]"
+  markers >/dev/null
+  timeout 8 env BASH_ENV="$FX/eu.sh" /bin/bash -c 'sleep 30' >/dev/null 2>&1
+  echo "EVID: F2 rc=$? m9=$([ -f "$FX/m9" ] && echo yes || echo no) [control: BASH_ENV=unblocked, foreground]"
+  markers >/dev/null
+  timeout 8 env BASH_ENV="$FX/script.sh" /bin/bash -c 'sleep 30' >/dev/null 2>&1 </dev/null
+  echo "EVID: F3 rc=$? m2=$([ -f "$FX/m2" ] && echo yes || echo no) [BASH_ENV=blocked, stdin closed]"
+  echo "== group F done"
+}
+
 main() {
   case "$GROUP" in
     A) group_a ;;
@@ -287,7 +306,8 @@ main() {
     C) group_c ;;
     D) group_d ;;
     E) group_e ;;
-    *) echo "usage: rt6lprobe.sh A|B|C|D|E"; exit 2 ;;
+    F) group_f ;;
+    *) echo "usage: rt6lprobe.sh A|B|C|D|E|F"; exit 2 ;;
   esac
   stop_daemon
   echo "== probe group $GROUP complete"
