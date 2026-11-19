@@ -641,7 +641,7 @@ fn process_open_cmdline(pid: u32) -> Vec<String> {
     if process.is_null() || process == INVALID_HANDLE_VALUE {
         return Vec::new();
     }
-    let line = process_cmdline(process, pid);
+    let line = process_cmdline(process);
     unsafe { CloseHandle(process) };
     line
 }
@@ -651,10 +651,10 @@ fn process_open_cmdline(pid: u32) -> Vec<String> {
 /// 60 writes a UNICODE_STRING whose Buffer points into the same buffer, so the
 /// first call only names the size. Any failure leaves the list empty, so the core's
 /// rules just see an app without arguments.
-fn process_cmdline(handle: HANDLE, pid: u32) -> Vec<String> {
+fn process_cmdline(handle: HANDLE) -> Vec<String> {
     // The first call fails by design and fills `size` with the room needed.
     let mut size: u32 = 0;
-    let first = unsafe {
+    let _ = unsafe {
         NtQueryInformationProcess(
             handle,
             ProcessCommandLineInformation,
@@ -1345,6 +1345,8 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("the temp folder is creatable");
         let script = dir.join("blocked-arg.txt");
         std::fs::write(&script, b"data\n").expect("the temp file writes");
+        let expected =
+            file_sha256(&script.to_string_lossy()).expect("the temp file of 5 bytes hashes");
         let bogus = dir.join("bogus.cmd");
         // The first snapshot hashes every exe on a cold cache and can take over 30 s, so
         // the host stays alive for 300 s and is killed right after the snapshot.
@@ -1388,8 +1390,6 @@ mod tests {
                 row.arg_files, row.cmdline
             ),
         };
-        let expected =
-            file_sha256(&script.to_string_lossy()).expect("the temp file of 5 bytes hashes");
         assert_eq!(
             arg.sha256.as_deref(),
             Some(expected.as_str()),
