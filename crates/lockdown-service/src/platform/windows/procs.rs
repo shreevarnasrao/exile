@@ -94,8 +94,15 @@ const ARG_PATHS_TTL_MS: i64 = 5_000;
 /// (BASH_ENV, PYTHONSTARTUP, NODE_OPTIONS=--require <file>, and their class), so
 /// no command line names it (RT4L-02).
 const ENV_ARG_VARS: &[&str] = &[
-    "BASH_ENV", "ENV", "PYTHONSTARTUP", "PYTHONPATH", "NODE_OPTIONS", "PERL5OPT", "PERL5LIB",
-    "RUBYOPT", "RUBYLIB",
+    "BASH_ENV",
+    "ENV",
+    "PYTHONSTARTUP",
+    "PYTHONPATH",
+    "NODE_OPTIONS",
+    "PERL5OPT",
+    "PERL5LIB",
+    "RUBYOPT",
+    "RUBYLIB",
 ];
 /// RTF8 (RT4L-02): the watched variables whose value is a path list, split on the
 /// path-list separator first; every other watched value is one extra argument.
@@ -1904,7 +1911,10 @@ mod tests {
             .expect("the busy script writes");
         let mut child = std::process::Command::new("cmd.exe")
             .args(["/c", bogus.to_str().unwrap()])
-            .env("NODE_OPTIONS", format!("--require {}", env_file.to_str().unwrap()))
+            .env(
+                "NODE_OPTIONS",
+                format!("--require {}", env_file.to_str().unwrap()),
+            )
             .spawn()
             .expect("can start cmd.exe");
         let pid = child.id();

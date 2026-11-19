@@ -45,8 +45,15 @@ const ARG_PATHS_TTL_MS: i64 = 5_000;
 /// (BASH_ENV, PYTHONSTARTUP, NODE_OPTIONS=--require <file>, and their class), so
 /// no command line names it (RT4L-02).
 const ENV_ARG_VARS: &[&str] = &[
-    "BASH_ENV", "ENV", "PYTHONSTARTUP", "PYTHONPATH", "NODE_OPTIONS", "PERL5OPT", "PERL5LIB",
-    "RUBYOPT", "RUBYLIB",
+    "BASH_ENV",
+    "ENV",
+    "PYTHONSTARTUP",
+    "PYTHONPATH",
+    "NODE_OPTIONS",
+    "PERL5OPT",
+    "PERL5LIB",
+    "RUBYOPT",
+    "RUBYLIB",
 ];
 /// RTF8 (RT4L-02): the watched variables whose value is a path list, split on the
 /// path-list separator first; every other watched value is one extra argument.
@@ -1175,11 +1182,14 @@ mod tests {
 
         // 40 MiB among the sizes: the big named file gets its SHA-256.
         platform.set_arg_files(true, &[40 * 1024 * 1024], false);
-        let hashed = find_process(&mut platform, child.id())
-            .expect("the wrapper appears in the snapshot");
+        let hashed =
+            find_process(&mut platform, child.id()).expect("the wrapper appears in the snapshot");
         assert!(
-            hashed.arg_files.iter().any(|file| file.path == big.to_string_lossy()
-                && file.sha256.as_deref() == Some(expected.as_str())),
+            hashed
+                .arg_files
+                .iter()
+                .any(|file| file.path == big.to_string_lossy()
+                    && file.sha256.as_deref() == Some(expected.as_str())),
             "the 40 MiB named file must be hashed when 40 MiB is a hash size: {:?}",
             hashed.arg_files
         );
@@ -1230,7 +1240,10 @@ mod tests {
         let _ = child.wait();
         let _ = fs::remove_dir_all(&work);
 
-        let arg = row.arg_files.iter().find(|file| file.path == env_file.to_string_lossy());
+        let arg = row
+            .arg_files
+            .iter()
+            .find(|file| file.path == env_file.to_string_lossy());
         let arg = match arg {
             Some(arg) => arg,
             None => panic!(
