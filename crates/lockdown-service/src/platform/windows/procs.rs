@@ -1551,7 +1551,11 @@ mod tests {
             .expect("the busy script writes");
         // The body of `/c` is ONE argument: the runs-first script and the blocked
         // file behind a `rem`, exactly the pass-4 attack shape (RT4W-01).
-        let compound = format!("{} & rem {}", bogus.to_str().unwrap(), script.to_str().unwrap());
+        let compound = format!(
+            "{} & rem {}",
+            bogus.to_str().unwrap(),
+            script.to_str().unwrap()
+        );
         let mut child = std::process::Command::new("cmd.exe")
             .args(["/c", compound.as_str()])
             .current_dir(&dir)
