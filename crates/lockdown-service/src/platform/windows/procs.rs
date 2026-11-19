@@ -1361,17 +1361,14 @@ mod tests {
         let pid = child.id();
         let mut platform = WinPlatform::new();
         let snap = platform.snapshot();
-        let row = snap
-            .iter()
-            .find(|p| p.pid == pid)
-            .unwrap_or_else(|| {
-                let pids: Vec<u32> = snap.iter().map(|p| p.pid).take(20).collect();
-                panic!(
-                    "cmd.exe child {pid} not in snapshot ({} rows): first pids {:?}",
-                    snap.len(),
-                    pids
-                )
-            });
+        let row = snap.iter().find(|p| p.pid == pid).unwrap_or_else(|| {
+            let pids: Vec<u32> = snap.iter().map(|p| p.pid).take(20).collect();
+            panic!(
+                "cmd.exe child {pid} not in snapshot ({} rows): first pids {:?}",
+                snap.len(),
+                pids
+            )
+        });
         // Kill the whole tree: the ping under cmd.exe would outlive a plain kill.
         let _ = std::process::Command::new("taskkill")
             .args(["/T", "/F", "/PID", &pid.to_string()])
@@ -1380,9 +1377,10 @@ mod tests {
         let _ = child.wait();
         let _ = std::fs::remove_dir_all(&dir);
 
-        let arg = row.arg_files.iter().find(|a| {
-            a.path.eq_ignore_ascii_case(&script.to_string_lossy())
-        });
+        let arg = row
+            .arg_files
+            .iter()
+            .find(|a| a.path.eq_ignore_ascii_case(&script.to_string_lossy()));
         let arg = match arg {
             Some(a) => a,
             None => panic!(
