@@ -217,21 +217,17 @@ pub fn start_summary(
     minutes: &str,
     now: Millis,
     use_24h: bool,
-    work: &str,
-    brk: &str,
+    breaks: &str,
 ) -> String {
     match parse_start_minutes(minutes) {
         Some(m) => {
             let until = crate::backend::ist_clock_words(now + i64::from(m) * 60_000, use_24h);
-            let breaks = breaks_words(work, brk);
             format!("Blocks the apps in {list} for {m} minutes, until {until}.{breaks}")
         }
         None => "Pick the length first: a count of minutes from 1 to 525600.".to_string(),
     }
 }
 
-/// One row of the app list: the app and whether it is on the current list.
-pub type AppRowData = (AppEntry, bool);
 
 /// The view-model the window reads. The backend stays private: a save request is not sent
 /// outside the confirm flow (R19).
@@ -386,29 +382,6 @@ impl AppVM {
 
     pub fn selected_list(&self) -> Option<&AppList> {
         self.state.lists.get(self.list_index)
-    }
-
-    /// The current list's apps as checkbox rows, with the recent apps (R3) first.
-    pub fn app_rows(&self) -> Vec<AppRowData> {
-        let Some(list) = self.selected_list() else {
-            return Vec::new();
-        };
-        let on = |e: &AppEntry| list.apps.iter().any(|a| a.path == e.path);
-        let mut rows: Vec<AppRowData> = self
-            .recent
-            .iter()
-            .cloned()
-            .map(|e| {
-                let on = on(&e);
-                (e, on)
-            })
-            .collect();
-        for e in &list.apps {
-            if !rows.iter().any(|(r, _)| r.path == e.path) {
-                rows.push((e.clone(), true));
-            }
-        }
-        rows
     }
 
     // ---- the confirm dialog (R19) ----
@@ -673,20 +646,6 @@ impl AppVM {
         set(&mut list);
         self.send(Request::Change {
             change: Change::UpdateList { list },
-        });
-    }
-
-    /// One checkbox row changed: the app joins or leaves the current list. The service judges
-    /// whether the edit is stricter or looser (R20, R22); this crate judges nothing.
-    pub fn toggle_app(&mut self, i: usize, checked: bool) {
-        let Some((entry, _)) = self.app_rows().get(i).cloned() else {
-            return;
-        };
-        self.change_list(|l| {
-            l.apps.retain(|a| a.name != entry.name);
-            if checked {
-                l.apps.push(entry);
-            }
         });
     }
 
@@ -957,10 +916,7 @@ impl AppVM {
                 _ => "The end needs a date as YYYY-MM-DD and a time as HH:MM.".to_string(),
             },
             _ => match self.start_lasts_minutes() {
-                Some(m) => {
-                    let until = crate::backend::ist_clock_words(now + i64::from(m) * 60_000, use_24h);
-                    format!("Blocks the apps in {list} for {m} minutes, until {until}.{breaks}")
-                }
+                Some(m) => start_summary(list, &m.to_string(), now, use_24h, &breaks),
                 None => {
                     "The end needs hours and minutes as numbers, at least one minute.".to_string()
                 }
@@ -1708,7 +1664,7 @@ mod tests {
         assert_eq!(initial_tab(&State::default()), Tab::Lists);
         let vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
         assert_eq!(vm.tab, Tab::Start);
-        assert_eq!(vm.app_rows().len(), 0);
+        assert_eq!(vm.selected_list().map(|l| l.apps.len()), Some(0));
         assert_eq!(vm.selected_list().map(|l| l.id.as_str()), Some("l1"));
     }
 
@@ -2198,23 +2154,23 @@ mod tests {
         // note names the zone once, so the summary says no "IST" after the time (issue 4 of
         // UX round 3).
         let now = ist::from_ist(2026, 11, 19, 15, 13);
-        let s = start_summary("Focus", "60", now, false, "25", "5");
+        let s = start_summary("Focus", "60", now, false, &breaks_words("25", "5"));
         assert_eq!(
             s,
             "Blocks the apps in Focus for 60 minutes, until 4:13 PM. Breaks: 5 minutes after every 25."
         );
         // The 24-hour clock setting shows the same instant in that clock (R13).
         assert_eq!(
-            start_summary("Focus", "60", now, true, "25", "5"),
+            start_summary("Focus", "60", now, true, &breaks_words("25", "5")),
             "Blocks the apps in Focus for 60 minutes, until 16:13. Breaks: 5 minutes after every 25."
         );
         // A break that does not fit (not shorter than the work span) reads as none.
         assert_eq!(
-            start_summary("Focus", "60", now, false, "5", "5"),
+            start_summary("Focus", "60", now, false, &breaks_words("5", "5")),
             "Blocks the apps in Focus for 60 minutes, until 4:13 PM. Breaks: none."
         );
         // Text that cannot be a minute count says what to fix, and promises no time.
-        let bad = start_summary("Focus", "abc", now, false, "25", "5");
+        let bad = start_summary("Focus", "abc", now, false, &breaks_words("25", "5"));
         assert!(bad.contains("minutes"), "got {bad}");
         assert!(!bad.contains("until"));
         // The view-model method picks the same words from the live fields.
