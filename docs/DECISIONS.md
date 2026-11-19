@@ -110,4 +110,6 @@ A blocked script (`.sh`, `.bat`, `.ps1`, `.py` and so on) runs inside its host (
 - Decision: Lockdown stops guessing which argument is the script. For every process, the service resolves the files its command line names (up to 8, using the process's working folder) and hashes the small ones (up to 32 MiB). A block entry matches such a file by path, by name or by SHA-256.
 - Why: it does not depend on knowing the interpreter or its options, and a renamed or linked copy keeps its hash.
 - Cost: a program that only opens a blocked file (an editor, `cat`) is stopped too while the block runs. That is accepted: the command line can only add blocking, never allow (R1). Lockdown's own programs and the system list are exempt, so lists can still be edited.
+- Files named on a command line are read only while a block can act, and option words are skipped, so an idle computer pays nothing for this rule.
+- Known limit: on Windows the hash of a named file is cached by path, size and change time. A user who rewrites a file in place to the same size and sets its time back keeps the old hash; the path and name checks still apply.
 - Still a known limit: script text piped into a shell (pass 2).
