@@ -645,7 +645,7 @@ fn process_open_cmdline(pid: u32) -> Vec<String> {
         );
         return Vec::new();
     }
-    let line = process_cmdline(process);
+    let line = process_cmdline(process, pid);
     unsafe { CloseHandle(process) };
     line
 }
@@ -655,10 +655,10 @@ fn process_open_cmdline(pid: u32) -> Vec<String> {
 /// 60 writes a UNICODE_STRING whose Buffer points into the same buffer, so the
 /// first call only names the size. Any failure leaves the list empty, so the core's
 /// rules just see an app without arguments.
-fn process_cmdline(handle: HANDLE) -> Vec<String> {
+fn process_cmdline(handle: HANDLE, pid: u32) -> Vec<String> {
     // The first call fails by design and fills `size` with the room needed.
     let mut size: u32 = 0;
-    unsafe {
+    let first = unsafe {
         NtQueryInformationProcess(
             handle,
             ProcessCommandLineInformation,
@@ -668,7 +668,9 @@ fn process_cmdline(handle: HANDLE) -> Vec<String> {
         )
     };
     if size == 0 {
-        eprintln!("[rtf5-probe] c2: NtQueryInformationProcess(60) size stayed 0");
+        eprintln!(
+            "[rtf5-probe] c2: NtQueryInformationProcess(60, {pid}) size stayed 0, first status={first:#x}"
+        );
         return Vec::new();
     }
     let mut buf = vec![0u8; size as usize];
