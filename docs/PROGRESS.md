@@ -143,3 +143,12 @@ Also after RTF1: the Linux end-to-end r30 test now expects a second exe in a use
 - The end-to-end r30 tests (both systems) now expect a second exe in a user-writable folder to be closed.
 - `dev`: Linux CI 199 tests, Windows CI 186 tests, Windows service and end-to-end tests 10 of 10; the laptop is left clean.
 - Running: RTF3 (Windows command lines for the script rule; every parent folder counts for "user-writable").
+
+## 19 Nov 2026, red-team pass 3 and UI memory
+
+- RTF3 (parent-folder walk) and RTF4 (the Linux loader and renamed interpreters are script hosts) merged. CI on dev: Linux 205 passed, Windows 192 passed; Windows service and e2e tests 7 + 3 passed, laptop left clean.
+- Red-team pass 3: NOT CLEAN (3 high, 1 medium, all around the script rule). RTF5 replaces the rule: block entries also match files named on any command line (decision in DECISIONS.md). The two-clean-passes count starts again after RTF5.
+- P2 merged: the UI draws with Slint's software renderer, and the OpenGL renderer is out of the build. Release on the Windows laptop: window 21.7 MB working set (was 68-74 MB), background UI 10 MB, lockdown.exe 8.6 MB (was 9.1 MB), CPU to open the window 31-94 ms (was about 300 ms). Service 11.3 MB + background UI 10 MB + window 21.7 MB = 43 MB (target under 80 MB).
+- Test fix: Linux tests that copy and start an app retry "Text file busy" (a race between test threads).
+- vm-run.sh removes other branch checkouts when a VM has under 5 GiB free (instabox7 ran out of disk).
+- R38 measured again (19 Nov, installer from dev 08d00a2, no block, Windows laptop, SSH session): service idle CPU 0.83 % of one core over 120 s (0.07 % of the 12-core machine; was 3.8 % of one core before P1), service 19.2 MB working set, window 27 MB. UI start: the first start of a new exe takes 3.0-3.4 s, every later start 12-20 ms. The first start is most likely the antivirus scan of a new unsigned exe (not proved); signing should remove it. Installer and uninstaller both exit 0; uninstall leaves no service, folder, data or scheduled task.
