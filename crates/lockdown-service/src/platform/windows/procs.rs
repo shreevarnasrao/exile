@@ -954,7 +954,10 @@ fn read_process_cwd(pid: u32) -> Option<String> {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
         if process.is_null() || process == INVALID_HANDLE_VALUE {
-            eprintln!("[rtf5-probe] r1: OpenProcess({pid}) failed");
+            eprintln!(
+                "[rtf5-probe] r1: OpenProcess({pid}, 0x0410) failed, GetLastError()={}",
+                unsafe { GetLastError() }
+            );
             return None;
         }
         let mut pbi: ProcessBasicInformation_block = std::mem::zeroed();
