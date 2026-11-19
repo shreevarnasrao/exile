@@ -2238,9 +2238,6 @@ mod tests {
         vm.add_exe_path("C:/no/such/file/lockdown-missing.exe");
         assert_eq!(vm.state.lists[0].apps.len(), 1, "nothing joined");
         let note = vm.message.clone().expect("the message says why");
-        assert!(
-            note.starts_with("Cannot read that file: "),
-            "got {note}"
-        );
+        assert!(note.starts_with("Cannot read that file: "), "got {note}");
     }
 }

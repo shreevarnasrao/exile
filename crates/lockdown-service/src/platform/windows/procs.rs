@@ -1154,7 +1154,8 @@ fn arg_candidates(arg: &str) -> Vec<String> {
         return out;
     }
     for piece in arg.split(|c: char| c.is_whitespace() || ARG_SPLIT_CHARS.contains(&c)) {
-        let piece = arg_value_of(piece).trim();
+        let through = arg_value_of(piece);
+        let piece = through.trim();
         if !piece.is_empty() {
             out.push(piece.to_string());
         }
