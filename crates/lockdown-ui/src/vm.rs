@@ -2274,6 +2274,9 @@ mod tests {
         vm.refresh();
         assert_eq!(vm.state.schedules.len(), 1);
         // The summary line follows the choice (issue 1 of UX round 3), with the Breaks tab.
+        // A new window opens on No breaks; the Pomodoro choice adds its span to the line.
+        assert!(vm.start_summary_text().ends_with(" Breaks: none."));
+        vm.set_break_mode(1);
         assert_eq!(
             vm.start_summary_text(),
             "Blocks the apps in Coding until the next restart. Breaks: 5 minutes after every 25."
@@ -2339,6 +2342,9 @@ mod tests {
         assert_eq!(vm.state.schedules.len(), 1);
         // The summary follows the choice and repeats no zone: the tab already says
         // "Times are IST." (issues 1 and 4 of UX round 3).
+        // A new window opens on No breaks; the Pomodoro choice adds its span to the line.
+        assert!(vm.start_summary_text().ends_with(" Breaks: none."));
+        vm.set_break_mode(1);
         assert_eq!(
             vm.start_summary_text(),
             "Blocks the apps in Coding until Today 5:30 PM. Breaks: 5 minutes after every 25."
@@ -2538,5 +2544,162 @@ mod tests {
         assert_eq!(vm.state.lists[0].apps.len(), 1, "nothing joined");
         let note = vm.message.clone().expect("the message says why");
         assert!(note.starts_with("Cannot read that file: "), "got {note}");
+    }
+
+    /// The trusted time a fresh fake answers, for the tests that need a status.
+    fn vm_with_time(state: State) -> AppVM {
+        let mut vm = AppVM::new(
+            Box::new(FakeBackend {
+                time_ok: true,
+                ..Default::default()
+            }),
+            state,
+        );
+        vm.refresh();
+        vm
+    }
+
+    fn last_sent(vm: &mut AppVM) -> Option<Request> {
+        let fake = vm.backend.as_any_mut().downcast_ref::<FakeBackend>()?;
+        fake.sent.last().cloned()
+    }
+
+    #[test]
+    fn ux_break_modes_shape_the_start() {
+        // No breaks: a timer start stays one StartNow.
+        let mut vm = vm_with_time(state_one_list());
+        assert_eq!(vm.break_mode, 0, "a new window opens on No breaks");
+        vm.set_preset(30);
+        vm.start_now();
+        vm.confirm();
+        assert!(matches!(
+            last_sent(&mut vm),
+            Some(Request::Change { change: Change::StartNow { minutes: 30, .. } })
+        ));
+
+        // Pomodoro: the same timer goes out as a schedule that carries the breaks.
+        let mut vm = vm_with_time(state_one_list());
+        vm.set_breaks("25".into(), "5".into());
+        vm.set_preset(60);
+        assert!(vm.trusted_now().is_some(), "the fake answers a trusted now");
+        vm.start_now();
+        vm.confirm();
+        let Some(Request::Change { change: Change::AddSchedule { schedule } }) = last_sent(&mut vm)
+        else {
+            panic!("Pomodoro sends AddSchedule");
+        };
+        assert_eq!(schedule.breaks.map(|b| (b.work_min, b.break_min)), Some((25, 5)));
+        assert_eq!(schedule.allowance_min, None);
+        let EndRule::At { end } = schedule.end else { panic!("a timer end") };
+        assert_eq!(end - schedule.start, 60 * 60_000);
+
+        // Allowance: the schedule carries the free minutes and no breaks.
+        let mut vm = vm_with_time(state_one_list());
+        vm.set_allowance_min("15".into());
+        vm.set_preset(120);
+        vm.start_now();
+        vm.confirm();
+        let Some(Request::Change { change: Change::AddSchedule { schedule } }) = last_sent(&mut vm)
+        else {
+            panic!("Allowance sends AddSchedule");
+        };
+        assert_eq!(schedule.allowance_min, Some(15));
+        assert!(schedule.breaks.is_none());
+        lockdown_core::schedule::validate(&schedule, true).expect("the core accepts it");
+
+        // A bad allowance sends nothing and says why.
+        let mut vm = vm_with_time(state_one_list());
+        vm.set_allowance_min("0".into());
+        vm.start_now();
+        assert!(!vm.confirm_needed());
+        assert!(matches!(vm.message.as_deref(), Some(m) if m.contains("1 to 1440")));
+    }
+
+    #[test]
+    fn ux_new_schedule_follows_the_break_mode() {
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        vm.set_sched_end_kind(0);
+        vm.new_schedule();
+        let Some(Request::Change { change: Change::AddSchedule { schedule } }) =
+            vm.pending.clone()
+        else {
+            panic!("the schedule waits for the confirm");
+        };
+        assert!(schedule.breaks.is_none(), "No breaks saves no breaks");
+        vm.cancel();
+        vm.set_allowance_min("20".into());
+        vm.new_schedule();
+        let Some(Request::Change { change: Change::AddSchedule { schedule } }) =
+            vm.pending.clone()
+        else {
+            panic!("the schedule waits for the confirm");
+        };
+        assert_eq!(schedule.allowance_min, Some(20));
+    }
+
+    #[test]
+    fn ux_presets_and_words() {
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        vm.set_start_end_kind(2);
+        vm.set_preset(90);
+        assert_eq!(vm.start_end_kind, 0, "a preset picks the timer");
+        assert_eq!((vm.start_lasts_h.as_str(), vm.start_lasts_m.as_str()), ("1", "30"));
+        assert_eq!(vm.preset_minutes(), 90);
+        assert_eq!(length_words(5), "5 min");
+        assert_eq!(length_words(60), "1 hour");
+        assert_eq!(length_words(150), "2 h 30 min");
+        assert_eq!(length_words(1440), "1 day");
+        assert_eq!(app_label("notepad.exe"), "Notepad");
+        assert_eq!(app_label("steam"), "Steam");
+        assert_eq!(allowance_left_words(0), "used up");
+        assert_eq!(allowance_left_words(30_500), "31 s left");
+        assert_eq!(allowance_left_words(600_000), "10 min left");
+    }
+
+    #[test]
+    fn ux_list_edits() {
+        let mut state = state_one_list();
+        state.lists[0].apps = vec![
+            AppEntry {
+                path: "/opt/a".into(),
+                name: "a".into(),
+                original_filename: None,
+                product_name: Some("Alpha App".into()),
+                sha256: None,
+                size: None,
+            },
+            AppEntry {
+                path: "/opt/b".into(),
+                name: "b.exe".into(),
+                original_filename: None,
+                product_name: None,
+                sha256: None,
+                size: None,
+            },
+        ];
+        assert_eq!(entry_label(&state.lists[0].apps[0]), "Alpha App");
+        assert_eq!(entry_label(&state.lists[0].apps[1]), "B");
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state);
+        vm.refresh();
+        vm.remove_app(1);
+        let apps: Vec<String> = vm.state.lists[0].apps.iter().map(|a| a.path.clone()).collect();
+        assert_eq!(apps, vec!["/opt/a".to_string()], "row 1 leaves, row 0 stays");
+        vm.rename_list("Deep work");
+        assert_eq!(vm.state.lists[0].name, "Deep work");
+        vm.rename_list("   ");
+        assert_eq!(vm.state.lists[0].name, "Deep work", "an empty name changes nothing");
+        // A new list is a block list by default and becomes the chosen one.
+        vm.new_list("Games");
+        assert_eq!(vm.state.lists.len(), 2);
+        assert_eq!(vm.state.lists[1].kind, ListKind::Block);
+        assert_eq!(vm.list_index, 1);
+        assert_eq!(vm.start_index, 1);
+        assert!(vm.start_heading().starts_with("These apps are blocked"));
+        vm.delete_list();
+        assert_eq!(vm.state.lists.len(), 1);
+        // An unknown bare name adds nothing and says so.
+        vm.add_by_name("no-such-app-xyz");
+        assert!(matches!(vm.message.as_deref(), Some(m) if m.contains("cannot find")));
+        assert_eq!(vm.state.lists[0].apps.len(), 1);
     }
 }
