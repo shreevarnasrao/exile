@@ -173,6 +173,13 @@ pub fn run_console() -> i32 {
 
 /// The SCM entry point: the dispatcher calls this on its own thread (R33).
 fn service_main(_arguments: Vec<OsString>) {
+    // RT6W-01: a user can set an empty DACL on their own running process, so the kill
+    // rule's plain OpenProcess(PROCESS_TERMINATE) fails for it. SeDebugPrivilege on the
+    // service's own token reaches every process the job allows. A failure is logged;
+    // the service still starts and enforces what it can.
+    if let Err(err) = super::install::enable_privilege("SeDebugPrivilege") {
+        eprintln!("[lockdownd] cannot enable SeDebugPrivilege on the service token: {err}");
+    }
     if let Err(err) = run_as_service() {
         eprintln!("lockdownd service: {err}");
         // No Stopped report: the SCM records the failure and the failure actions restart

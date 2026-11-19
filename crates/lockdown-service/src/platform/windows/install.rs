@@ -687,8 +687,10 @@ fn relax_service_dacl(scm: SC_HANDLE, name: &[u16]) -> bool {
 }
 
 /// Enable one privilege on this process's token; the uninstaller needs
-/// SeTakeOwnershipPrivilege to take the locked-down service object over.
-fn enable_privilege(name: &str) -> io::Result<()> {
+/// SeTakeOwnershipPrivilege to take the locked-down service object over (RT6W-01: the
+/// service enables SeDebugPrivilege at start, so a kill reaches a process whose user set
+/// an empty DACL on it).
+pub(crate) fn enable_privilege(name: &str) -> io::Result<()> {
     let mut token: windows_sys::Win32::Foundation::HANDLE = null_mut();
     if unsafe {
         OpenProcessToken(
