@@ -58,6 +58,8 @@ export struct BlockedRow {
 
 export struct StatusRow {
     locked: bool,
+    // A test block runs and nothing else locks.
+    testing: bool,
     trusted: string,
     time-ok: bool,
     time-label: string,
@@ -702,13 +704,13 @@ export component LockdownUI inherits Window {
                                 width: 10px;
                                 height: 10px;
                                 border-radius: 5px;
-                                background: root.status-row.locked ? Theme.accent : (root.status-row.time-ok ? Theme.ok : Theme.muted);
+                                background: root.status-row.locked || root.status-row.testing ? Theme.accent : (root.status-row.time-ok ? Theme.ok : Theme.muted);
                             }
                         }
                         VerticalLayout {
                             alignment: center;
                             Text {
-                                text: root.status-row.locked ? "Locked" : "Not locked";
+                                text: root.status-row.locked ? "Locked" : (root.status-row.testing ? "Test running" : "Not locked");
                                 font-size: 13px;
                                 font-weight: 600;
                                 color: Theme.text;
@@ -1303,7 +1305,7 @@ export component LockdownUI inherits Window {
                         clicked => { root.start-test(); }
                     }
                 }
-                Muted { text: "A block cannot be ended early. Test mode runs 5 to 10 minutes and you can cancel it, so you can try a list first."; }
+                Muted { text: "A block cannot be ended early. Test mode blocks the list for 5 to 10 minutes, with no breaks or allowance, and you can end it, so you can try a list first."; }
                 Rectangle { vertical-stretch: 1; }
             }
         }

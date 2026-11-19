@@ -68,6 +68,15 @@ impl Tab {
     }
 }
 
+/// "1 free minute" or "N free minutes".
+fn free_minutes(m: u32) -> String {
+    if m == 1 {
+        "1 free minute".to_string()
+    } else {
+        format!("{m} free minutes")
+    }
+}
+
 /// The tab titles in order (R42). The window holds them in its TabWidget; the test reads
 /// them here.
 #[cfg(test)]
@@ -406,9 +415,22 @@ impl AppVM {
     }
 
     /// The user pressed Yes, lock it: the waiting save goes out now.
+    /// A block that starts now opens the Status tab once the service takes it; a refusal
+    /// shows its words like any other change.
     pub fn confirm(&mut self) {
         if let Some(req) = self.pending.take() {
-            self.call(req);
+            let starts_now = match &req {
+                Request::Change {
+                    change: Change::StartNow { .. },
+                } => true,
+                Request::Change {
+                    change: Change::AddSchedule { schedule },
+                } => schedule.id.starts_with("now-"),
+                _ => false,
+            };
+            if self.send(req) && starts_now {
+                self.tab = Tab::Status;
+            }
         }
     }
 
@@ -518,17 +540,21 @@ impl AppVM {
         }
     }
 
-    fn send(&mut self, req: Request) {
+    /// Send one change; true when the service took it.
+    fn send(&mut self, req: Request) -> bool {
         // R22, R28: a change the service refuses shows its error in words. The refresh under
         // it clears the one-line message, so the refusal goes on after the refresh.
-        let refused = match self.call(req) {
-            Some(Response::Error { message }) => Some(message),
-            _ => None,
+        let (taken, refused) = match self.call(req) {
+            Some(Response::Error { message }) => (false, Some(message)),
+            Some(_) => (true, None),
+            None => (false, None),
         };
+        let down = self.message.clone().filter(|_| self.service_down);
         self.refresh();
-        if let Some(m) = refused {
+        if let Some(m) = refused.or(down) {
             self.message = Some(m);
         }
+        taken
     }
 
     /// Pull GetStatus (R34) and Recent (R3) and mirror them.
@@ -1138,7 +1164,10 @@ impl AppVM {
             1 => breaks_words(&self.work_min, &self.break_min),
             2 => match self.allowance_now() {
                 Some(m) => {
-                    format!(" Allowance: {m} free minutes to use in pieces, from the Status tab.")
+                    format!(
+                        " Allowance: {} to use in pieces, from the Status tab.",
+                        free_minutes(m)
+                    )
                 }
                 None => " Allowance: give the free minutes, 1 to 1440.".to_string(),
             },
@@ -1357,13 +1386,15 @@ impl AppVM {
         };
         let minutes = minutes.clamp(5, 10);
         let start = now_millis();
-        self.send(Request::Change {
+        if self.send(Request::Change {
             change: Change::StartTest {
                 list_id: list.id,
                 minutes,
                 id: format!("test-{start}"),
             },
-        });
+        }) {
+            self.tab = Tab::Status;
+        }
     }
 
     // ---- Schedules (R16, R18) ----
@@ -2818,6 +2849,72 @@ mod tests {
             vm.status.as_ref().unwrap().enforcing_ids,
             vec!["s1".to_string()]
         );
+    }
+
+    #[test]
+    fn ux_a_start_opens_the_status_tab() {
+        // Test mode: no confirm, the Status tab opens once the service takes it.
+        let mut vm = vm_with_time(state_one_list());
+        vm.tab = Tab::Start;
+        vm.start_test(5);
+        assert_eq!(vm.tab, Tab::Status);
+
+        // A real block: the tab stays until the confirm, then Status opens.
+        let mut vm = vm_with_time(state_one_list());
+        vm.tab = Tab::Start;
+        vm.set_preset(5);
+        vm.start_now();
+        assert_eq!(vm.tab, Tab::Start, "nothing moves before the confirm");
+        vm.confirm();
+        assert_eq!(vm.tab, Tab::Status);
+
+        // With an allowance the start is a schedule from now; it opens Status too.
+        let mut vm = vm_with_time(state_one_list());
+        vm.tab = Tab::Start;
+        vm.set_preset(5);
+        vm.set_allowance_min("1".into());
+        vm.start_now();
+        vm.confirm();
+        assert_eq!(vm.tab, Tab::Status);
+        assert_eq!(vm.state.schedules[0].allowance_min, Some(1));
+
+        // A cancelled confirm sends nothing and stays.
+        let mut vm = vm_with_time(state_one_list());
+        vm.tab = Tab::Start;
+        vm.start_now();
+        vm.cancel();
+        assert_eq!(vm.tab, Tab::Start);
+    }
+
+    #[test]
+    fn ux_a_refused_start_stays_and_says_why() {
+        let mut vm = vm_with_time(state_one_list());
+        vm.tab = Tab::Start;
+        {
+            let fake = vm
+                .backend
+                .as_any_mut()
+                .downcast_mut::<FakeBackend>()
+                .unwrap();
+            fake.refuse_changes = true;
+        }
+        vm.set_preset(5);
+        vm.start_now();
+        vm.confirm();
+        assert_eq!(vm.tab, Tab::Start, "a refused start does not open Status");
+        assert_eq!(
+            vm.message.as_deref(),
+            Some("a block is active or scheduled, so this is locked")
+        );
+    }
+
+    #[test]
+    fn ux_one_free_minute_reads_singular() {
+        let mut vm = vm_with_time(state_one_list());
+        vm.set_allowance_min("1".into());
+        assert!(vm.breaks_line().contains("1 free minute to use"));
+        vm.set_allowance_min("15".into());
+        assert!(vm.breaks_line().contains("15 free minutes to use"));
     }
 
     #[test]

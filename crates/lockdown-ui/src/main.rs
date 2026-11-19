@@ -593,8 +593,18 @@ fn store(app: &App, ui: &LockdownUI) {
         ),
         None => (false, false, "unknown yet".to_string(), false),
     };
+    let testing = !locked
+        && vm.status.as_ref().is_some_and(|st| {
+            st.enforcing_ids.iter().any(|id| {
+                st.state
+                    .schedules
+                    .iter()
+                    .any(|s| s.id == *id && s.test_mode && !s.cancelled)
+            })
+        });
     ui.set_status_row(StatusRow {
         locked,
+        testing,
         trusted: trusted.into(),
         time_ok,
         time_label: vm.time_words().into(),
