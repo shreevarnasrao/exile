@@ -57,7 +57,8 @@ use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_TERMINATE, PROCESS_VM_READ,
 };
 use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -254,6 +255,86 @@ impl WinPlatform {
         }
         self.cmdline_cache.insert(key, line.clone());
         line
+    }
+
+    /// RTF5: the current directory of process `pid`, read from its PEB, once per
+    /// (pid, creation time) like the cmdline cache; `None` when Windows does not answer.
+    fn process_cwd(&mut self, pid: u32) -> Option<String> {
+        let creation = process_creation(pid);
+        let key = (pid, creation);
+        if let Some(cwd) = self.cwd_cache.get(&key) {
+            return cwd.clone();
+        }
+        let cwd = read_process_cwd(pid);
+        if self.cwd_cache.len() >= 20_000 {
+            self.cwd_cache.clear();
+        }
+        self.cwd_cache.insert(key, cwd.clone());
+        cwd
+    }
+
+    /// RTF5: the existing regular files the command line names, resolved to absolute
+    /// paths. Each argument after argv[0], up to the first [`MAX_ARG_ARGS`], is one
+    /// candidate; an `--name=value` or `-X=value` option hands over its value, quotes
+    /// come off, and a relative path resolves against the PEB cwd read above; when
+    /// that read fails, the relative arguments of that process are skipped. A
+    /// candidate stays only when it exists and is a regular file; the process's own
+    /// exe is skipped. The hash comes from the same file cache the exe hash uses, and
+    /// only for files of at most 32 MiB; bigger files keep their path with no hash.
+    /// Paths dedupe (case-insensitive on Windows); at most [`MAX_ARG_FILES`] files
+    /// per process.
+    fn arg_files_from_cmdline(
+        &mut self,
+        pid: u32,
+        cmdline: &[String],
+        own_exe: &str,
+    ) -> Vec<ArgFile> {
+        let mut out: Vec<ArgFile> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        // The PEB cwd is read lazily, once, and only when a relative argument needs it.
+        let mut cwd: Option<String> = None;
+        for arg in cmdline.iter().skip(1).take(MAX_ARG_ARGS) {
+            let mut candidate = arg_value_of(arg);
+            if candidate.is_empty() {
+                continue;
+            }
+            if !is_absolute_windows(&candidate) {
+                if cwd.is_none() {
+                    cwd = self.process_cwd(pid);
+                }
+                // A relative argument with no readable cwd is skipped, not guessed.
+                let Some(base) = &cwd else { continue };
+                candidate = format!("{}\\{}", base.trim_end_matches('\\'), candidate);
+            }
+            if paths_equal_windows(&candidate, own_exe) {
+                continue; // the process's own exe is not its argument file
+            }
+            let dedupe = candidate.to_lowercase();
+            if seen.contains(&dedupe) {
+                continue;
+            }
+            let Ok(meta) = fs::metadata(&candidate) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            // Only a file of at most 32 MiB is hashed; a bigger one stays with no hash.
+            let sha256 = if meta.len() <= MAX_ARG_HASH_BYTES {
+                self.file_names(&candidate, pid).sha256
+            } else {
+                None
+            };
+            seen.push(dedupe);
+            out.push(ArgFile {
+                path: candidate,
+                sha256,
+            });
+            if out.len() >= MAX_ARG_FILES {
+                break;
+            }
+        }
+        out
     }
 }
 
@@ -893,7 +974,7 @@ fn read_process_cwd(pid: u32, creation: u64) -> Option<String> {
             (peb as usize + 0x20) as *const u8 as *const core::ffi::c_void,
             std::ptr::addr_of_mut!(params).cast(),
             std::mem::size_of::<*mut u8>(),
-            Some(std::ptr::null_mut()),
+            std::ptr::null_mut(),
         );
         if ok == FALSE || params.is_null() {
             CloseHandle(process);
@@ -907,7 +988,7 @@ fn read_process_cwd(pid: u32, creation: u64) -> Option<String> {
             (params as usize + 0x38) as *const u8 as *const core::ffi::c_void,
             std::ptr::addr_of_mut!(dos).cast(),
             std::mem::size_of::<UNICODE_STRING>(),
-            Some(std::ptr::null_mut()),
+            std::ptr::null_mut(),
         );
         if ok == FALSE || dos.Length == 0 || dos.Buffer.is_null() {
             CloseHandle(process);
@@ -919,10 +1000,10 @@ fn read_process_cwd(pid: u32, creation: u64) -> Option<String> {
             dos.Buffer as *const u8 as *const core::ffi::c_void,
             buf.as_mut_ptr().cast(),
             buf.len() * 2,
-            Some(std::ptr::null_mut()),
+            std::ptr::null_mut(),
         );
         let _ = CloseHandle(process);
-        if ok == 0 || ok == u32::MAX {
+        if ok == FALSE {
             return None;
         }
         Some(u16_to_string(&buf))
