@@ -762,7 +762,8 @@ fn wide_string(s: &str) -> Vec<u16> {
 /// RT6W-01: the pids whose failed `OpenProcess` line was already logged. A user can set an
 /// empty DACL on their own running process, so the kill call fails with ERROR_ACCESS_DENIED
 /// every 500 ms while the block runs; one line per pid keeps the log readable.
-static KILL_OPEN_LOGGED: Mutex<HashSet<u32>> = Mutex::new(HashSet::new());
+static KILL_OPEN_LOGGED: std::sync::LazyLock<Mutex<HashSet<u32>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// Log the first `OpenProcess` failure of `pid` (RT6W-01). The set is dropped once it
 /// passes [`KILL_LOG_CAP`] entries, so a stream of new pids cannot grow it for ever.
