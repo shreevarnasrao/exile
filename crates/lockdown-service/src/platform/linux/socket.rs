@@ -680,15 +680,12 @@ mod tests {
             stream
                 .set_read_timeout(Some(Duration::from_secs(10)))
                 .expect("the new client's read timeout sets");
-            match hello_answer(&mut stream, &token) {
-                Some(line) => {
-                    if let Ok(resp) = ipc::decode::<Response>(line.trim_end()) {
-                        if matches!(resp, Response::Ok) {
-                            break stream;
-                        }
+            if let Some(line) = hello_answer(&mut stream, &token) {
+                if let Ok(resp) = ipc::decode::<Response>(line.trim_end()) {
+                    if matches!(resp, Response::Ok) {
+                        break stream;
                     }
                 }
-                None => {}
             }
             assert!(
                 started.elapsed() < Duration::from_secs(40),
