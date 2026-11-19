@@ -1402,8 +1402,8 @@ mod tests {
         let arg = match arg {
             Some(a) => a,
             None => panic!(
-                "the relative arg did not resolve: arg_files={:?} cwd=None (dir={:?})",
-                row.arg_files, dir
+                "the relative arg did not resolve: arg_files={:?} cmdline={:?}",
+                row.arg_files, row.cmdline
             ),
         };
         let expected =
