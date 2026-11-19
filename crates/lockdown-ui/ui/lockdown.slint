@@ -200,9 +200,6 @@ component SideItem inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    touch := TouchArea {
-        clicked => { root.clicked(); }
-    }
     focus := FocusScope {
         key-pressed(e) => {
             if (e.text == " " || e.text == "\n") {
@@ -211,6 +208,9 @@ component SideItem inherits Rectangle {
             }
             return reject;
         }
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
     }
 }
 
@@ -276,9 +276,6 @@ component ChoiceCard inherits Rectangle {
             }
         }
     }
-    TouchArea {
-        clicked => { root.picked(); }
-    }
     fs := FocusScope {
         key-pressed(e) => {
             if (e.text == " " || e.text == "\n") {
@@ -287,6 +284,9 @@ component ChoiceCard inherits Rectangle {
             }
             return reject;
         }
+    }
+    TouchArea {
+        clicked => { root.picked(); }
     }
 }
 
@@ -312,9 +312,6 @@ component Pill inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    ta := TouchArea {
-        clicked => { root.clicked(); }
-    }
     pf := FocusScope {
         key-pressed(e) => {
             if (e.text == " " || e.text == "\n") {
@@ -323,6 +320,9 @@ component Pill inherits Rectangle {
             }
             return reject;
         }
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
     }
 }
 
@@ -351,10 +351,6 @@ component AccentButton inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    ta := TouchArea {
-        enabled: root.enabled;
-        clicked => { root.clicked(); }
-    }
     af := FocusScope {
         enabled: root.enabled;
         key-pressed(e) => {
@@ -364,6 +360,10 @@ component AccentButton inherits Rectangle {
             }
             return reject;
         }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
     }
 }
 
@@ -429,9 +429,6 @@ component ListPick inherits Rectangle {
             }
         }
     }
-    lt := TouchArea {
-        clicked => { root.clicked(); }
-    }
     lf := FocusScope {
         key-pressed(e) => {
             if (e.text == " " || e.text == "\n") {
@@ -440,6 +437,9 @@ component ListPick inherits Rectangle {
             }
             return reject;
         }
+    }
+    lt := TouchArea {
+        clicked => { root.clicked(); }
     }
 }
 
