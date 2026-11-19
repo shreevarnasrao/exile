@@ -109,8 +109,9 @@ pub struct WinPlatform {
     /// command line names a relative path; `None` when Windows does not answer.
     cwd_cache: HashMap<(u32, u64), Option<String>>,
     /// RTF5: SHA-256 of one arg file, keyed by (lowercased path, size, modified
-    /// time in ns). Block side only: a stale entry can only over-block, so no
-    /// per-process salt (R43) is needed.
+    /// time in ns). Block side only, so no per-process salt (R43). Known limit: a
+    /// file rewritten in place to the same size with its time set back keeps its
+    /// old hash; its path and name are still checked.
     arg_sha_cache: HashMap<(String, u64, u64), Option<String>>,
     /// RTF5: arg files are computed only while a block can act; `true` so a platform
     /// built directly and snapshotted (the unit tests) still reports arg files.
@@ -291,9 +292,9 @@ impl WinPlatform {
 
     /// RTF5: SHA-256 of one arg file of at most [`MAX_ARG_HASH_BYTES`], cached by
     /// (lowercased path, size, modified time in ns) so the second snapshot reads no
-    /// bytes. Block side only: a stale entry can only over-block, so no per-process
-    /// salt is needed, and no PE names or AccessCheck walk ([`Self::file_names`])
-    /// are spent on an arg file.
+    /// bytes. Block side only, so no per-process salt and no PE names or AccessCheck
+    /// walk ([`Self::file_names`]) are spent on an arg file. See the limit on the
+    /// field above.
     fn arg_file_sha256(&mut self, path: &str, size: u64, mtime_ns: u64) -> Option<String> {
         if size > MAX_ARG_HASH_BYTES {
             return None;
