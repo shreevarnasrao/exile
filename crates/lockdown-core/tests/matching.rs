@@ -44,6 +44,7 @@ fn proc(path: &str) -> ProcessInfo {
         file_user_writable: false,
         cmdline: Vec::new(),
         arg_files: Vec::new(),
+        arg_overflow: false,
     }
 }
 
@@ -69,6 +70,12 @@ fn writable(mut p: ProcessInfo) -> ProcessInfo {
 
 fn with_cmdline(mut p: ProcessInfo, args: &[&str]) -> ProcessInfo {
     p.cmdline = args.iter().map(|s| s.to_string()).collect();
+    p
+}
+
+/// RTF9 (RT6W-02): the arg-file scan of this process hit a size bound.
+fn overflow(mut p: ProcessInfo) -> ProcessInfo {
+    p.arg_overflow = true;
     p
 }
 
@@ -857,4 +864,38 @@ fn r30_multiprocess_and_no_window() {
         allow_entry_matches(&e, &bash, LIN),
         allow_entry_matches(&e, &bash_no_window, LIN)
     );
+}
+
+/// RTF9 (RT6W-02): when the arg-file scan hit a size bound, a block entry that
+/// matches nothing about the process still blocks it, and the allow rules never
+/// read the flag: an overflowed process is never allowed (R1).
+#[test]
+fn rtf9_overflow_blocks_and_never_allows() {
+    for os in [WIN, LIN] {
+        let p = proc(if os == WIN {
+            "C:\\Users\\bob\\Downloads\\game.exe"
+        } else {
+            "/home/bob/Downloads/game"
+        });
+        let e = sha(
+            entry(if os == WIN {
+                "C:\\Windows\\System32\\cmd.exe"
+            } else {
+                "/usr/bin/vim"
+            }),
+            "1111",
+        );
+        assert!(
+            !block_entry_matches(&e, &p, os),
+            "the control: the entry matches nothing"
+        );
+        assert!(
+            block_entry_matches(&e, &overflow(p.clone()), os),
+            "a locked scan bound hides a named file, so fail closed (RTF9)"
+        );
+        assert!(
+            !allow_entry_matches(&e, &overflow(p), os),
+            "arg_overflow never allows (R1)"
+        );
+    }
 }

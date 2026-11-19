@@ -143,6 +143,12 @@ pub fn block_entry_matches(
     os: Os,
     host_hashes: &[String],
 ) -> bool {
+    // RTF9 (RT6W-02): the arg-file scan hit a bound and cannot say whether the
+    // command line named a blocked file, so fail closed and block. Block side
+    // only; allow_entry_matches must never read this flag (R1).
+    if p.arg_overflow {
+        return true;
+    }
     if path_eq(&entry.path, &p.path, os) {
         return true;
     }

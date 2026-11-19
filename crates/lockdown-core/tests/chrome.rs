@@ -23,6 +23,7 @@ fn proc(path: &str, name: &str) -> ProcessInfo {
         file_user_writable: false,
         cmdline: Vec::new(),
         arg_files: Vec::new(),
+        arg_overflow: false,
     }
 }
 
