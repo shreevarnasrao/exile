@@ -75,6 +75,10 @@ const TIME_RETRY_MS: u64 = 5_000;
 const RUN_WAIT_HINT: Duration = Duration::from_secs(5);
 /// The UI binary the watchdog keeps alive (R36).
 const UI_EXE: &str = "lockdown.exe";
+/// RT7W-02: the wait between two tries to take the UI pipe name back.
+const PIPE_RETRY_MS: u64 = 2_000;
+/// RT7W-02: a pipe failure line runs at most once per minute (a squatter may sit for hours).
+const PIPE_LOG_EVERY: Duration = Duration::from_secs(60);
 
 /// The engine under one lock: the tick, the pipe handler, the watchdog and the SCM's stop
 /// check all share it.
@@ -326,7 +330,7 @@ fn spawn_workers(
     spawn_worker(Arc::clone(&left), {
         let engine = Arc::clone(&engine);
         let stop = Arc::clone(&stop);
-        move || pipe_loop(engine, stop, token)
+        move || pipe_loop(engine, stop, token, ipc::WINDOWS_PIPE)
     });
     spawn_worker(Arc::clone(&left), move || {
         watchdog_loop(engine, stop, install)
@@ -404,8 +408,12 @@ fn time_loop(engine: EngineRef, stop: Arc<AtomicBool>) {
     }
 }
 
-/// The UI pipe loop (R34): one shared engine behind the handler.
-fn pipe_loop(engine: EngineRef, stop: Arc<AtomicBool>, token: String) {
+/// The UI pipe loop (R34): one shared engine behind the handler. RT7W-02: a failed serve
+/// (a user process holding the pipe name keeps the first instance away from the service)
+/// does not end the loop for the rest of the boot any more: the loop logs, waits 2 s, and
+/// serves again until `stop`, so the UI gets its pipe back as soon as the squatter leaves.
+/// A failure is logged at most once a minute.
+fn pipe_loop(engine: EngineRef, stop: Arc<AtomicBool>, token: String, pipe_name: &str) {
     let handler_stop = Arc::clone(&stop);
     let handler: super::pipe::Handler = Arc::new(move |request| {
         let response = {
@@ -427,10 +435,30 @@ fn pipe_loop(engine: EngineRef, stop: Arc<AtomicBool>, token: String) {
         }
         response
     });
-    if let Err(err) = super::pipe::serve(ipc::WINDOWS_PIPE, token, handler, stop) {
-        // The pipe stays off; enforcement continues, and a reboot gives the UI its pipe
-        // back. A second listener on the name cannot take it over (R34).
-        eprintln!("[lockdownd] the UI pipe failed: {err}");
+    let mut last_log: Option<Instant> = None;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        // A fresh token and handler per try: serve takes them by value (RT7W-02).
+        match super::pipe::serve(
+            pipe_name,
+            token.clone(),
+            Arc::clone(&handler),
+            Arc::clone(&stop),
+        ) {
+            Ok(()) => return,
+            Err(err) => {
+                // The squatter may hold the name for hours; one line a minute is plenty.
+                if last_log.is_none_or(|t| t.elapsed() >= PIPE_LOG_EVERY) {
+                    eprintln!(
+                        "[lockdownd] the UI pipe failed, retrying every {PIPE_RETRY_MS} ms: {err}"
+                    );
+                    last_log = Some(Instant::now());
+                }
+            }
+        }
+        rest(&stop, PIPE_RETRY_MS);
     }
 }
 
@@ -711,5 +739,102 @@ mod tests {
             !any_schedule_alive(&e),
             "no trusted time: an old UntilRestart block is over"
         );
+    }
+
+    /// RT7W-02: a user process that holds the pipe name must not keep the UI's pipe down
+    /// for the rest of the boot. The squatter takes the name first; the retry loop serves
+    /// a Hello answer within 10 s of the squatter's leave, then stops.
+    #[test]
+    fn rt7w02_pipe_loop_serves_after_the_squatter_leaves() {
+        use std::io::{BufRead, BufReader, Write};
+
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_FIRST_PIPE_INSTANCE;
+        use windows_sys::Win32::System::Pipes::{
+            CreateNamedPipeW, PIPE_ACCESS_DUPLEX, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
+        };
+
+        // A unique test name, never the real ipc::WINDOWS_PIPE.
+        let name = format!(r"\\.\pipe\lockdown-test-{}", &super::pipe::new_token()[..16]);
+        let name_w: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // The squatter: a plain first pipe instance on the loop's name.
+        let squatter = unsafe {
+            CreateNamedPipeW(
+                name_w.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                65536,
+                65536,
+                0,
+                std::ptr::null(),
+            )
+        };
+        assert!(
+            !squatter.is_null() && squatter != INVALID_HANDLE_VALUE,
+            "the squatter holds the pipe name"
+        );
+
+        // The loop under test serves a real engine in a temp folder.
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let (store, load) = open_store(tmp.path());
+        let engine: EngineRef = Arc::new(Mutex::new(Engine::new(
+            WinPlatform::new(),
+            store,
+            load,
+            INSTALL,
+        )));
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let stop = Arc::clone(&stop);
+            let name = name.clone();
+            thread::spawn(move || pipe_loop(engine, stop, "loop-token".to_string(), &name));
+        }
+
+        // The squatter lets go after about 1 s; the next try takes the name back.
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(1000));
+            unsafe { CloseHandle(squatter) };
+        })
+        .join()
+        .expect("the squatter closes");
+
+        // Before the fix the single serve failure ended the loop for good, so no client
+        // ever connects: this is the assert that fails before the fix and passes after.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut file = loop {
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&name)
+            {
+                Ok(file) => break file,
+                Err(_) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the UI pipe never came back within 10 s of the squatter"
+                    );
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
+        };
+        let mut reader = BufReader::new(file.try_clone().expect("the pipe handle clones"));
+        file.write_all(
+            ipc::encode(&Request::Hello {
+                protocol: ipc::PROTOCOL,
+                token: "loop-token".to_string(),
+            })
+            .as_bytes(),
+        )
+        .expect("the hello is sent");
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("the answer is read");
+        assert_eq!(
+            ipc::decode::<Response>(line.trim_end()).expect("the answer decodes"),
+            Response::Ok,
+            "a client got a Hello answer from the loop"
+        );
+
+        stop.store(true, Ordering::SeqCst);
     }
 }
