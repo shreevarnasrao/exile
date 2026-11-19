@@ -80,6 +80,9 @@ const ARG_SPLIT_CHARS: &[char] = &['\'', '"', ';', '&', '|', '(', ')', '<', '>',
 /// RT4W-01: how many candidates one process's scan reads in total, whole-argument
 /// values and split pieces together; after this the scan of the process stops.
 const MAX_ARG_CANDIDATES: usize = 4096;
+/// L1 (RTF7 part 2): how many failed (empty) reads of one (pid, creation time) are
+/// tried before the empty line is cached — the first read plus the next two snapshots.
+const CMDLINE_FAIL_TRIES: u32 = 3;
 
 /// PE names and SHA-256 for one file, from a blizzard of version-resource reads, plus
 /// the `file_user_writable` answer computed for the process that this entry served (R43).
@@ -112,6 +115,9 @@ pub struct WinPlatform {
     /// R2: the read command line per (pid, creation time), so each process is
     /// read once.
     cmdline_cache: HashMap<(u32, u64), Vec<String>>,
+    /// L1 (RTF7 part 2): failed (empty) cmdline reads so far per (pid, creation
+    /// time); the 3rd failed read caches the empty line (see [`Self::cached_cmdline`]).
+    cmdline_fails: HashMap<(u32, u64), u32>,
     /// RTF5: the process cwd per (pid, creation time), read from its PEB when the
     /// command line names a relative path; `None` when Windows does not answer.
     cwd_cache: HashMap<(u32, u64), Option<String>>,
@@ -138,6 +144,7 @@ impl WinPlatform {
             write_cache: HashMap::new(),
             ancestor_cache: HashMap::new(),
             cmdline_cache: HashMap::new(),
+            cmdline_fails: HashMap::new(),
             cwd_cache: HashMap::new(),
             arg_sha_cache: HashMap::new(),
             arg_files_on: true,
@@ -266,9 +273,11 @@ impl WinPlatform {
 
     /// The command line of `pid`, read once per (pid, creation time): the cache key
     /// names the process instance, so a reused pid cannot inherit a stale line (R2).
-    /// Only a non-empty read is cached (L1): a failed first read stays uncached, so
-    /// the next tick reads the line again, and a line only OpenProcess cannot give
-    /// at first costs one retry per tick, never a blind process for life.
+    /// A successful (non-empty) read is cached at once (L1). A failed (empty) read
+    /// is retried on the next two snapshots only — a line a process is not giving
+    /// yet can appear a moment later — and after the 3rd failed read the empty line
+    /// is cached like a success, so a protected or system process costs three
+    /// OpenProcess attempts in total, not one per snapshot for as long as it lives.
     fn cached_cmdline(&mut self, pid: u32) -> Vec<String> {
         let key = (pid, process_creation(pid));
         if let Some(line) = self.cmdline_cache.get(&key) {
@@ -276,10 +285,17 @@ impl WinPlatform {
         }
         let line = process_open_cmdline(pid);
         if line.is_empty() {
-            return line;
+            let fails = self.cmdline_fails.entry(key).or_insert(0);
+            *fails += 1;
+            if *fails < CMDLINE_FAIL_TRIES {
+                return line;
+            }
+        } else {
+            self.cmdline_fails.remove(&key);
         }
         if self.cmdline_cache.len() >= 20_000 {
             self.cmdline_cache.clear();
+            self.cmdline_fails.clear();
         }
         self.cmdline_cache.insert(key, line.clone());
         line
