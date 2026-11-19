@@ -130,6 +130,9 @@ group_a() {
   "$FX/game-rn" 300 &                    chk A2 $! "control: renamed byte-copy of binary"
   cp "$FX/big.py" "$FX/big2.py"; chmod 755 "$FX/big2.py"
   "$FX/big2.py" &                        chk A3 $! "RT4L-01: renamed 34.75 MiB byte-copy (fresh entry)"
+  "$FX/mypy" "$FX/big2.py" &             chk A3b $! "lead: big copy through the in-scope python copy"
+  markers >/dev/null
+  env BASH_ENV="$FX/script.sh" "$FX/mybash" -c 'sleep 300' & chk A4b $! "lead: BASH_ENV through the in-scope bash copy"
   markers >/dev/null
   env BASH_ENV="$FX/script.sh" /bin/bash -c 'sleep 300' & chk A4 $! "RT4L-02: BASH_ENV=blocked script"
   env PYTHONSTARTUP="$FX/script.py" "$FX/mypy" -i & chk A5 $! "RT4L-02: PYTHONSTARTUP=blocked script"
