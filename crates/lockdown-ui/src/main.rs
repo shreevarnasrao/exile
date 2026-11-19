@@ -1,3 +1,4 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! lockdown: the Slint window of T16 (R34, R42, R50). It decides nothing: the view-model keeps the
 //! state, and the backend sends the `ipc::Request` values on the pipe. `--fake` picks the
 //! in-memory backend, for tests and screenshots; `--screenshot <dir>` saves one picture of each
