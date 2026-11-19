@@ -96,7 +96,8 @@ def startnow(lid, minutes=5):
 
 
 def status():
-    return call({"req": "get_status"})
+    r = call({"req": "get_status"})
+    return r.get("status", r)
 
 
 def wait_time(seconds=150):
