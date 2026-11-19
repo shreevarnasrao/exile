@@ -24,6 +24,21 @@ use crate::backend::{
 use crate::vm::{friendly, friendly_date, AppVM, CONFIRM_TEXT};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // R38: the service plus the UI must stay under 80 MB. On the Windows laptop (release
+    // lockdown.exe --fake, 19 Nov) the default OpenGL femtovg path took a working set of
+    // 68-74 MB and 297 ms CPU to start; winit-software took 22.5 MB and 47-62 ms. So the
+    // software renderer is the default. This runs before any Slint call, for the window and
+    // for --background and --screenshot alike. SLINT_BACKEND still wins when the user set it,
+    // and a failed select() only falls back to Slint's default; it never stops the start.
+    if std::env::var_os("SLINT_BACKEND").is_none() {
+        if let Err(e) = slint::BackendSelector::new()
+            .backend_name("winit")
+            .renderer_name("software")
+            .select()
+        {
+            eprintln!("slint: software renderer unavailable ({e}); using the default backend");
+        }
+    }
     let mut fake = false;
     let mut background = false;
     let mut screenshot: Option<PathBuf> = None;
