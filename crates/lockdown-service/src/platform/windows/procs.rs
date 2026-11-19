@@ -1369,11 +1369,16 @@ mod tests {
         let _ = child.wait();
         let _ = std::fs::remove_dir_all(&dir);
 
-        let arg = row
-            .arg_files
-            .iter()
-            .find(|a| a.path.eq_ignore_ascii_case(&script.to_string_lossy()))
-            .expect("the relative arg resolved to the absolute temp path");
+        let arg = row.arg_files.iter().find(|a| {
+            a.path.eq_ignore_ascii_case(&script.to_string_lossy())
+        });
+        let arg = match arg {
+            Some(a) => a,
+            None => panic!(
+                "the relative arg did not resolve: arg_files={:?} cwd=None (dir={:?})",
+                row.arg_files, dir
+            ),
+        };
         let expected =
             file_sha256(&script.to_string_lossy()).expect("the temp file of 5 bytes hashes");
         assert_eq!(
