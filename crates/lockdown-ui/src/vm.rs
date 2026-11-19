@@ -295,6 +295,8 @@ pub struct AppVM {
     /// The apps of the enforcing allow lists (R32): label and entry, in status order.
     pub enforcing_apps: Vec<(String, AppEntry)>,
     pub message: Option<String>,
+    /// True when this process shows the OS notifications (notices::claim_os_notices).
+    pub os_notices: bool,
     pending: Option<Request>,
 }
 
@@ -375,6 +377,7 @@ impl AppVM {
             service_down: false,
             enforcing_apps: Vec::new(),
             message: None,
+            os_notices: false,
             pending: None,
         }
     }
@@ -560,7 +563,9 @@ impl AppVM {
     /// One notice line (R14): an OS notification and a line in the Status tab. The tab keeps
     /// the last lines, oldest first.
     pub fn push_notice(&mut self, line: String) {
-        crate::notices::show_os_notice(&line);
+        if self.os_notices {
+            crate::notices::show_os_notice(&line);
+        }
         self.notice_lines.push(line);
         if self.notice_lines.len() > 8 {
             self.notice_lines.remove(0);

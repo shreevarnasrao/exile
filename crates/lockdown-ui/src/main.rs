@@ -74,6 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let state = if fake { demo_state() } else { State::default() };
     let app = Rc::new(RefCell::new(AppVM::new(backend, state)));
+    app.borrow_mut().os_notices = notices::claim_os_notices();
     let ui = LockdownUI::new()?;
     store(&app, &ui);
     wire(&app, &ui);
@@ -112,6 +113,7 @@ fn run_background(fake: bool) -> Result<(), Box<dyn std::error::Error>> {
         Box::new(PipeBackend::new())
     };
     let mut vm = AppVM::new(backend, State::default());
+    vm.os_notices = notices::claim_os_notices();
     loop {
         vm.poll();
         std::thread::sleep(std::time::Duration::from_secs(2));
@@ -396,7 +398,7 @@ fn store(app: &App, ui: &LockdownUI) {
                 let n = l.apps.len();
                 ListRow {
                     name: name.into(),
-                    kind: format!("{kind} list · {n} app{}", if n == 1 { "" } else { "s" }).into(),
+                    kind: format!("{kind} list, {n} app{}", if n == 1 { "" } else { "s" }).into(),
                 }
             })
             .collect::<Vec<ListRow>>(),

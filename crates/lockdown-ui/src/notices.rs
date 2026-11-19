@@ -100,6 +100,32 @@ pub fn notices(prev: &Status, next: &Status, settings: &Settings) -> Vec<String>
     out
 }
 
+/// True when this process shows the OS notifications. The `--background` process starts
+/// at sign-in and an open window polls too; each would show the same notice. The first
+/// process that claims the name keeps it until it ends; a failed claim shows notices (a
+/// double notice beats none).
+pub fn claim_os_notices() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let name: Vec<u16> = "Local\\LockdownNotices"
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        // SAFETY: the name is NUL-terminated; null attributes give the default security.
+        // The handle stays open for the life of the process on purpose: it is the claim.
+        let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if h.is_null() {
+            return true;
+        }
+        // SAFETY: GetLastError reads this thread's last error, set by CreateMutexW.
+        unsafe { GetLastError() != ERROR_ALREADY_EXISTS }
+    }
+    #[cfg(not(windows))]
+    true
+}
+
 /// One OS notification, fire and forget on its own thread: `show` can block on the desktop
 /// daemon and the poll must not. A headless system answers an error that is dropped on
 /// purpose; the Status tab always shows the line (R14).

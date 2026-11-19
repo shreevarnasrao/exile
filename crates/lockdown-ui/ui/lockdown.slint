@@ -150,39 +150,54 @@ component FieldRow inherits HorizontalLayout {
     @children
 }
 
-// One nav item: Tab reaches it, Space or Enter opens it, the accent line marks the open page.
-component NavItem inherits Rectangle {
+// One sidebar item: Tab reaches it, Space or Enter opens it; the open page is tinted. A step
+// number shows for the four steps of a new block.
+component SideItem inherits Rectangle {
     in property <string> label;
+    in property <string> step;
     in property <bool> selected;
     callback clicked();
     accessible-role: tab;
     accessible-label: label;
     accessible-item-selected: selected;
     accessible-action-default => { root.clicked(); }
-    min-width: txt.preferred-width + 24px;
-    height: 40px;
-    background: touch.has-hover && !selected ? Theme.accent-soft.with-alpha(0.5) : transparent;
+    height: 36px;
+    vertical-stretch: 0;
     border-radius: 6px;
-    txt := Text {
-        text: root.label;
-        font-size: 14px;
-        font-weight: root.selected ? 600 : 400;
-        color: root.selected ? Theme.accent-strong : Theme.muted;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    Rectangle {
-        y: parent.height - 3px;
-        height: 3px;
-        x: 8px;
-        width: parent.width - 16px;
-        border-radius: 1.5px;
-        background: root.selected ? Theme.accent : transparent;
-    }
-    if focus.has-focus: Rectangle {
-        border-color: Theme.accent;
-        border-width: 1px;
-        border-radius: 6px;
+    background: selected ? Theme.accent-soft : (touch.has-hover ? Theme.page : transparent);
+    border-color: focus.has-focus ? Theme.accent : transparent;
+    border-width: 1px;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            width: 20px;
+            if root.step != "": Rectangle {
+                width: 20px;
+                height: 20px;
+                border-radius: 10px;
+                background: root.selected ? Theme.accent : transparent;
+                border-width: 1px;
+                border-color: root.selected ? Theme.accent : Theme.muted;
+                Text {
+                    text: root.step;
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: root.selected ? Theme.on-accent : Theme.muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: 14px;
+            font-weight: root.selected ? 600 : 400;
+            color: root.selected ? Theme.accent-strong : Theme.text;
+            vertical-alignment: center;
+        }
     }
     touch := TouchArea {
         clicked => { root.clicked(); }
@@ -196,6 +211,15 @@ component NavItem inherits Rectangle {
             return reject;
         }
     }
+}
+
+// A section of a quiet page: its rows, then a hairline under them.
+component Section inherits VerticalLayout {
+    spacing: 8px;
+    padding-bottom: 8px;
+    vertical-stretch: 0;
+    @children
+    Rule { }
 }
 
 // A radio card: a choice with a title and one line of help. Tab reaches it; Space picks it.
@@ -427,9 +451,9 @@ component SchedCell inherits Text {
 
 export component LockdownUI inherits Window {
     title: "Lockdown";
-    preferred-width: 920px;
+    preferred-width: 980px;
     preferred-height: 680px;
-    min-width: 720px;
+    min-width: 780px;
     min-height: 520px;
     background: Theme.page;
 
@@ -581,49 +605,56 @@ export component LockdownUI inherits Window {
     callback confirm();
     callback cancel();
 
+    function go(i: int) {
+        root.tab-index = i;
+        root.tab-picked(i);
+    }
+
     function open-date(target: string) {
         root.date-target = target;
         date-popup.show();
     }
 
-    VerticalLayout {
+    HorizontalLayout {
         spacing: 0px;
 
-        // The header: the wordmark, the lock state, and the nav row.
+        // The sidebar: the wordmark, the pages in the R42 order, and the lock state. The four
+        // steps of a new block (Lists, Duration, Breaks, Start) carry their step numbers.
         Rectangle {
+            width: 212px;
             background: Theme.header;
-            vertical-stretch: 0;
             VerticalLayout {
-                padding-left: 20px;
-                padding-right: 20px;
-                padding-top: 12px;
-                spacing: 6px;
+                padding: 12px;
+                spacing: 2px;
                 HorizontalLayout {
+                    height: 48px;
                     spacing: 10px;
-                    height: 32px;
-                    Rectangle {
-                        width: 28px;
-                        height: 28px;
-                        y: 2px;
-                        border-radius: 7px;
-                        background: Theme.accent;
-                        // A padlock drawn from two shapes: the shackle and the body.
+                    padding-left: 6px;
+                    VerticalLayout {
+                        alignment: center;
                         Rectangle {
-                            x: 9px;
-                            y: 5px;
-                            width: 10px;
-                            height: 10px;
-                            border-radius: 5px;
-                            border-width: 2px;
-                            border-color: Theme.on-accent;
-                        }
-                        Rectangle {
-                            x: 6px;
-                            y: 12px;
-                            width: 16px;
-                            height: 11px;
-                            border-radius: 2px;
-                            background: Theme.on-accent;
+                            width: 28px;
+                            height: 28px;
+                            border-radius: 7px;
+                            background: Theme.accent;
+                            // A padlock from two shapes: the shackle and the body.
+                            Rectangle {
+                                x: 8px;
+                                y: 4px;
+                                width: 12px;
+                                height: 12px;
+                                border-radius: 6px;
+                                border-width: 2px;
+                                border-color: Theme.on-accent;
+                            }
+                            Rectangle {
+                                x: 6px;
+                                y: 12px;
+                                width: 16px;
+                                height: 11px;
+                                border-radius: 2px;
+                                background: Theme.on-accent;
+                            }
                         }
                     }
                     Text {
@@ -633,46 +664,69 @@ export component LockdownUI inherits Window {
                         color: Theme.text;
                         vertical-alignment: center;
                     }
-                    Rectangle { }
-                    // The lock state pill.
-                    Rectangle {
-                        height: 26px;
-                        y: 3px;
-                        width: pill.preferred-width + 28px;
-                        border-radius: 13px;
-                        background: root.status-row.locked ? Theme.accent-soft : Theme.page;
-                        border-color: Theme.line;
-                        border-width: 1px;
-                        Rectangle {
-                            x: 10px;
-                            width: 8px;
-                            height: 8px;
-                            border-radius: 4px;
-                            background: root.status-row.locked ? Theme.accent : (root.status-row.time-ok ? Theme.ok : Theme.muted);
+                }
+                Rectangle { height: 8px; }
+                SideItem { label: "Settings"; selected: root.tab-index == 0; clicked => { root.go(0); } }
+                Rectangle { height: 14px; }
+                Text {
+                    text: "New block";
+                    font-size: 12px;
+                    color: Theme.muted;
+                    vertical-stretch: 0;
+                }
+                Rectangle { height: 4px; }
+                SideItem { step: "1"; label: "Lists"; selected: root.tab-index == 1; clicked => { root.go(1); } }
+                SideItem { step: "2"; label: "Duration"; selected: root.tab-index == 2; clicked => { root.go(2); } }
+                SideItem { step: "3"; label: "Breaks"; selected: root.tab-index == 3; clicked => { root.go(3); } }
+                SideItem { step: "4"; label: "Start"; selected: root.tab-index == 4; clicked => { root.go(4); } }
+                Rectangle { height: 14px; }
+                SideItem { label: "Schedules"; selected: root.tab-index == 5; clicked => { root.go(5); } }
+                SideItem { label: "Status"; selected: root.tab-index == 6; clicked => { root.go(6); } }
+                Rectangle { vertical-stretch: 1; }
+                // The lock state, in words.
+                Rectangle {
+                    border-radius: 8px;
+                    background: root.status-row.locked ? Theme.accent-soft : Theme.page;
+                    height: 52px;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 10px;
+                                height: 10px;
+                                border-radius: 5px;
+                                background: root.status-row.locked ? Theme.accent : (root.status-row.time-ok ? Theme.ok : Theme.muted);
+                            }
                         }
-                        pill := Text {
-                            x: 22px;
-                            text: root.status-row.locked ? "Locked" : (root.status-row.time-ok ? "Not locked" : "Waiting for time");
-                            font-size: 12px;
-                            color: Theme.text;
-                            vertical-alignment: center;
+                        VerticalLayout {
+                            alignment: center;
+                            Text {
+                                text: root.status-row.locked ? "Locked" : "Not locked";
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: Theme.text;
+                            }
+                            Text {
+                                text: root.status-row.time-label;
+                                font-size: 11px;
+                                color: Theme.muted;
+                                overflow: elide;
+                            }
                         }
                     }
                 }
-                HorizontalLayout {
-                    spacing: 2px;
-                    alignment: start;
-                    NavItem { label: "Settings"; selected: root.tab-index == 0; clicked => { root.tab-index = 0; root.tab-picked(0); } }
-                    NavItem { label: "Lists"; selected: root.tab-index == 1; clicked => { root.tab-index = 1; root.tab-picked(1); } }
-                    NavItem { label: "Duration"; selected: root.tab-index == 2; clicked => { root.tab-index = 2; root.tab-picked(2); } }
-                    NavItem { label: "Breaks"; selected: root.tab-index == 3; clicked => { root.tab-index = 3; root.tab-picked(3); } }
-                    NavItem { label: "Start"; selected: root.tab-index == 4; clicked => { root.tab-index = 4; root.tab-picked(4); } }
-                    NavItem { label: "Schedules"; selected: root.tab-index == 5; clicked => { root.tab-index = 5; root.tab-picked(5); } }
-                    NavItem { label: "Status"; selected: root.tab-index == 6; clicked => { root.tab-index = 6; root.tab-picked(6); } }
-                }
             }
         }
-        Rule { }
+        Rectangle {
+            width: 1px;
+            background: Theme.line;
+        }
+
+    VerticalLayout {
+        spacing: 0px;
 
         // The pipe banner (R37): the window keeps working while the service is down.
         if root.service-text != "": Rectangle {
@@ -698,7 +752,7 @@ export component LockdownUI inherits Window {
                 if root.service-locked: Banner {
                     text: "A block is active or scheduled, so the looser switches wait until every block ends.";
                 }
-                Card {
+                Section {
                     Heading { text: "Preferences"; }
                     CheckBox {
                         text: "Use the 24-hour clock";
@@ -706,7 +760,7 @@ export component LockdownUI inherits Window {
                         toggled => { root.save-settings(); }
                     }
                 }
-                Card {
+                Section {
                     Heading { text: "Blocking"; }
                     FieldRow {
                         label: "Blocked apps";
@@ -737,7 +791,7 @@ export component LockdownUI inherits Window {
                         toggled => { root.save-settings(); }
                     }
                 }
-                Card {
+                Section {
                     Heading { text: "Chrome"; }
                     Muted {
                         text: "Lockdown always blocks Chrome during a block, except the installs you allow here.";
@@ -777,7 +831,7 @@ export component LockdownUI inherits Window {
                         }
                     }
                 }
-                Card {
+                Section {
                     Heading { text: "Notifications"; }
                     CheckBox { text: "When a block starts"; checked <=> root.notify-block-start; toggled => { root.save-settings(); } }
                     CheckBox { text: "When a block ends"; checked <=> root.notify-block-end; toggled => { root.save-settings(); } }
@@ -1198,8 +1252,23 @@ export component LockdownUI inherits Window {
                     }
                     Rectangle { }
                 }
-                Card {
-                    Heading { text: root.start-heading; }
+                // The one bold element of the window: what the click will hold, in plain words.
+                Rectangle {
+                    background: Theme.accent-soft;
+                    border-color: Theme.accent;
+                    border-width: 2px;
+                    border-radius: 14px;
+                    vertical-stretch: 0;
+                    VerticalLayout {
+                    padding: 22px;
+                    spacing: 10px;
+                    Text {
+                        text: root.start-heading;
+                        font-size: 22px;
+                        font-weight: 700;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
                     if root.start-apps.length == 0: Muted { text: "The list has no apps yet."; }
                     for a in root.start-apps: HorizontalLayout {
                         spacing: 8px;
@@ -1213,8 +1282,9 @@ export component LockdownUI inherits Window {
                         Body { text: a; }
                     }
                     Rule { }
-                    Body { text: root.start-until; font-weight: 600; }
+                    Text { text: root.start-until; font-size: 18px; font-weight: 600; color: Theme.accent-strong; wrap: word-wrap; }
                     Body { text: root.start-breaks; color: Theme.muted; }
+                    }
                 }
                 HorizontalLayout {
                     spacing: 8px;
@@ -1400,7 +1470,7 @@ export component LockdownUI inherits Window {
                     text: root.status-row.locked-text;
                     tint: Theme.accent-soft;
                 }
-                Card {
+                Section {
                     HorizontalLayout {
                         spacing: 8px;
                         Rectangle {
@@ -1410,10 +1480,10 @@ export component LockdownUI inherits Window {
                             border-radius: 5px;
                             background: root.status-row.time-ok ? Theme.ok : Theme.muted;
                         }
-                        Body { text: root.status-row.time-label + " · " + root.status-row.trusted + " IST"; }
+                        Body { text: root.status-row.time-label + ". The time now: " + root.status-row.trusted + " IST."; }
                     }
                 }
-                Card {
+                Section {
                     Heading { text: "Active now"; }
                     if root.block-rows.length == 0: Muted { text: "Nothing is blocked now."; }
                     for row in root.block-rows: HorizontalLayout {
@@ -1433,13 +1503,13 @@ export component LockdownUI inherits Window {
                         Text { text: row.left; width: 120px; font-size: 14px; color: Theme.text; horizontal-alignment: right; vertical-alignment: center; }
                     }
                 }
-                if root.allow-rows.length > 0: Card {
+                if root.allow-rows.length > 0: Section {
                     Heading { text: "Allowance"; }
                     for a[i] in root.allow-rows: HorizontalLayout {
                         spacing: 8px;
                         min-height: 36px;
                         Text { text: a.name; font-size: 14px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
-                        Text { text: a.running ? "free now · " + a.left : a.left; font-size: 14px; color: a.running ? Theme.ok : Theme.muted; vertical-alignment: center; }
+                        Text { text: a.running ? "Free now, " + a.left : a.left; font-size: 14px; color: a.running ? Theme.ok : Theme.muted; vertical-alignment: center; }
                         Rectangle { }
                         if !a.running: AccentButton {
                             text: "Use allowance";
@@ -1452,12 +1522,12 @@ export component LockdownUI inherits Window {
                         }
                     }
                 }
-                Card {
+                Section {
                     Heading { text: "Scheduled"; }
                     if root.scheduled-next.length == 0: Muted { text: "Nothing is scheduled."; }
                     for line in root.scheduled-next: Body { text: line; }
                 }
-                Card {
+                Section {
                     Heading { text: "Recently blocked"; }
                     if root.blocked-rows.length == 0: Muted { text: "Lockdown has not blocked an app since it started."; }
                     for b in root.blocked-rows: HorizontalLayout {
@@ -1472,7 +1542,7 @@ export component LockdownUI inherits Window {
                         Text { text: b.at; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
                     }
                 }
-                if root.enforcing-apps.length > 0: Card {
+                if root.enforcing-apps.length > 0: Section {
                     Heading { text: "Restart a frozen app"; }
                     Muted { text: "If an allowed app stops answering, restart it here."; }
                     for a[i] in root.enforcing-apps: HorizontalLayout {
@@ -1483,7 +1553,7 @@ export component LockdownUI inherits Window {
                         Button { text: "Restart"; clicked => { root.restart-app(i); } }
                     }
                 }
-                Card {
+                Section {
                     Heading { text: "Notices"; }
                     if root.notice-text != "": Body { text: root.notice-text; color: Theme.muted; }
                     if root.notice-text == "": Muted { text: "No notices yet."; }
@@ -1523,16 +1593,18 @@ export component LockdownUI inherits Window {
                 padding-bottom: 12px;
                 spacing: 8px;
                 if root.tab-index >= 2: Button {
-                    text: root.tab-index == 2 ? "‹ Change list" : (root.tab-index == 3 ? "‹ Change duration" : "‹ Change breaks");
+                    text: root.tab-index == 2 ? "Change list" : (root.tab-index == 3 ? "Change duration" : "Change breaks");
                     clicked => { root.tab-index = root.tab-index - 1; root.tab-picked(root.tab-index); }
                 }
                 Rectangle { }
                 if root.tab-index <= 3: AccentButton {
-                    text: root.tab-index == 1 ? "Continue to duration ›" : (root.tab-index == 2 ? "Continue to breaks ›" : "Continue to start ›");
+                    text: root.tab-index == 1 ? "Continue to duration" : (root.tab-index == 2 ? "Continue to breaks" : "Continue to start");
                     clicked => { root.tab-index = root.tab-index + 1; root.tab-picked(root.tab-index); }
                 }
             }
         }
+    }
+
     }
 
     date-popup := DatePickerPopup {
