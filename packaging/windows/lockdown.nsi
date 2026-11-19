@@ -43,6 +43,8 @@ RequestExecutionLevel admin
 !include "MUI2.nsh"
 
 !define MUI_ABORTWARNING
+!define MUI_ICON "${__FILEDIR__}/lockdown.ico"
+!define MUI_UNICON "${__FILEDIR__}/lockdown.ico"
 !define MUI_WELCOMEPAGE_TITLE "Lockdown ${VERSION}"
 !define MUI_WELCOMEPAGE_TEXT "This installer is not signed. Windows SmartScreen may warn you.$\r$\n$\r$\nLockdown blocks apps you choose on a schedule. It installs a Windows service, so it needs administrator rights.$\r$\n$\r$\nClick Next to continue."
 !define MUI_TEXT_ABORT_TITLE "Install aborted"

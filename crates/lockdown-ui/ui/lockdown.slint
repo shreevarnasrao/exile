@@ -37,6 +37,7 @@ export struct BlockRow {
     ends: string,
     left: string,
     in-break: bool,
+    is-test: bool,
 }
 
 // One allowance row of the Status tab: the block, the time left, whether a piece runs now,
@@ -451,6 +452,7 @@ component SchedCell inherits Text {
 
 export component LockdownUI inherits Window {
     title: "Lockdown";
+    icon: @image-url("assets/lockdown-icon.png");
     preferred-width: 980px;
     preferred-height: 680px;
     min-width: 780px;
@@ -601,6 +603,7 @@ export component LockdownUI inherits Window {
     callback start-end-time-changed(string);
     callback date-picked(string, int, int, int);
     callback start-allowance(int);
+    callback end-test();
     callback stop-allowance(int);
     callback confirm();
     callback cancel();
@@ -1490,6 +1493,14 @@ export component LockdownUI inherits Window {
                         spacing: 8px;
                         min-height: 32px;
                         Text { text: row.name; font-size: 14px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+                        if row.is-test: Rectangle {
+                            width: 44px;
+                            height: 22px;
+                            y: 5px;
+                            border-radius: 11px;
+                            background: Theme.warn-soft;
+                            Text { text: "Test"; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                        }
                         if row.in-break: Rectangle {
                             width: 70px;
                             height: 22px;
@@ -1501,6 +1512,10 @@ export component LockdownUI inherits Window {
                         Rectangle { }
                         Text { text: row.ends == "" ? "" : "until " + row.ends; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
                         Text { text: row.left; width: 120px; font-size: 14px; color: Theme.text; horizontal-alignment: right; vertical-alignment: center; }
+                        if row.is-test: Button {
+                            text: "End test";
+                            clicked => { root.end-test(); }
+                        }
                     }
                 }
                 if root.allow-rows.length > 0: Section {

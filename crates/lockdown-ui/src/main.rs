@@ -75,6 +75,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = if fake { demo_state() } else { State::default() };
     let app = Rc::new(RefCell::new(AppVM::new(backend, state)));
     app.borrow_mut().os_notices = notices::claim_os_notices();
+    {
+        // The window opens on Status while a block runs, else on its first step.
+        let mut vm = app.borrow_mut();
+        vm.refresh();
+        let running = vm
+            .status
+            .as_ref()
+            .is_some_and(|st| !st.enforcing_ids.is_empty() || !st.in_break_ids.is_empty());
+        let tab = if running {
+            6
+        } else if vm.state.lists.is_empty() {
+            1
+        } else {
+            4
+        };
+        vm.open_tab(tab);
+    }
     let ui = LockdownUI::new()?;
     store(&app, &ui);
     wire(&app, &ui);
@@ -611,6 +628,7 @@ fn store(app: &App, ui: &LockdownUI) {
                 ends: ends.into(),
                 left: left.into(),
                 in_break: st.in_break_ids.iter().any(|bid| bid == *id),
+                is_test: sc.test_mode,
             });
         }
         // The scheduled rows (issue 8): the next start of every schedule that is not holding
@@ -943,6 +961,7 @@ fn wire(app: &App, ui: &LockdownUI) {
             store(&app, &ui);
         }
     });
+    ui.on_end_test(on0(app, ui, |vm, _ui| vm.end_tests()));
     ui.on_start_allowance(on1_i32(app, ui, |vm, _ui, i| {
         vm.start_allowance(i.clamp(0, 1000) as usize)
     }));

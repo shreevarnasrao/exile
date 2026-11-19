@@ -1516,6 +1516,22 @@ impl AppVM {
         }
     }
 
+    /// End test: every running Test-mode block ends now (R31: a test can always be ended).
+    pub fn end_tests(&mut self) {
+        let ids: Vec<String> = self
+            .state
+            .schedules
+            .iter()
+            .filter(|s| s.test_mode && !s.cancelled)
+            .map(|s| s.id.clone())
+            .collect();
+        for id in ids {
+            self.send(Request::Change {
+                change: Change::CancelTest { id },
+            });
+        }
+    }
+
     // ---- allowance (Status tab) ----
 
     /// One row per enforcing block with an allowance: the list's name, the minutes left and
@@ -2786,5 +2802,32 @@ mod tests {
             vm.status.as_ref().unwrap().enforcing_ids,
             vec!["s1".to_string()]
         );
+    }
+
+    #[test]
+    fn ux_end_test_cancels_running_tests_only() {
+        let mut vm = vm_with_time(state_one_list());
+        vm.start_test(5);
+        assert_eq!(vm.state.schedules.len(), 1);
+        assert!(vm.state.schedules[0].test_mode);
+        vm.end_tests();
+        assert!(vm.state.schedules[0].cancelled, "the test block ended");
+        let cancels = vm
+            .backend
+            .as_any_mut()
+            .downcast_ref::<FakeBackend>()
+            .unwrap()
+            .sent
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r,
+                    Request::Change {
+                        change: Change::CancelTest { .. }
+                    }
+                )
+            })
+            .count();
+        assert_eq!(cancels, 1);
     }
 }
