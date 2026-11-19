@@ -47,14 +47,29 @@ const _: () = assert!(
 /// is on (R14); the event is emitted either way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    BlockStarted { id: String },
-    BlockEnded { id: String },
-    BreakStarted { id: String },
-    BreakEnded { id: String },
-    AllowanceStarted { id: String },
-    AllowanceEnded { id: String },
+    BlockStarted {
+        id: String,
+    },
+    BlockEnded {
+        id: String,
+    },
+    BreakStarted {
+        id: String,
+    },
+    BreakEnded {
+        id: String,
+    },
+    AllowanceStarted {
+        id: String,
+    },
+    AllowanceEnded {
+        id: String,
+    },
     /// An app was closed or minimized (part 2). One per pid, at its first close.
-    AppBlocked { name: String, path: String },
+    AppBlocked {
+        name: String,
+        path: String,
+    },
     TimeSynced,
     Tampered,
 }
