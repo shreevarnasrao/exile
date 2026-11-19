@@ -396,11 +396,7 @@ fn store(app: &App, ui: &LockdownUI) {
                 let n = l.apps.len();
                 ListRow {
                     name: name.into(),
-                    kind: format!(
-                        "{kind} list · {n} app{}",
-                        if n == 1 { "" } else { "s" }
-                    )
-                    .into(),
+                    kind: format!("{kind} list · {n} app{}", if n == 1 { "" } else { "s" }).into(),
                 }
             })
             .collect::<Vec<ListRow>>(),
@@ -457,7 +453,10 @@ fn store(app: &App, ui: &LockdownUI) {
     );
     // The rename field holds the list's name; it is filled again only when the chosen list
     // changes, so the poll never wipes what the user types.
-    let chosen = vm.selected_list().map(|l| l.name.clone()).unwrap_or_default();
+    let chosen = vm
+        .selected_list()
+        .map(|l| l.name.clone())
+        .unwrap_or_default();
     if ui.get_chosen_name().as_str() != chosen {
         ui.set_rename_text(chosen.clone().into());
         ui.set_chosen_name(chosen.into());

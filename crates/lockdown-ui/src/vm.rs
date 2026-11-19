@@ -228,7 +228,6 @@ pub fn start_summary(
     }
 }
 
-
 /// The view-model the window reads. The backend stays private: a save request is not sent
 /// outside the confirm flow (R19).
 pub struct AppVM {
@@ -1117,9 +1116,9 @@ impl AppVM {
         match self.break_mode {
             1 => breaks_words(&self.work_min, &self.break_min),
             2 => match self.allowance_now() {
-                Some(m) => format!(
-                    " Allowance: {m} free minutes to use in pieces, from the Status tab."
-                ),
+                Some(m) => {
+                    format!(" Allowance: {m} free minutes to use in pieces, from the Status tab.")
+                }
                 None => " Allowance: give the free minutes, 1 to 1440.".to_string(),
             },
             _ => " Breaks: none.".to_string(),
@@ -1618,7 +1617,9 @@ pub fn app_label(name: &str) -> String {
 /// The label of one list row: the product name when the PE file gives one, else app_label.
 pub fn entry_label(e: &AppEntry) -> String {
     match e.product_name.as_deref().map(str::trim) {
-        Some(p) if !p.is_empty() && !p.eq_ignore_ascii_case("Microsoft® Windows® Operating System") => {
+        Some(p)
+            if !p.is_empty() && !p.eq_ignore_ascii_case("Microsoft® Windows® Operating System") =>
+        {
             p.to_string()
         }
         _ => app_label(&e.name),
@@ -2575,7 +2576,9 @@ mod tests {
         vm.confirm();
         assert!(matches!(
             last_sent(&mut vm),
-            Some(Request::Change { change: Change::StartNow { minutes: 30, .. } })
+            Some(Request::Change {
+                change: Change::StartNow { minutes: 30, .. }
+            })
         ));
 
         // Pomodoro: the same timer goes out as a schedule that carries the breaks.
@@ -2585,13 +2588,20 @@ mod tests {
         assert!(vm.trusted_now().is_some(), "the fake answers a trusted now");
         vm.start_now();
         vm.confirm();
-        let Some(Request::Change { change: Change::AddSchedule { schedule } }) = last_sent(&mut vm)
+        let Some(Request::Change {
+            change: Change::AddSchedule { schedule },
+        }) = last_sent(&mut vm)
         else {
             panic!("Pomodoro sends AddSchedule");
         };
-        assert_eq!(schedule.breaks.map(|b| (b.work_min, b.break_min)), Some((25, 5)));
+        assert_eq!(
+            schedule.breaks.map(|b| (b.work_min, b.break_min)),
+            Some((25, 5))
+        );
         assert_eq!(schedule.allowance_min, None);
-        let EndRule::At { end } = schedule.end else { panic!("a timer end") };
+        let EndRule::At { end } = schedule.end else {
+            panic!("a timer end")
+        };
         assert_eq!(end - schedule.start, 60 * 60_000);
 
         // Allowance: the schedule carries the free minutes and no breaks.
@@ -2600,7 +2610,9 @@ mod tests {
         vm.set_preset(120);
         vm.start_now();
         vm.confirm();
-        let Some(Request::Change { change: Change::AddSchedule { schedule } }) = last_sent(&mut vm)
+        let Some(Request::Change {
+            change: Change::AddSchedule { schedule },
+        }) = last_sent(&mut vm)
         else {
             panic!("Allowance sends AddSchedule");
         };
@@ -2621,8 +2633,9 @@ mod tests {
         let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
         vm.set_sched_end_kind(0);
         vm.new_schedule();
-        let Some(Request::Change { change: Change::AddSchedule { schedule } }) =
-            vm.pending.clone()
+        let Some(Request::Change {
+            change: Change::AddSchedule { schedule },
+        }) = vm.pending.clone()
         else {
             panic!("the schedule waits for the confirm");
         };
@@ -2630,8 +2643,9 @@ mod tests {
         vm.cancel();
         vm.set_allowance_min("20".into());
         vm.new_schedule();
-        let Some(Request::Change { change: Change::AddSchedule { schedule } }) =
-            vm.pending.clone()
+        let Some(Request::Change {
+            change: Change::AddSchedule { schedule },
+        }) = vm.pending.clone()
         else {
             panic!("the schedule waits for the confirm");
         };
@@ -2644,7 +2658,10 @@ mod tests {
         vm.set_start_end_kind(2);
         vm.set_preset(90);
         assert_eq!(vm.start_end_kind, 0, "a preset picks the timer");
-        assert_eq!((vm.start_lasts_h.as_str(), vm.start_lasts_m.as_str()), ("1", "30"));
+        assert_eq!(
+            (vm.start_lasts_h.as_str(), vm.start_lasts_m.as_str()),
+            ("1", "30")
+        );
         assert_eq!(vm.preset_minutes(), 90);
         assert_eq!(length_words(5), "5 min");
         assert_eq!(length_words(60), "1 hour");
@@ -2683,12 +2700,23 @@ mod tests {
         let mut vm = AppVM::new(Box::new(FakeBackend::default()), state);
         vm.refresh();
         vm.remove_app(1);
-        let apps: Vec<String> = vm.state.lists[0].apps.iter().map(|a| a.path.clone()).collect();
-        assert_eq!(apps, vec!["/opt/a".to_string()], "row 1 leaves, row 0 stays");
+        let apps: Vec<String> = vm.state.lists[0]
+            .apps
+            .iter()
+            .map(|a| a.path.clone())
+            .collect();
+        assert_eq!(
+            apps,
+            vec!["/opt/a".to_string()],
+            "row 1 leaves, row 0 stays"
+        );
         vm.rename_list("Deep work");
         assert_eq!(vm.state.lists[0].name, "Deep work");
         vm.rename_list("   ");
-        assert_eq!(vm.state.lists[0].name, "Deep work", "an empty name changes nothing");
+        assert_eq!(
+            vm.state.lists[0].name, "Deep work",
+            "an empty name changes nothing"
+        );
         // A new list is a block list by default and becomes the chosen one.
         vm.new_list("Games");
         assert_eq!(vm.state.lists.len(), 2);
@@ -2712,7 +2740,9 @@ mod tests {
             id: "s1".into(),
             list_id: "l1".into(),
             start: now - 60_000,
-            end: EndRule::At { end: now + 3_600_000 },
+            end: EndRule::At {
+                end: now + 3_600_000,
+            },
             repeat: None,
             breaks: None,
             test_mode: false,
@@ -2740,10 +2770,16 @@ mod tests {
         ));
         let rows = vm.allowance_rows();
         assert!(rows[0].2, "the piece runs");
-        assert!(vm.status.as_ref().unwrap().enforcing_ids.is_empty(), "the block pauses");
+        assert!(
+            vm.status.as_ref().unwrap().enforcing_ids.is_empty(),
+            "the block pauses"
+        );
         vm.stop_allowance(0);
         let rows = vm.allowance_rows();
         assert!(!rows[0].2, "the piece ended");
-        assert_eq!(vm.status.as_ref().unwrap().enforcing_ids, vec!["s1".to_string()]);
+        assert_eq!(
+            vm.status.as_ref().unwrap().enforcing_ids,
+            vec!["s1".to_string()]
+        );
     }
 }

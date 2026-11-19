@@ -40,7 +40,13 @@ pub fn save_list_file(name: &str) -> Option<String> {
     {
         let safe: String = name
             .chars()
-            .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' })
+            .map(|c| {
+                if c.is_alphanumeric() || c == ' ' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         return rfd::FileDialog::new()
             .set_title("Export the list")

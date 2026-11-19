@@ -76,7 +76,11 @@ fn app_paths(file: &str) -> Option<String> {
         if rc == 0 {
             let n = (len as usize / 2).min(buf.len());
             let s = String::from_utf16_lossy(&buf[..n]);
-            let s = s.trim_end_matches('\0').trim().trim_matches('"').to_string();
+            let s = s
+                .trim_end_matches('\0')
+                .trim()
+                .trim_matches('"')
+                .to_string();
             if !s.is_empty() {
                 return Some(expand_env(&s));
             }
