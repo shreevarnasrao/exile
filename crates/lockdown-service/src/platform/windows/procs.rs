@@ -1863,12 +1863,12 @@ mod tests {
         let row = snap.iter().find(|p| p.pid == pid).unwrap_or_else(|| {
             let pids: Vec<u32> = snap.iter().map(|p| p.pid).take(20).collect();
             panic!(
-                "cmd.exe child {pid} not in snapshot ({} rows): first pids {:?}",
+                "powershell.exe child {pid} not in snapshot ({} rows): first pids {:?}",
                 snap.len(),
                 pids
             )
         });
-        // Kill the whole tree: the ping under cmd.exe would outlive a plain kill.
+        // Kill the whole tree, in case PowerShell started a child.
         let _ = std::process::Command::new("taskkill")
             .args(["/T", "/F", "/PID", &pid.to_string()])
             .output();
@@ -1960,12 +1960,12 @@ mod tests {
         let row = snap.iter().find(|p| p.pid == pid).unwrap_or_else(|| {
             let pids: Vec<u32> = snap.iter().map(|p| p.pid).take(20).collect();
             panic!(
-                "cmd.exe child {pid} not in snapshot ({} rows): first pids {:?}",
+                "powershell.exe child {pid} not in snapshot ({} rows): first pids {:?}",
                 snap.len(),
                 pids
             )
         });
-        // Kill the whole tree: the ping under cmd.exe would outlive a plain kill.
+        // Kill the whole tree, in case PowerShell started a child.
         let _ = std::process::Command::new("taskkill")
             .args(["/T", "/F", "/PID", &pid.to_string()])
             .output();
@@ -2025,12 +2025,12 @@ mod tests {
         let row = snap.iter().find(|p| p.pid == pid).unwrap_or_else(|| {
             let pids: Vec<u32> = snap.iter().map(|p| p.pid).take(20).collect();
             panic!(
-                "cmd.exe child {pid} not in snapshot ({} rows): first pids {:?}",
+                "powershell.exe child {pid} not in snapshot ({} rows): first pids {:?}",
                 snap.len(),
                 pids
             )
         });
-        // Kill the whole tree: the ping under cmd.exe would outlive a plain kill.
+        // Kill the whole tree, in case PowerShell started a child.
         let _ = std::process::Command::new("taskkill")
             .args(["/T", "/F", "/PID", &pid.to_string()])
             .output();
@@ -2069,18 +2069,23 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("the temp folder is creatable");
         let script = dir.join("blocked-arg.txt");
         std::fs::write(&script, b"data\n").expect("the temp file writes");
-        let bogus = dir.join("bogus.cmd");
-        // The first snapshot hashes every exe on a cold cache and can take over 30 s, so
-        // the host stays alive for 300 s and is killed right after the snapshot.
-        std::fs::write(&bogus, "@echo off\r\nping -n 300 127.0.0.1 > nul\r\n")
-            .expect("the busy script writes");
-        let mut command = std::process::Command::new("cmd.exe");
-        command.args(["/c", bogus.to_str().unwrap()]);
+        // The host must keep a command line longer than cmd.exe's 8191-character limit
+        // (1200 filler words), so it is PowerShell: its -Command joins every later
+        // argument into one script, and the `#` turns the fillers and the file into a
+        // comment. It sleeps 300 s, because the first snapshot hashes every exe on a
+        // cold cache and can take over 30 s; it is killed right after the snapshot.
+        let mut command = std::process::Command::new("powershell.exe");
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 300 #",
+        ]);
         for _ in 0..1200 {
             command.arg("filler");
         }
         command.arg(script.as_os_str());
-        let mut child = command.spawn().expect("can start cmd.exe");
+        let mut child = command.spawn().expect("can start powershell.exe");
         std::thread::sleep(std::time::Duration::from_millis(500));
         let pid = child.id();
         let mut platform = WinPlatform::new();
@@ -2088,12 +2093,12 @@ mod tests {
         let row = snap.iter().find(|p| p.pid == pid).unwrap_or_else(|| {
             let pids: Vec<u32> = snap.iter().map(|p| p.pid).take(20).collect();
             panic!(
-                "cmd.exe child {pid} not in snapshot ({} rows): first pids {:?}",
+                "powershell.exe child {pid} not in snapshot ({} rows): first pids {:?}",
                 snap.len(),
                 pids
             )
         });
-        // Kill the whole tree: the ping under cmd.exe would outlive a plain kill.
+        // Kill the whole tree, in case PowerShell started a child.
         let _ = std::process::Command::new("taskkill")
             .args(["/T", "/F", "/PID", &pid.to_string()])
             .output();
