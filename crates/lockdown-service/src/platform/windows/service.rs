@@ -794,10 +794,14 @@ mod tests {
             thread::spawn(move || pipe_loop(engine, stop, "loop-token".to_string(), &name));
         }
 
-        // The squatter lets go after about 1 s; the next try takes the name back.
+        // The squatter lets go after about 1 s; the next try takes the name back. The
+        // raw HANDLE is not Send, so the thread carries it as an integer.
+        let squatter_id = squatter as isize;
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(1000));
-            unsafe { CloseHandle(squatter) };
+            unsafe {
+                CloseHandle(squatter_id as windows_sys::Win32::Foundation::HANDLE);
+            };
         })
         .join()
         .expect("the squatter closes");
