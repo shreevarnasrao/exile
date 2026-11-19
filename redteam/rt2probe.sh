@@ -13,8 +13,10 @@ pkill -f 'lockdownd run' 2>/dev/null || true
 sleep 0.5
 rm -rf "$FX" "$ST" "$RUN"; mkdir -p "$FX"
 cp /bin/sleep "$FX/game"
-printf '#!/bin/sh\ntouch %s/ran-by-script\nsleep 60\n' "$FX" > "$FX/script.sh"
-chmod 755 "$FX/game" "$FX/script.sh"
+cp /bin/dash "$FX/host" 2>/dev/null || cp /bin/sh "$FX/host"
+printf '#!%s\ntouch %s/ran-by-script\nsleep 60\n' "$FX/host" "$FX" > "$FX/script.sh"
+cp /bin/bash "$FX/mybash" 2>/dev/null || true
+chmod 755 "$FX/game" "$FX/script.sh" "$FX/host" "$FX/mybash" 2>/dev/null || true
 
 LOCKDOWN_STATE_DIR="$ST" LOCKDOWN_RUN_DIR="$RUN" "$DM" run >"$FX/daemon.log" 2>&1 &
 DPID=$!
@@ -86,17 +88,40 @@ else
   echo "EVID: B loader-run of blocked copy: killed"
 fi
 
-# Case F: the blocked script runs direct; the host is killed via its command line.
+# Case F1: the blocked script (shebang points at the in-scope host copy) runs direct.
 rm -f "$FX/ran-by-script"
 "$FX/script.sh" & SPID=$!
 sleep 2
 if kill -0 "$SPID" 2>/dev/null; then
-  echo "EVID: F direct script run: alive after 2 s (the host was not killed)"
-  echo "EVID: F host exe=$(readlink /proc/$SPID/exe 2>/dev/null || echo gone)"
-  echo "EVID: F marker present: $([ -f "$FX/ran-by-script" ] && echo yes || echo no)"
+  echo "EVID: F1 direct script run: alive after 2 s (host not killed)"
+  echo "EVID: F1 host exe=$(readlink /proc/$SPID/exe 2>/dev/null || echo gone)"
+  echo "EVID: F1 marker present: $([ -f "$FX/ran-by-script" ] && echo yes || echo no)"
 else
-  echo "EVID: F direct script run: host killed (RT1-02 fix holds)"
+  echo "EVID: F1 direct script run: host killed (RT1-02 fix holds live)"
 fi
+
+# Case F2: the same script, run by a RENAMED interpreter copy (name is not a known host).
+rm -f "$FX/ran-by-script"
+"$FX/mybash" "$FX/script.sh" & RPID=$!
+sleep 2
+if kill -0 "$RPID" 2>/dev/null; then
+  echo "EVID: F2 renamed host runs blocked script: alive (BYPASS)"
+  echo "EVID: F2 exe=$(readlink /proc/$RPID/exe 2>/dev/null || echo gone)"
+  echo "EVID: F2 marker present: $([ -f "$FX/ran-by-script" ] && echo yes || echo no)"
+else
+  echo "EVID: F2 renamed host runs blocked script: killed"
+fi
+
+# Case I: a short-lived blocked run (less than one 500 ms tick) does its work unpunished.
+KILLED=0; ESCAPED=0; N=5
+for j in $(seq 1 $N); do
+  KPID=""
+  "$FX/game" 0.2 & KPID=$!
+  wait "$KPID" 2>/dev/null; RC=$?
+  if [ "$RC" = "137" ] || [ "$RC" = "9" ]; then KILLED=$((KILLED+1)); else ESCAPED=$((ESCAPED+1)); fi
+  sleep 0.4
+done
+echo "EVID: I short-lived blocked runs (0.2 s): killed $KILLED of $N, escaped $ESCAPED"
 
 # Case G: the blocked script through bash -c with its content (no path anywhere).
 rm -f "$FX/ran-by-script"
