@@ -41,8 +41,10 @@ addlist() { # addlist <id> <kind> <entry-json>
   echo "EVID: list $1 ($2): $3" | cut -c1-100
 }
 
-startnow() { # startnow <list-id>
-  cli "{\"req\":\"change\",\"change\":{\"op\":\"start_now\",\"list_id\":\"$1\",\"minutes\":5,\"id\":\"rt6l-$1\"}}" >/dev/null
+startnow() { # startnow <list-id>: StartNow and SHOW the reply (a swallowed error kills a run)
+  local r
+  r=$(cli "{\"req\":\"change\",\"change\":{\"op\":\"start_now\",\"list_id\":\"$1\",\"minutes\":5,\"id\":\"rt6l-$1\"}}")
+  echo "EVID: startnow $1 -> $r"
 }
 
 mkfix() {
@@ -116,7 +118,7 @@ chk() { # chk <tag> <pid> <note>: wait <=4 s for SIGKILL; print EVID + run marke
 
 # ---------- group A: re-tests RT4L-01 and RT4L-02, plus controls ----------
 group_a() {
-  mkfix; start_daemon
+  mkfix; start_daemon; wait_time || return
   addlist lbg block  "$(entry $FX/game)"
   addlist lbig block "$(entry $FX/big.py)"      # RTF8 entry: sha + size
   addlist lsh block  "$(entry $FX/script.sh)"
@@ -128,7 +130,7 @@ group_a() {
   "$FX/game-rn" 300 &                    chk A2 $! "control: renamed byte-copy of binary"
   cp "$FX/big.py" "$FX/big2.py"; chmod 755 "$FX/big2.py"
   "$FX/big2.py" &                        chk A3 $! "RT4L-01: renamed 34.75 MiB byte-copy (fresh entry)"
-  markers_rm
+  markers >/dev/null
   env BASH_ENV="$FX/script.sh" /bin/bash -c 'sleep 300' & chk A4 $! "RT4L-02: BASH_ENV=blocked script"
   env PYTHONSTARTUP="$FX/script.py" "$FX/mypy" -i & chk A5 $! "RT4L-02: PYTHONSTARTUP=blocked script"
   "$FX/mybash" "$FX/script.sh" &         chk A6 $! "RT2-03: renamed bash copy runs the script"
@@ -141,7 +143,7 @@ group_a() {
 
 # ---------- group B: the 64-file cap against the env rule, arg caps, big files ----------
 group_b() {
-  mkfix; start_daemon
+  mkfix; start_daemon; wait_time || return
   addlist lsh block  "$(entry $FX/script.sh)"
   addlist lbig block "$(entry $FX/big.py)"
   startnow lsh; startnow lbig
@@ -149,46 +151,46 @@ group_b() {
   # B1: 64 EXISTING dummy files named on the line BEFORE the env var's file:
   # the MAX_ARG_FILES=64 cap fills on the dummies and the env file never lands.
   args=(); for i in $(seq 1 64); do args+=("$FX/dum$(printf '%02d' "$i")"); done
-  markers_rm
+  markers >/dev/null
   env BASH_ENV="$FX/script.sh" /bin/bash -c 'sleep 300' "${args[@]}" & \
     chk B1 $! "RT6L: 64 dummy file args + BASH_ENV=script (cap eats the env read?)"
   # B2: 63 dummies: the env file is the 64th file: inside the cap: KILL expected.
   args=(); for i in $(seq 1 63); do args+=("$FX/dum$(printf '%02d' "$i")"); done
-  markers_rm
+  markers >/dev/null
   env BASH_ENV="$FX/script.sh" /bin/bash -c 'sleep 300' "${args[@]}" & \
     chk B2 $! "control: 63 dummy args + BASH_ENV (env file inside the cap)"
   # B3: many non-file filler args: the env read does not depend on them.
   args=(); for i in $(seq 1 1500); do args+=("w$i"); done
-  markers_rm
+  markers >/dev/null
   env BASH_ENV="$FX/script.sh" /bin/bash -c 'sleep 300' "${args[@]}" & \
     chk B3 $! "1500 filler args + BASH_ENV=script (env read independent of args)"
   # B4: one huge argument + BASH_ENV.
   big=$(head -c 1000000 /dev/zero | tr '\0' 'x')
-  markers_rm
+  markers >/dev/null
   env BASH_ENV="$FX/script.sh" /bin/bash -c 'sleep 300' "$big" & \
     chk B4 $! "1 MiB single arg + BASH_ENV=script"
   # B5: the big blocked script named on a python command line (path+sha match).
-  markers_rm
+  markers >/dev/null
   "$FX/mypy" "$FX/big.py" & chk B5 $! "python names the 34.75 MiB blocked script (path)"
   # B6: a one-byte-patched copy of the big script: different bytes: known limit.
   cp "$FX/big.py" "$FX/big-mod.py"; printf 'x' >> "$FX/big-mod.py"; chmod 755 "$FX/big-mod.py"
-  markers_rm
+  markers >/dev/null
   "$FX/big-mod.py" & chk B6 $! "1-byte-patched big copy (expect RUN: changed copy)"
   echo "== group B done"
 }
 
 # ---------- group C: R30 helper folders, R45 lookalikes, state files ----------
 group_c() {
-  mkfix; start_daemon
+  mkfix; start_daemon; wait_time || return
   addlist lbg block "$(entry $FX/game)"
   addlist lallow allow "$(entry $FX/coll/main)"
   startnow lbg; startnow lallow
   sleep 1
-  markers_rm
+  markers >/dev/null
   "$FX/coll/helper" 300 & chk C1 $! "R30: stranger in the allowed app's user-writable folder"
-  markers_rm
+  markers >/dev/null
   "$FX/coll/main" 300 & chk C2 $! "R30: the allowed app itself (expect ALIVE)"
-  markers_rm
+  markers >/dev/null
   cp /bin/sleep "$FX/gnome-shell"; chmod 755 "$FX/gnome-shell"
   "$FX/gnome-shell" 300 & chk C3 $! "R45: user-folder copy named gnome-shell"
   if touch /usr/libexec/rt6l-probe 2>/dev/null; then
@@ -212,20 +214,20 @@ group_c() {
 
 # ---------- group D: loaders, hosts, 5 s cache swap, known-limit checks ----------
 group_d() {
-  mkfix; start_daemon
+  mkfix; start_daemon; wait_time || return
   addlist lbg block  "$(entry $FX/game)"
   addlist lsh block  "$(entry $FX/script.sh)"
   addlist lspy block "$(entry $FX/script.py)"
   startnow lbg; startnow lsh
   sleep 1
-  markers_rm
+  markers >/dev/null
   "$FX/myld" "$FX/game" 300 & chk D1 $! "loader copied in scope runs the blocked binary"
   cp "$FX/script.sh" "$FX/renamed.sh"; chmod 755 "$FX/renamed.sh"
-  markers_rm
+  markers >/dev/null
   "$FX/mybash" "$FX/renamed.sh" & chk D2 $! "renamed host + renamed byte-identical script"
   # D3: swap the file at a cached arg path after the first snapshot, same size.
   cp "$FX/script.sh" "$FX/swapper.sh"; chmod 755 "$FX/swapper.sh"
-  markers_rm
+  markers >/dev/null
   "$FX/mybash" "$FX/swapper.sh" & SW=$!
   sleep 2
   # swap the bytes (same size, new content = another script with the SAME mtime size)
@@ -241,7 +243,7 @@ group_d() {
   wait "$SW" 2>/dev/null
   mk=$(markers); echo "EVID: D3 markers after swap: $mk"
   # D4: the process changes its own cmdline mid-run (exec -a style) to hide the script.
-  markers_rm
+  markers >/dev/null
   bash -c "exec -a totally-innocent $FX/game 300" & D4P=$!
   sleep 1
   if kill -0 "$D4P" 2>/dev/null; then
