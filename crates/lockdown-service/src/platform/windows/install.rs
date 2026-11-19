@@ -994,31 +994,25 @@ mod tests {
     #[test]
     fn rt5w01_in_program_files() {
         let pf = ["C:\\Program Files".to_string()];
-        let pfx = ["C:\\Program Files\\LockdownX".to_string()];
+        let lockx = ["C:\\Program Files\\LockdownX".to_string()];
+        let exe = r"C:\Program Files\Lockdown\lockdownd.exe";
 
         // Inside the folder, and letter case does not matter.
-        assert!(in_program_files(
-            r"C:\Program Files\Lockdown\lockdownd.exe",
-            &pf
-        ));
-        assert!(in_program_files(
-            r"c:\program files\LOCKDOWN\lockdownd.exe",
-            &pf
-        ));
+        assert!(in_program_files(exe, &pf));
+        assert!(in_program_files(r"c:\program files\LOCKDOWN\lockdownd.exe", &pf));
         // Forward slashes are treated as backslashes.
         assert!(in_program_files("C:/Program Files/Lockdown/lockdownd.exe", &pf));
 
-        // The boundary: the folder alone, its neighbour without a separator after
-        // the prefix, and a sibling folder are all refused.
+        // The boundary (RT5W-01): the folder alone has no separator after it, and the
+        // lookalike neighbours without a separator after the prefix never match.
         assert!(!in_program_files(r"C:\Program Files\Lockdown", &pf));
-        assert!(!in_program_files(r"C:\Program FilesX\a.exe", &pf));
+        assert!(!in_program_files(r"C:\Program FilesX\lockdownd.exe", &pf));
         assert!(!in_program_files(r"C:\Program Files\LockdownE\lockdownd.exe", &pf));
-
-        // The right (deeper) folder matches its own children, never the sibling's.
-        assert!(in_program_files(r"C:\Program Files\LockdownX\lockdownd.exe", &pfx));
-        assert!(!in_program_files(r"C:\Program Files\Lockdown\lockdownd.exe", &pfx));
+        assert!(!in_program_files(exe, &lockx));
+        // The deeper folder holds its own exe, never the sibling's.
+        assert!(in_program_files(r"C:\Program Files\LockdownX\lockdownd.exe", &lockx));
 
         // An unset list (empty) holds nothing to install into: refuse.
-        assert!(!in_program_files(r"C:\Program Files\Lockdown\lockdownd.exe", &[]));
+        assert!(!in_program_files(exe, &[]));
     }
 }
