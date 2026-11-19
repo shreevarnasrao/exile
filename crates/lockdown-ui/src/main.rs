@@ -32,8 +32,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // and a failed select() only falls back to Slint's default; it never stops the start.
     if std::env::var_os("SLINT_BACKEND").is_none() {
         if let Err(e) = slint::BackendSelector::new()
-            .backend_name("winit")
-            .renderer_name("software")
+            .backend_name("winit".into())
+            .renderer_name("software".into())
             .select()
         {
             eprintln!("slint: software renderer unavailable ({e}); using the default backend");
