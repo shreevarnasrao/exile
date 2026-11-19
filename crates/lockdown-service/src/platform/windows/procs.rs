@@ -954,6 +954,7 @@ fn read_process_cwd(pid: u32) -> Option<String> {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
         if process.is_null() || process == INVALID_HANDLE_VALUE {
+            eprintln!("[rtf5-probe] r1: OpenProcess({pid}) failed");
             return None;
         }
         let mut pbi: ProcessBasicInformation_block = std::mem::zeroed();
@@ -965,11 +966,13 @@ fn read_process_cwd(pid: u32) -> Option<String> {
             std::ptr::null_mut(),
         );
         if status < 0 {
+            eprintln!("[rtf5-probe] r2: NtQueryInformationProcess({pid}) status={status:#x}");
             CloseHandle(process);
             return None;
         }
         let peb = pbi.peb_base_address;
         if peb.is_null() {
+            eprintln!("[rtf5-probe] r3: PEB({pid}) null");
             CloseHandle(process);
             return None;
         }
@@ -983,6 +986,7 @@ fn read_process_cwd(pid: u32) -> Option<String> {
             std::ptr::null_mut(),
         );
         if ok == FALSE || params.is_null() {
+            eprintln!("[rtf5-probe] r4: ReadProcessMemory params({pid}) ok={ok}");
             CloseHandle(process);
             return None;
         }
@@ -997,6 +1001,11 @@ fn read_process_cwd(pid: u32) -> Option<String> {
             std::ptr::null_mut(),
         );
         if ok == FALSE || dos.Length == 0 || dos.Buffer.is_null() {
+            eprintln!(
+                "[rtf5-probe] r5: ReadProcessMemory dos({pid}) ok={ok} len={} buf-null={}",
+                dos.Length,
+                dos.Buffer.is_null()
+            );
             CloseHandle(process);
             return None;
         }
@@ -1010,6 +1019,7 @@ fn read_process_cwd(pid: u32) -> Option<String> {
         );
         let _ = CloseHandle(process);
         if ok == FALSE {
+            eprintln!("[rtf5-probe] r6: ReadProcessMemory buf({pid}) failed");
             return None;
         }
         Some(u16_to_string(&buf))
