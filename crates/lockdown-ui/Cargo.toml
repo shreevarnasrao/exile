@@ -28,5 +28,14 @@ notify-rust = "4"
 # `--fake --screenshot`: the window snapshots go out as PNG files (T16B 8).
 png = "0.17"
 
+# The native file dialogs (Add app, Import, Export, Chrome Browse) and the App Paths lookup
+# of an app typed by name. Windows only: Linux keeps the typed path field for now.
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.15", default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tempfile = "3"
+
 [build-dependencies]
 slint-build = "1.19"

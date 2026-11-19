@@ -62,7 +62,70 @@ pub fn notices(prev: &Status, next: &Status, settings: &Settings) -> Vec<String>
             out.push(format!("Break ended: {}", label(&next.state, id)));
         }
     }
+    // The allowance pieces: a start and an end each give one line with the block start and
+    // end switches, since a piece is a pause of the block.
+    for a in &next.allowance {
+        let was = prev
+            .allowance
+            .iter()
+            .find(|p| p.schedule_id == a.schedule_id)
+            .is_some_and(|p| p.running);
+        if a.running && !was && settings.notify_break_start {
+            out.push(format!(
+                "Allowance started: {}",
+                label(&next.state, &a.schedule_id)
+            ));
+        }
+        if !a.running && was && settings.notify_break_end {
+            out.push(format!(
+                "Allowance ended: {}",
+                label(&next.state, &a.schedule_id)
+            ));
+        }
+    }
+    // Notify when an app is blocked: one line per new row of the recent blocked apps. A row
+    // is new when the last poll did not hold it (same name, path and time).
+    if settings.notify_app_blocked {
+        for b in next
+            .recent_blocked
+            .iter()
+            .filter(|b| !prev.recent_blocked.contains(b))
+        {
+            out.push(format!(
+                "Lockdown blocked {}",
+                crate::vm::app_label(&b.name)
+            ));
+        }
+    }
     out
+}
+
+/// True when this process shows the OS notifications. The `--background` process starts
+/// at sign-in and an open window polls too; each would show the same notice. The first
+/// process that claims the name keeps it until it ends; a failed claim shows notices (a
+/// double notice beats none).
+#[cfg(windows)]
+pub fn claim_os_notices() -> bool {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    let name: Vec<u16> = "Local\\LockdownNotices"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    // SAFETY: the name is NUL-terminated; null attributes give the default security. The
+    // handle stays open for the life of the process on purpose: it is the claim.
+    let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    if h.is_null() {
+        return true;
+    }
+    // SAFETY: GetLastError reads this thread's last error, set by CreateMutexW.
+    unsafe { GetLastError() != ERROR_ALREADY_EXISTS }
+}
+
+/// Elsewhere the one UI process shows the notices.
+#[cfg(not(windows))]
+pub fn claim_os_notices() -> bool {
+    true
 }
 
 /// One OS notification, fire and forget on its own thread: `show` can block on the desktop

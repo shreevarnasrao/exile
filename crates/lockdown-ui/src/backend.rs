@@ -140,6 +140,8 @@ pub struct FakeBackend {
     /// The fake's clock: the instant every answer holds now at. `None` reads the wall clock.
     /// The tests freeze it, so the enforcing window is exact (issue 8 of UX round 1).
     pub now: Option<Millis>,
+    /// The rows the fake answers as the recently blocked apps (the screenshots fill it).
+    pub blocked: Vec<lockdown_core::ipc::BlockedApp>,
 }
 
 impl FakeBackend {
@@ -201,7 +203,10 @@ impl FakeBackend {
                     allowance_min: None,
                 });
             }
-            Change::StartAllowance { .. } | Change::StopAllowance { .. } => {}
+            // The allowance bookkeeping is the core's own; the fake runs it, with no lock.
+            c @ (Change::StartAllowance { .. } | Change::StopAllowance { .. }) => {
+                let _ = lockdown_core::lock::apply(&mut self.state, c, now, "");
+            }
             Change::CancelTest { id } => {
                 for s in &mut self.state.schedules {
                     if s.id == id {
@@ -255,7 +260,15 @@ impl Backend for FakeBackend {
                             .state
                             .schedules
                             .iter()
-                            .filter(|s| schedule::is_enforcing(s, now, ""))
+                            .filter(|s| {
+                                schedule::is_enforcing(s, now, "")
+                                    && !schedule::allowance_running(
+                                        s,
+                                        &self.state.allowance_use,
+                                        now,
+                                        "",
+                                    )
+                            })
                             .map(|s| s.id.clone())
                             .collect(),
                         in_break_ids: self
@@ -267,8 +280,39 @@ impl Backend for FakeBackend {
                             .collect(),
                         time_ok: self.time_ok,
                         tampered: self.tampered,
-                        allowance: Vec::new(),
-                        recent_blocked: Vec::new(),
+                        allowance: self
+                            .state
+                            .schedules
+                            .iter()
+                            .filter(|s| {
+                                s.allowance_min.is_some()
+                                    && schedule::current_occurrence_start(s, now, "").is_some()
+                            })
+                            .map(|s| {
+                                let budget =
+                                    schedule::allowance_budget_ms(s.allowance_min.unwrap_or(0));
+                                let row = schedule::current_allowance(
+                                    s,
+                                    &self.state.allowance_use,
+                                    now,
+                                    "",
+                                );
+                                lockdown_core::ipc::AllowanceView {
+                                    schedule_id: s.id.clone(),
+                                    budget_ms: budget,
+                                    used_ms: row.map_or(0, |u| {
+                                        schedule::allowance_used_at(u, now).min(budget)
+                                    }),
+                                    running: schedule::allowance_running(
+                                        s,
+                                        &self.state.allowance_use,
+                                        now,
+                                        "",
+                                    ),
+                                }
+                            })
+                            .collect(),
+                        recent_blocked: self.blocked.clone(),
                     }),
                 }
             }
