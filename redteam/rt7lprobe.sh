@@ -29,7 +29,7 @@ daemon_alive() { kill -0 "$1" 2>/dev/null; }
 
 # Parse the time_ok flag out of one get_status EVID line.
 time_ok_of() { # $1 run dir -> prints True/False, exit 0
-  $PY "$HERE/rt7lcli.py" call "$1" '{"req":"get_status"}' 2>/dev/null \
+  $PY "$HERE/rt7lcli.py" call "$1" '{"req":"get_status"}' 2>/dev/null | tail -1 \
     | $PY -c 'import json,re,sys
 m = re.search(r"\{.*\}", sys.stdin.read())
 print(json.loads(m.group())["status"]["time_ok"] if m else "ERR")' 2>/dev/null || echo ERR
@@ -45,7 +45,7 @@ wait_time_ok() { # $1 run dir, $2 seconds budget
 }
 
 status_of() { # $1 run dir -> the status JSON on one line
-  $PY "$HERE/rt7lcli.py" call "$1" '{"req":"get_status"}' 2>/dev/null \
+  $PY "$HERE/rt7lcli.py" call "$1" '{"req":"get_status"}' 2>/dev/null | tail -1 \
     | $PY -c 'import json,re,sys
 m = re.search(r"\{.*\}", sys.stdin.read())
 print(json.dumps(json.loads(m.group())["status"]) if m else "ERR")' 2>/dev/null || echo ERR
