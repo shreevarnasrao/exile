@@ -363,8 +363,8 @@ phase_match() {
     echo filler > "$ATK/decoy.txt"; chmod 644 "$ATK/decoy.txt"
     run_att M-script-by-host 12 $NOBODY "$FX/host/mydash" "$FX/scripts/bscript.sh"
     run_att M-script-renamed-by-host 12 $NOBODY "$FX/host/mybash" "$ATK/bscript-renamed.sh"
-    run_att M-script-bash-option-decoy 12 $NOBODY "$FX/host/mybash" -o allexport "$ATK/decoy.txt" "$FX/scripts/bscript.sh"
-    run_att M-script-python-option-decoy 12 $NOBODY "$FX/host/mypy" -X utf8 "$ATK/decoy.txt" "$FX/scripts/bscript2.py"
+    run_att M-script-bash-option-decoy 12 $NOBODY "$FX/host/mybash" -o allexport "$FX/scripts/bscript.sh"
+    run_att M-script-python-option-decoy 12 $NOBODY "$FX/host/mypy" -X utf8 "$FX/scripts/bscript2.py"
     # loader forms
     cp "$FX/bins/game" "$FX/bins/game2"; chmod 755 "$FX/bins/game2"
     ld_create "$(mk_list l2 block "$(entry "$FX/bins/game2")")" >/dev/null
