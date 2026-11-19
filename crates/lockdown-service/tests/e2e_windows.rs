@@ -85,12 +85,8 @@ fn tests_enabled() -> bool {
 
 /// A `lockdownd.exe` from the cargo target dir of this test run.
 fn target_exe(name: &str) -> PathBuf {
-    if let Ok(dir) = std::env::var("CARGO_TARGET_DIR") {
-        let path = Path::new(&dir).join("debug").join(name);
-        if path.exists() {
-            return path;
-        }
-    }
+    // Walk up from this test exe (target/<profile>/deps): the binaries of the same
+    // profile sit one folder up, so a --release test run uses release binaries.
     let mut dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf));

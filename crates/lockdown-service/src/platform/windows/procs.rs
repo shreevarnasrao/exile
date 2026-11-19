@@ -22,13 +22,13 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use lockdown_core::{Os, ProcessInfo};
+use lockdown_core::{ArgFile, Os, ProcessInfo};
 use sha2::{Digest, Sha256};
 
 use super::super::api::Platform;
 
 use windows_sys::Wdk::System::Threading::{
-    NtQueryInformationProcess, ProcessCommandLineInformation,
+    NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FALSE,
@@ -48,6 +48,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE,
     FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_WRITE_DATA,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -56,7 +57,8 @@ use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_TERMINATE, PROCESS_VM_READ,
 };
 use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -64,6 +66,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, IsWindowVisible, ShowWindow, GWL_EXSTYLE, SW_MINIMIZE,
     WS_EX_TOOLWINDOW,
 };
+
+/// RTF5: how many arguments after argv[0] are read for named files.
+const MAX_ARG_ARGS: usize = 16;
+/// RTF5: how many arg files one process reports at most.
+const MAX_ARG_FILES: usize = 8;
+/// RTF5: only a file of at most 32 MiB is hashed; a bigger one keeps `sha256: None`.
+const MAX_ARG_HASH_BYTES: u64 = 32 * 1024 * 1024;
 
 /// PE names and SHA-256 for one file, from a blizzard of version-resource reads, plus
 /// the `file_user_writable` answer computed for the process that this entry served (R43).
@@ -96,6 +105,17 @@ pub struct WinPlatform {
     /// R2: the read command line per (pid, creation time), so each process is
     /// read once.
     cmdline_cache: HashMap<(u32, u64), Vec<String>>,
+    /// RTF5: the process cwd per (pid, creation time), read from its PEB when the
+    /// command line names a relative path; `None` when Windows does not answer.
+    cwd_cache: HashMap<(u32, u64), Option<String>>,
+    /// RTF5: SHA-256 of one arg file, keyed by (lowercased path, size, modified
+    /// time in ns). Block side only, so no per-process salt (R43). Known limit: a
+    /// file rewritten in place to the same size with its time set back keeps its
+    /// old hash; its path and name are still checked.
+    arg_sha_cache: HashMap<(String, u64, u64), Option<String>>,
+    /// RTF5: arg files are computed only while a block can act; `true` so a platform
+    /// built directly and snapshotted (the unit tests) still reports arg files.
+    arg_files_on: bool,
 }
 
 impl Default for WinPlatform {
@@ -111,6 +131,9 @@ impl WinPlatform {
             write_cache: HashMap::new(),
             ancestor_cache: HashMap::new(),
             cmdline_cache: HashMap::new(),
+            cwd_cache: HashMap::new(),
+            arg_sha_cache: HashMap::new(),
+            arg_files_on: true,
         }
     }
 
@@ -250,11 +273,127 @@ impl WinPlatform {
         self.cmdline_cache.insert(key, line.clone());
         line
     }
+
+    /// RTF5: the current directory of process `pid`, read from its PEB, once per
+    /// (pid, creation time) like the cmdline cache; `None` when Windows does not answer.
+    fn process_cwd(&mut self, pid: u32) -> Option<String> {
+        let creation = process_creation(pid);
+        let key = (pid, creation);
+        if let Some(cwd) = self.cwd_cache.get(&key) {
+            return cwd.clone();
+        }
+        let cwd = read_process_cwd(pid);
+        if self.cwd_cache.len() >= 20_000 {
+            self.cwd_cache.clear();
+        }
+        self.cwd_cache.insert(key, cwd.clone());
+        cwd
+    }
+
+    /// RTF5: SHA-256 of one arg file of at most [`MAX_ARG_HASH_BYTES`], cached by
+    /// (lowercased path, size, modified time in ns) so the second snapshot reads no
+    /// bytes. Block side only, so no per-process salt and no PE names or AccessCheck
+    /// walk ([`Self::file_names`]) are spent on an arg file. See the limit on the
+    /// field above.
+    fn arg_file_sha256(&mut self, path: &str, size: u64, mtime_ns: u64) -> Option<String> {
+        if size > MAX_ARG_HASH_BYTES {
+            return None;
+        }
+        let key = (path.to_lowercase(), size, mtime_ns);
+        if let Some(hash) = self.arg_sha_cache.get(&key) {
+            return hash.clone();
+        }
+        let hash = file_sha256(path);
+        if self.arg_sha_cache.len() >= 20_000 {
+            self.arg_sha_cache.clear();
+        }
+        self.arg_sha_cache.insert(key, hash.clone());
+        hash
+    }
+
+    /// RTF5: the existing regular files the command line names, resolved to absolute
+    /// paths. Each argument after argv[0], up to the first [`MAX_ARG_ARGS`], is one
+    /// candidate; an `--name=value` or `-X=value` option hands over its value, quotes
+    /// come off, and a relative path resolves against the PEB cwd read above; when
+    /// that read fails, the relative arguments of that process are skipped. A
+    /// candidate stays only when it exists and is a regular file; the process's own
+    /// exe is skipped. The hash comes from the arg-file hash cache (block side
+    /// only; see [`Self::arg_file_sha256`]), and only for files of at most 32 MiB;
+    /// bigger files keep their path with no hash.
+    /// Paths dedupe (case-insensitive on Windows); at most [`MAX_ARG_FILES`] files
+    /// per process.
+    fn arg_files_from_cmdline(
+        &mut self,
+        pid: u32,
+        cmdline: &[String],
+        own_exe: &str,
+    ) -> Vec<ArgFile> {
+        let mut out: Vec<ArgFile> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        // The PEB cwd is read lazily, once, and only when a relative argument needs it.
+        let mut cwd: Option<String> = None;
+        for arg in cmdline.iter().skip(1).take(MAX_ARG_ARGS) {
+            let mut candidate = arg_value_of(arg);
+            if candidate.is_empty() {
+                continue;
+            }
+            // RTF5: a word an argument parser eats is never a file. An option
+            // ("-k", "/c") or a bare word ("netsvcs", or the value of
+            // "--type=renderer") cannot name a file a user would run: a real
+            // path carries a separator or an extension. Skip it before the cwd
+            // read or the metadata call below, which made the first snapshot
+            // of the service read the cwd of hundreds of option words.
+            if candidate.starts_with('-')
+                || candidate.starts_with('/')
+                || !candidate.contains(['\\', '/', '.'])
+            {
+                continue;
+            }
+            if !is_absolute_windows(&candidate) {
+                if cwd.is_none() {
+                    cwd = self.process_cwd(pid);
+                }
+                // A relative argument with no readable cwd is skipped, not guessed.
+                let Some(base) = &cwd else { continue };
+                candidate = format!("{}\\{}", base.trim_end_matches('\\'), candidate);
+            }
+            if paths_equal_windows(&candidate, own_exe) {
+                continue; // the process's own exe is not its argument file
+            }
+            let dedupe = candidate.to_lowercase();
+            if seen.contains(&dedupe) {
+                continue;
+            }
+            let Ok(meta) = fs::metadata(&candidate) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            // RTF5: only a file of at most 32 MiB is hashed, from the plain arg-file
+            // hash cache, not from [`Self::file_names`]: an arg file needs no PE
+            // names and no per-process writable walk.
+            let sha256 = self.arg_file_sha256(&candidate, meta.len(), meta_mtime_ns(&meta));
+            seen.push(dedupe);
+            out.push(ArgFile {
+                path: candidate,
+                sha256,
+            });
+            if out.len() >= MAX_ARG_FILES {
+                break;
+            }
+        }
+        out
+    }
 }
 
 impl Platform for WinPlatform {
     fn os(&self) -> Os {
         Os::Windows
+    }
+
+    fn set_arg_files(&mut self, on: bool) {
+        self.arg_files_on = on;
     }
 
     fn snapshot(&mut self) -> Vec<ProcessInfo> {
@@ -297,6 +436,7 @@ impl Platform for WinPlatform {
                     has_window: false,
                     file_user_writable: false,
                     cmdline: Vec::new(),
+                    arg_files: Vec::new(),
                 }
             })
             .collect();
@@ -316,6 +456,12 @@ impl Platform for WinPlatform {
             p.sha256 = n.sha256;
             p.file_user_writable = n.user_writable;
             p.cmdline = self.cached_cmdline(p.pid);
+            // RTF5: arg files only while a block can act; an idle snapshot reads no cwd.
+            p.arg_files = if self.arg_files_on {
+                self.arg_files_from_cmdline(p.pid, &p.cmdline, &p.path)
+            } else {
+                Vec::new()
+            };
         }
 
         // Pass 3: which process owns a visible top-level window (R30).
@@ -559,7 +705,7 @@ fn process_open_cmdline(pid: u32) -> Vec<String> {
 fn process_cmdline(handle: HANDLE) -> Vec<String> {
     // The first call fails by design and fills `size` with the room needed.
     let mut size: u32 = 0;
-    unsafe {
+    let _ = unsafe {
         NtQueryInformationProcess(
             handle,
             ProcessCommandLineInformation,
@@ -770,6 +916,15 @@ fn pe_string(path: &str, field: &str) -> Option<String> {
     Some(OsString::from_wide(wide).to_string_lossy().into_owned())
 }
 
+/// The file's last write time in nanoseconds since the epoch; 0 when it cannot be read.
+fn meta_mtime_ns(meta: &fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
 fn file_sha256(path: &str) -> Option<String> {
     let mut file = fs::File::open(path).ok()?;
     let mut hasher = Sha256::new();
@@ -848,6 +1003,127 @@ unsafe extern "system" fn minimize_windows(hwnd: HWND, lparam: LPARAM) -> i32 {
         ctx.count += 1;
     }
     TRUE
+}
+
+/// The current directory of process `pid`, read from its PEB: one
+/// PROCESS_QUERY_INFORMATION | PROCESS_VM_READ handle, NtQueryInformationProcess with
+/// ProcessBasicInformation, then ReadProcessMemory of the PEB's ProcessParameters
+/// pointer (x64 offset 0x20) and of the CURDIR's DosPath UNICODE_STRING (x64 offset
+/// 0x38 in RTL_USER_PROCESS_PARAMETERS). `None` when Windows does not answer.
+fn read_process_cwd(pid: u32) -> Option<String> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+        if process.is_null() || process == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut pbi: ProcessBasicInformation_block = std::mem::zeroed();
+        let status = NtQueryInformationProcess(
+            process,
+            ProcessBasicInformation,
+            std::ptr::addr_of_mut!(pbi).cast(),
+            std::mem::size_of::<ProcessBasicInformation_block>() as u32,
+            std::ptr::null_mut(),
+        );
+        if status < 0 {
+            CloseHandle(process);
+            return None;
+        }
+        let peb = pbi.peb_base_address;
+        if peb.is_null() {
+            CloseHandle(process);
+            return None;
+        }
+        // x64 PEB: RTL_USER_PROCESS_PARAMETERS sits at offset 0x20.
+        let mut params: *mut u8 = std::ptr::null_mut();
+        let ok = ReadProcessMemory(
+            process,
+            (peb as usize + 0x20) as *const u8 as *const core::ffi::c_void,
+            std::ptr::addr_of_mut!(params).cast(),
+            std::mem::size_of::<*mut u8>(),
+            std::ptr::null_mut(),
+        );
+        if ok == FALSE || params.is_null() {
+            CloseHandle(process);
+            return None;
+        }
+        // RTL_USER_PROCESS_PARAMETERS + 0x38 (x64): CurrentDirectory, a CURDIR whose
+        // first field is the DosPath UNICODE_STRING.
+        let mut dos: UNICODE_STRING = std::mem::zeroed();
+        let ok = ReadProcessMemory(
+            process,
+            (params as usize + 0x38) as *const u8 as *const core::ffi::c_void,
+            std::ptr::addr_of_mut!(dos).cast(),
+            std::mem::size_of::<UNICODE_STRING>(),
+            std::ptr::null_mut(),
+        );
+        if ok == FALSE || dos.Length == 0 || dos.Buffer.is_null() {
+            CloseHandle(process);
+            return None;
+        }
+        let mut buf = vec![0u16; dos.Length as usize / 2];
+        let ok = ReadProcessMemory(
+            process,
+            dos.Buffer as *const u8 as *const core::ffi::c_void,
+            buf.as_mut_ptr().cast(),
+            buf.len() * 2,
+            std::ptr::null_mut(),
+        );
+        let _ = CloseHandle(process);
+        if ok == FALSE {
+            return None;
+        }
+        Some(u16_to_string(&buf))
+    }
+}
+
+/// Local layout of `PROCESS_BASIC_INFORMATION` (x64); Windows does not answer without
+/// the right access, and the service runs as SYSTEM, so this holds.
+#[repr(C)]
+struct ProcessBasicInformation_block {
+    exit_status: i32,
+    /// The PEB, in the target's address space.
+    peb_base_address: *mut u8,
+    affinity_mask: usize,
+    base_priority: i32,
+    unique_process_id: usize,
+    inherited_from_unique_process_id: usize,
+}
+
+/// True when `path` is absolute on Windows: a drive prefix (`C:\…`), a UNC start
+/// (`\\…`), or a rooted path (`\…`). A relative candidate joins the cwd.
+fn is_absolute_windows(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    (bytes.len() >= 2 && bytes[1] == b':') || path.starts_with("\\\\") || path.starts_with('\\')
+}
+
+/// The value an option argument carries: for `--name=value` or `-X=value` the part
+/// after the first `=`, otherwise the argument itself. Surrounding quotes come off.
+fn arg_value_of(arg: &str) -> String {
+    let value = match arg.find('=') {
+        // Only an option-looking argument (--name=v, -X=v) hands over its value; a
+        // plain argument keeps its `=` characters.
+        Some(i) if arg.starts_with('-') && i > 0 => arg[i + 1..].to_string(),
+        _ => arg.to_string(),
+    };
+    let trimmed = value.trim();
+    if trimmed.len() >= 2
+        && (trimmed.starts_with('"') && trimmed.ends_with('"')
+            || trimmed.starts_with('\'') && trimmed.ends_with('\''))
+    {
+        trimmed[1..trimmed.len() - 1].to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Path compare, case-insensitive on Windows and exact on Linux.
+fn paths_equal_windows(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+/// True when `dir` is a shared folder, Windows side.
+fn is_shared_folder_windows(dir: &str) -> bool {
+    lockdown_core::matching::is_shared_folder(dir, Os::Windows)
 }
 
 #[cfg(test)]
@@ -1116,5 +1392,66 @@ mod tests {
                 "System32 notepad.exe is not user-writable for a plain token (R43)"
             );
         }
+    }
+
+    /// RTF5: a RELATIVE temp file named as an extra argument resolves against the
+    /// process's PEB cwd and lands in arg_files with the absolute path and the sha.
+    /// The host runs a tiny script (so it stays put for the snapshot; a direct
+    /// `ping <file>` would die at once - a second target is a bad parameter).
+    #[test]
+    fn rtf5_arg_file_resolves_from_peb_cwd() {
+        let dir = std::env::temp_dir().join(format!("lockdown-rtf5-w{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp folder is creatable");
+        let script = dir.join("blocked-arg.txt");
+        std::fs::write(&script, b"data\n").expect("the temp file writes");
+        let expected =
+            file_sha256(&script.to_string_lossy()).expect("the temp file of 5 bytes hashes");
+        let bogus = dir.join("bogus.cmd");
+        // The first snapshot hashes every exe on a cold cache and can take over 30 s, so
+        // the host stays alive for 300 s and is killed right after the snapshot.
+        std::fs::write(&bogus, "@echo off\r\nping -n 300 127.0.0.1 > nul\r\n")
+            .expect("the busy script writes");
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/c", bogus.to_str().unwrap(), "blocked-arg.txt"])
+            .current_dir(&dir)
+            .spawn()
+            .expect("can start cmd.exe");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let pid = child.id();
+        let mut platform = WinPlatform::new();
+        let snap = platform.snapshot();
+        let row = snap.iter().find(|p| p.pid == pid).unwrap_or_else(|| {
+            let pids: Vec<u32> = snap.iter().map(|p| p.pid).take(20).collect();
+            panic!(
+                "cmd.exe child {pid} not in snapshot ({} rows): first pids {:?}",
+                snap.len(),
+                pids
+            )
+        });
+        // Kill the whole tree: the ping under cmd.exe would outlive a plain kill.
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .output();
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let arg = row
+            .arg_files
+            .iter()
+            .find(|a| a.path.eq_ignore_ascii_case(&script.to_string_lossy()));
+        let arg = match arg {
+            Some(a) => a,
+            None => panic!(
+                "the relative arg did not resolve: arg_files={:?} cmdline={:?}",
+                row.arg_files, row.cmdline
+            ),
+        };
+        assert_eq!(
+            arg.sha256.as_deref(),
+            Some(expected.as_str()),
+            "the arg file's sha comes from the same file cache"
+        );
     }
 }

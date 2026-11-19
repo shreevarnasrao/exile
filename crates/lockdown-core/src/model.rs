@@ -132,6 +132,19 @@ pub struct Schedule {
     pub cancelled: bool,
 }
 
+/// An existing regular file named on a process's command line, resolved to an absolute
+/// path by the platform; block side only. `sha256` is set only for files of at most
+/// 32 MiB, hashed through the platform's SHA cache (R43).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArgFile {
+    /// Absolute path of the file, as the platform resolved it.
+    pub path: String,
+    /// SHA-256 of the file bytes when it is small enough (32 MiB at most); `None` for a
+    /// bigger file, or when the platform could not hash it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
 /// Everything the service persists (R35). `generation` grows by one on every save.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -161,4 +174,7 @@ pub struct ProcessInfo {
     /// Linux: true when the user who runs the process cannot write the file. Windows: unused.
     pub file_user_writable: bool,
     pub cmdline: Vec<String>,
+    /// Existing regular files named on the command line (RTF5), resolved to absolute
+    /// paths by the platform; block side only.
+    pub arg_files: Vec<ArgFile>,
 }

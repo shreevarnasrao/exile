@@ -4,8 +4,8 @@
 use lockdown_core::enforce::{plan, Action};
 use lockdown_core::ist;
 use lockdown_core::model::{
-    AppEntry, AppList, BlockAction, EndRule, ListKind, Millis, Os, ProcessInfo, Schedule, Settings,
-    State,
+    AppEntry, AppList, ArgFile, BlockAction, EndRule, ListKind, Millis, Os, ProcessInfo, Schedule,
+    Settings, State,
 };
 use lockdown_core::policy::{any_enforcing, decide, PolicyInput, Verdict};
 
@@ -37,6 +37,7 @@ fn proc(path: &str) -> ProcessInfo {
         has_window: true,
         file_user_writable: false,
         cmdline: Vec::new(),
+        arg_files: Vec::new(),
     }
 }
 
@@ -59,6 +60,18 @@ fn with_cmdline(mut p: ProcessInfo, args: &[&str]) -> ProcessInfo {
 fn session0(mut p: ProcessInfo) -> ProcessInfo {
     p.session = 0;
     p.has_window = false;
+    p
+}
+
+/// RTF5: files the platform already resolved from the command line.
+fn with_arg_files(mut p: ProcessInfo, files: &[(&str, Option<&str>)]) -> ProcessInfo {
+    p.arg_files = files
+        .iter()
+        .map(|(path, sha)| ArgFile {
+            path: path.to_string(),
+            sha256: sha.map(|s| s.to_string()),
+        })
+        .collect();
     p
 }
 
@@ -569,6 +582,31 @@ fn r12_minimize_or_close() {
     st.settings.action = BlockAction::Close;
     let ip = input(&st);
     assert_eq!(plan(&ip, &procs), vec![Action::Kill(11), Action::Kill(22)],);
+}
+
+// ---------------------------------------------------------------- r26
+
+/// RTF5, R45: Lockdown's own install dir is decided before the block match, so a process
+/// running from it that names a blocked path among its arg files (lockdownctl opening a
+/// blocked file, say) is not killed.
+#[test]
+fn r45_install_dir_process_with_blocked_arg_file() {
+    let mut st = state();
+    st.lists.push(block_list("games", &[r"C:\Games\game.txt"]));
+    st.schedules.push(sched("s1", "games", at(9, 0), at(12, 0)));
+
+    let ctl = with_cmdline(
+        with_arg_files(
+            proc(r"C:\Program Files\Lockdown\bin\lockdownctl.exe"),
+            &[(r"C:\Games\game.txt", Some("aa11"))],
+        ),
+        &[r"lockdownctl.exe", r"C:\Games\game.txt"],
+    );
+    assert_eq!(
+        decide(&input(&st), &ctl),
+        Verdict::Allow,
+        "a file in the install dir stays exempt even when its command line names a blocked path"
+    );
 }
 
 // ---------------------------------------------------------------- r26

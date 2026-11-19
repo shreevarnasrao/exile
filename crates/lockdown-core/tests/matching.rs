@@ -3,7 +3,7 @@
 use lockdown_core::matching::{
     allow_entry_matches, block_entry_matches, is_shared_folder, script_target,
 };
-use lockdown_core::model::{AppEntry, Os, ProcessInfo};
+use lockdown_core::model::{AppEntry, ArgFile, Os, ProcessInfo};
 
 const WIN: Os = Os::Windows;
 const LIN: Os = Os::Linux;
@@ -42,6 +42,7 @@ fn proc(path: &str) -> ProcessInfo {
         has_window: true,
         file_user_writable: false,
         cmdline: Vec::new(),
+        arg_files: Vec::new(),
     }
 }
 
@@ -67,6 +68,18 @@ fn writable(mut p: ProcessInfo) -> ProcessInfo {
 
 fn with_cmdline(mut p: ProcessInfo, args: &[&str]) -> ProcessInfo {
     p.cmdline = args.iter().map(|s| s.to_string()).collect();
+    p
+}
+
+/// RTF5: files the platform already resolved from the command line.
+fn with_arg_files(mut p: ProcessInfo, files: &[(&str, Option<&str>)]) -> ProcessInfo {
+    p.arg_files = files
+        .iter()
+        .map(|(path, sha)| ArgFile {
+            path: path.to_string(),
+            sha256: sha.map(|s| s.to_string()),
+        })
+        .collect();
     p
 }
 
@@ -684,6 +697,105 @@ fn r01_script_cmdline_never_allows() {
     let e = sha(entry("/usr/bin/dash"), "aa11");
     let dash_games = with_cmdline(proc("/usr/bin/dash"), &["/usr/bin/dash", "/home/u/game.sh"]);
     assert!(allow_entry_matches(&e, &dash_games, LIN));
+}
+
+/// RTF5, RT3-01 to RT3-04: a blocked file named anywhere on the command line blocks the
+/// process, for every process: no host kind needed, no first-argument guessing left.
+#[test]
+fn r02_arg_files_block_wherever_the_file_is_named() {
+    // The blocklist entry holds path, name and sha256 (R43).
+    let e = sha(entry("/home/u/game.sh"), "aa11");
+
+    // By path: an interpreter the host lists never knew (RT3-04, the myawk case).
+    let myawk = with_arg_files(
+        with_cmdline(proc("/usr/bin/myawk"), &["myawk", "-f", "/home/u/game.sh"]),
+        &[("/home/u/game.sh", Some("aa11"))],
+    );
+    assert!(block_entry_matches(&e, &myawk, LIN, &[]));
+
+    // By path: the value of an attached option is a real file on the line (RT3-03).
+    let optval = with_arg_files(
+        with_cmdline(proc("/usr/bin/myawk"), &["myawk", "--f=/home/u/game.sh"]),
+        &[("/home/u/game.sh", Some("aa11"))],
+    );
+    assert!(block_entry_matches(&e, &optval, LIN, &[]));
+
+    // By hash: a renamed or hard-linked script, same bytes under another path (RT3-02).
+    let renamed = with_arg_files(
+        with_cmdline(proc("/usr/bin/host"), &["host", "/tmp/renamed.sh"]),
+        &[("/tmp/renamed.sh", Some("aa11"))],
+    );
+    assert!(block_entry_matches(&e, &renamed, LIN, &[]));
+
+    // By name only: the entry's file name equals the arg file's file name.
+    let e_other = entry("/opt/other/game.sh");
+    let by_name = with_arg_files(proc("/usr/bin/myawk"), &[("/tmp/x/extra/game.sh", None)]);
+    assert!(block_entry_matches(&e_other, &by_name, LIN, &[]));
+
+    // The arg file is not the process itself: a hash check against the PROCESS's own
+    // file would find nothing here, the arg file's sha does (RT3-02's hard link).
+    assert_ne!(renamed.path, "/tmp/renamed.sh");
+
+    // No match, no block: a decoy file with a different name, path and hash.
+    let decoy = with_arg_files(proc("/usr/bin/vim"), &[("/tmp/notes.txt", Some("bb22"))]);
+    assert!(!block_entry_matches(&e, &decoy, LIN, &[]));
+
+    // Windows: the same three ways, with the Windows path and case rules.
+    let e_win = sha(entry("C:\\Apps\\game.bat"), "aa11");
+    let host = with_arg_files(
+        with_cmdline(
+            proc("C:\\Users\\u\\strange.exe"),
+            &[r"strange.exe", "-File", r"C:\Users\u\game.bat"],
+        ),
+        &[(r"c:\users\u\GAME.BAT", Some("AA11"))],
+    );
+    assert!(block_entry_matches(&e_win, &host, WIN, &[]));
+    let renamed_win = with_arg_files(
+        proc("C:\\Users\\u\\host.exe"),
+        &[(r"C:\Users\u\deleted\game2.bat", Some("aa11"))],
+    );
+    assert!(block_entry_matches(&e_win, &renamed_win, WIN, &[]));
+    let decoy_win = with_arg_files(
+        proc("C:\\Windows\\notepad.exe"),
+        &[(r"C:\x\notes.txt", None)],
+    );
+    assert!(!block_entry_matches(&e_win, &decoy_win, WIN, &[]));
+}
+
+/// RTF5, R1: the command line only ever adds blocking. An allowlist entry for a file
+/// that appears only in another process's arg files allows nothing there (and the
+/// helper grouping, which reads only exe paths, never fires from an arg file).
+#[test]
+fn r01_arg_files_never_allow() {
+    // Linux: the allowlisted script, named in dash's arg files, does not allow dash.
+    let e = sha(entry("/opt/work/allowed"), "aa11");
+    let loader = with_cmdline(
+        with_arg_files(
+            proc("/lib64/ld-linux-x86-64.so.2"),
+            &[("/opt/work/allowed", Some("aa11"))],
+        ),
+        &["/lib64/ld-linux-x86-64.so.2", "/opt/work/allowed"],
+    );
+    assert!(!allow_entry_matches(&e, &loader, LIN));
+    // An unrelated interpreter naming the allowed path: not allowed by it either.
+    let stranger = with_arg_files(
+        proc("/usr/bin/myawk"),
+        &[("/opt/work/allowed", Some("aa11"))],
+    );
+    assert!(!allow_entry_matches(&e, &stranger, LIN));
+
+    // Windows: an entry naming another app's file stays about the exe, not the command
+    // line: the stranger runs elsewhere, so the helper grouping cannot reach it either.
+    let e_win = pe(
+        entry("C:\\Users\\bob\\Apps\\MyApp\\app.exe"),
+        "App.exe",
+        "MyApp",
+    );
+    let p_win = with_arg_files(
+        proc("C:\\Users\\bob\\OtherPlace\\stranger.exe"),
+        &[(r"C:\Users\bob\Apps\MyApp\app.exe", Some("aa11"))],
+    );
+    assert!(!allow_entry_matches(&e_win, &p_win, WIN));
 }
 
 #[test]

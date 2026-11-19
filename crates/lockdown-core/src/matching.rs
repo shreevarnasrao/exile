@@ -157,6 +157,23 @@ pub fn block_entry_matches(
     if name_eq(&entry.name, &p.name, os) {
         return true;
     }
+    // RTF5: a blocked file named anywhere on the command line blocks the process too.
+    // The command line is user input and the arg files are block side only, so this can
+    // only ever add blocking; the allow rules below never read `p.arg_files` (R1).
+    for arg in &p.arg_files {
+        // Path equal: the entry names the file the command line names, absolute on both.
+        if path_eq(&entry.path, &arg.path, os) {
+            return true;
+        }
+        // Name equal: the entry's file name is the file name of the arg file.
+        if file_name_of(&arg.path, os).is_some_and(|n| name_eq(&entry.name, n, os)) {
+            return true;
+        }
+        // Hash equal: both sides hold a SHA-256 and it is the same one.
+        if sha_eq(&entry.sha256, &arg.sha256) {
+            return true;
+        }
+    }
     // RT1-02: the process is a script host running a listed script from its command line.
     script_entry_matches(entry, p, os, host_hashes)
 }

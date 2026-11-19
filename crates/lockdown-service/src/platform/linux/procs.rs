@@ -11,7 +11,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use lockdown_core::{Os, ProcessInfo};
+use lockdown_core::{ArgFile, Os, ProcessInfo};
 use sha2::{Digest, Sha256};
 
 use super::super::api::Platform;
@@ -20,6 +20,13 @@ const PROC_DIR: &str = "/proc";
 /// The one Chrome install a Linux build ships (R44).
 const CHROME_BIN: &str = "/opt/google/chrome/chrome";
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
+
+/// RTF5: how many arguments after argv[0] are read for named files.
+const MAX_ARG_ARGS: usize = 16;
+/// RTF5: how many arg files one process reports at most.
+const MAX_ARG_FILES: usize = 8;
+/// RTF5: only a file of at most 32 MiB is hashed; a bigger one keeps `sha256: None`.
+const MAX_ARG_HASH_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Cache key of a SHA-256: (path, size, mtime seconds, mtime nanoseconds, ctime seconds,
 /// ctime nanoseconds, inode) (R38, R43). A user can fake mtime, but not ctime or the inode,
@@ -30,9 +37,20 @@ type ShaKey = (String, u64, i64, i64, i64, i64, u64);
 /// readable; a test user sees only its own processes.
 ///
 /// Wired into `run()` by the enforcer task; the unit tests below construct it until then.
-#[derive(Default)]
 pub struct LinuxPlatform {
     sha_cache: HashMap<ShaKey, String>,
+    /// RTF5: arg files are computed only while a block can act; `true` so a platform
+    /// built directly and snapshotted (the unit tests) still reports arg files.
+    arg_files_on: bool,
+}
+
+impl Default for LinuxPlatform {
+    fn default() -> Self {
+        Self {
+            sha_cache: HashMap::new(),
+            arg_files_on: true,
+        }
+    }
 }
 
 impl LinuxPlatform {
@@ -55,6 +73,65 @@ impl LinuxPlatform {
         let hash = sha256_file(path)?;
         self.sha_cache.insert(key, hash.clone());
         Some(hash)
+    }
+
+    /// The existing regular files the command line names, resolved to absolute paths
+    /// (RTF5). Each argument after argv[0], up to the first [`MAX_ARG_ARGS`], is one
+    /// candidate: an `--name=value` or `-X=value` option hands over its value, quotes
+    /// come off, a relative path resolves against the process's cwd, and only a real
+    /// regular file stays. The process's own exe never counts as its own argument
+    /// file. Hashes come from the same SHA cache the exe hash uses, and only for files
+    /// of at most [`MAX_ARG_HASH_BYTES`]; bigger files keep their path with no hash.
+    /// Paths dedupe; at most [`MAX_ARG_FILES`] files per process. The cwd link is read
+    /// only when some argument is relative.
+    fn arg_files_from_cmdline(
+        &mut self,
+        pid: u32,
+        cmdline: &[String],
+        own_exe: &str,
+    ) -> Vec<ArgFile> {
+        let mut out: Vec<ArgFile> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        // Read /proc/<pid>/cwd once, and only when a relative argument needs it.
+        let mut cwd: Option<PathBuf> = None;
+        for arg in cmdline.iter().skip(1).take(MAX_ARG_ARGS) {
+            let mut candidate = arg_value_of(arg);
+            if candidate.is_empty() {
+                continue;
+            }
+            if !candidate.starts_with('/') {
+                if cwd.is_none() {
+                    cwd = fs::read_link(status_path(pid, "cwd")).ok();
+                }
+                // A relative argument with no readable cwd is skipped, not guessed.
+                let Some(base) = &cwd else { continue };
+                candidate = base.join(&candidate).to_string_lossy().into_owned();
+            }
+            if candidate == own_exe {
+                continue; // the process's own exe is not its argument file
+            }
+            let Ok(meta) = fs::metadata(&candidate) else {
+                continue;
+            };
+            if !meta.is_file() || seen.contains(&candidate) {
+                continue;
+            }
+            // Only a file of at most 32 MiB is hashed; a bigger one stays with no hash.
+            let sha256 = if meta.len() <= MAX_ARG_HASH_BYTES {
+                self.cached_sha256(Path::new(&candidate))
+            } else {
+                None
+            };
+            seen.push(candidate.clone());
+            out.push(ArgFile {
+                path: candidate,
+                sha256,
+            });
+            if out.len() >= MAX_ARG_FILES {
+                break;
+            }
+        }
+        out
     }
 
     /// One process row. None when /proc/<pid>/exe cannot be read: kernel threads have no exe,
@@ -82,6 +159,13 @@ impl LinuxPlatform {
                     .collect()
             })
             .unwrap_or_default();
+        // RTF5: files named on the command line, resolved to absolute paths here so the
+        // matching rule can block a listed one; computed only while a block can act.
+        let arg_files = if self.arg_files_on {
+            self.arg_files_from_cmdline(pid, &cmdline, &path)
+        } else {
+            Vec::new()
+        };
         let file_stat = fs::metadata(&path).ok();
         let file_user_writable = if deleted {
             // A deleted exe is fully in the hands of whoever unlinked it: count it
@@ -121,7 +205,28 @@ impl LinuxPlatform {
             has_window: false, // v1 sees no windows, so minimize must fall through to kill (R12)
             file_user_writable,
             cmdline,
+            arg_files,
         })
+    }
+}
+
+/// The value an option argument carries: for `--name=value` or `-X=value` the part
+/// after the first `=`, otherwise the argument itself. Surrounding quotes come off.
+fn arg_value_of(arg: &str) -> String {
+    let value = match arg.find('=') {
+        // Only an option-looking argument (--name=v, -X=v) hands over its value; a
+        // plain argument keeps its `=` characters.
+        Some(i) if arg.starts_with('-') && i > 0 => arg[i + 1..].to_string(),
+        _ => arg.to_string(),
+    };
+    let trimmed = value.trim();
+    if trimmed.len() >= 2
+        && (trimmed.starts_with('"') && trimmed.ends_with('"')
+            || trimmed.starts_with('\'') && trimmed.ends_with('\''))
+    {
+        trimmed[1..trimmed.len() - 1].to_string()
+    } else {
+        trimmed.to_string()
     }
 }
 
@@ -221,6 +326,10 @@ fn clock_ms(clock: libc::clockid_t) -> i64 {
 impl Platform for LinuxPlatform {
     fn os(&self) -> Os {
         Os::Linux
+    }
+
+    fn set_arg_files(&mut self, on: bool) {
+        self.arg_files_on = on;
     }
 
     fn snapshot(&mut self) -> Vec<ProcessInfo> {
@@ -722,5 +831,93 @@ mod tests {
             .status()
             .expect("sudo runs on the test machine");
         assert!(status.success(), "sudo -n {} failed", args.join(" "));
+    }
+
+    /// The dash binary of this system (RTF5's wrapper: it keeps the command line).
+    fn dash_bin() -> PathBuf {
+        if Path::new("/bin/dash").is_file() {
+            PathBuf::from("/bin/dash")
+        } else {
+            PathBuf::from("/usr/bin/dash")
+        }
+    }
+
+    /// RTF5: a relative argument resolves against /proc/<pid>/cwd and lands in arg_files
+    /// with its absolute path and the sha of the file bytes; the file stays a regular file.
+    #[test]
+    fn rtf5_arg_file_resolves_relative_and_hashes() {
+        let work = std::env::temp_dir().join(format!("lockdown-rtf5-ar-{}", std::process::id()));
+        fs::create_dir_all(&work).expect("the temp folder is creatable");
+        let script = work.join("blocked.sh");
+        fs::write(&script, b"echo blocked\n").expect("the temp file writes");
+        let expected = sha256_file(&script).expect("hashing works");
+        let expected_abs = script.canonicalize().expect("the temp path canonicalizes");
+        // GNU sleep rejects an extra non-time operand at once (checked: rc=1 in 0.006 s
+        // on the test VM), so the wrapper is a byte copy of dash: it forks its sleep
+        // child and keeps the command line with the relative file argument.
+        let shell = work.join("mysh");
+        fs::copy(dash_bin(), &shell).expect("copying the shell works");
+        let mut child = Command::new(&shell)
+            .args(["-c", "sleep 30", "blocked.sh"])
+            .current_dir(&work)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawning the shell works");
+        let mut platform = LinuxPlatform::default();
+        let row =
+            find_process(&mut platform, child.id()).expect("the child appears in the snapshot");
+        let _ = platform.kill(child.id());
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&work);
+
+        assert_eq!(row.arg_files.len(), 1, "one arg file: {:?}", row.arg_files);
+        let arg = &row.arg_files[0];
+        assert_eq!(
+            Path::new(&arg.path),
+            expected_abs.as_path(),
+            "the relative argument resolved to the absolute temp path"
+        );
+        assert_eq!(
+            arg.sha256.as_deref(),
+            Some(expected.as_str()),
+            "the sha is the one the exe's cache computes for the same bytes"
+        );
+    }
+
+    /// RTF5: a file of over 32 MiB keeps its arg-file path but no sha is hashed for it.
+    #[test]
+    fn rtf5_big_arg_file_keeps_path_without_sha() {
+        let work = std::env::temp_dir().join(format!("lockdown-rtf5-big-{}", std::process::id()));
+        fs::create_dir_all(&work).expect("the temp folder is creatable");
+        let big = work.join("big.bin");
+        let file = fs::File::create(&big).expect("the sparse file is creatable");
+        file.set_len(33 * 1024 * 1024)
+            .expect("the sparse file grows");
+        drop(file);
+        let shell = work.join("mysh2");
+        fs::copy(dash_bin(), &shell).expect("copying the shell works");
+        let mut child = Command::new(&shell)
+            .args(["-c", "sleep 30", "big.bin"])
+            .current_dir(&work)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawning the wrapper works");
+        let mut platform = LinuxPlatform::default();
+        let row =
+            find_process(&mut platform, child.id()).expect("the wrapper appears in the snapshot");
+        let _ = platform.kill(child.id());
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&work);
+
+        let arg = &row.arg_files[0];
+        assert_eq!(Path::new(&arg.path), big.as_path(), "the big file is named");
+        assert!(
+            arg.sha256.is_none(),
+            "a file over 32 MiB is not hashed (sha256 stays None)"
+        );
     }
 }
