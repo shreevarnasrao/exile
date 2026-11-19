@@ -448,9 +448,7 @@ fn watchdog_loop(engine: EngineRef, stop: Arc<AtomicBool>, install: PathBuf) {
             }
             let running = guard.platform.snapshot().iter().any(|p| {
                 p.name.eq_ignore_ascii_case(UI_EXE)
-                    && p.path
-                        .get(..folder.len())
-                        .is_some_and(|head| head.eq_ignore_ascii_case(&folder))
+                    && path_in_folder(&p.path, &folder)
                     && p.session == session
             });
             (!running).then_some(session)
@@ -459,6 +457,23 @@ fn watchdog_loop(engine: EngineRef, stop: Arc<AtomicBool>, install: PathBuf) {
             start_ui(&install, session);
         }
     }
+}
+
+/// RT5W-04: true when `path` is inside `folder`: it starts with the folder plus a `\`,
+/// compared case-insensitively with `/` treated as `\`. A bare prefix match would also
+/// count a neighbour folder ('C:\Program Files\Lockdown-Evil\lockdown.exe' must not count
+/// as the UI running from 'C:\Program Files\Lockdown').
+fn path_in_folder(path: &str, folder: &str) -> bool {
+    let key = path.replace('/', "\\").to_ascii_lowercase();
+    let mut prefix = folder.replace('/', "\\").to_ascii_lowercase();
+    while prefix.ends_with('\\') {
+        prefix.pop();
+    }
+    if prefix.is_empty() {
+        return false;
+    }
+    prefix.push('\\');
+    key.starts_with(&prefix)
 }
 
 /// True while any non-cancelled schedule has not ended (test-mode blocks included: they are
@@ -606,6 +621,42 @@ fn rest(stop: &AtomicBool, ms: u64) {
 mod tests {
     use super::*;
     use crate::engine::testutil::*;
+
+    #[test]
+    fn rt5w04_path_in_folder_boundary() {
+        let folder = r"C:\Program Files\Lockdown";
+        let other = r"C:\Program Files\LockdownOther";
+        // The UI exe counts when it is inside the folder, in any letter case; a forward
+        // slash is the same separator.
+        assert!(path_in_folder(
+            r"C:\Program Files\Lockdown\lockdown.exe",
+            folder
+        ));
+        assert!(path_in_folder(
+            r"c:/program files/LOCKDOWN/lockdown.exe",
+            folder
+        ));
+        // A path that only starts with the folder text, with no separator after it,
+        // never counts (RT5W-04).
+        assert!(!path_in_folder(
+            r"C:\Program Files\Lockdown-Evil\lockdown.exe",
+            folder
+        ));
+        assert!(!path_in_folder(
+            r"C:\Program Files\LockdownX\lockdown.exe",
+            folder
+        ));
+        assert!(!path_in_folder(folder, folder));
+        // Another folder keeps its own exe to itself.
+        assert!(path_in_folder(
+            r"C:\Program Files\LockdownOther\lockdown.exe",
+            other
+        ));
+        assert!(!path_in_folder(
+            r"C:\Program Files\Lockdown\lockdown.exe",
+            other
+        ));
+    }
 
     #[test]
     fn r36_watchdog_wakes_for_live_schedules() {

@@ -20,14 +20,25 @@ pub fn is_chrome(p: &ProcessInfo, known_hashes: &[String], os: Os) -> bool {
     by_name || hash_is_known(p, known_hashes)
 }
 
-/// True when this Chrome process is an install the owner allowed in settings (exact path match).
+/// True when this Chrome process is an install the owner allowed in settings (exact path
+/// match). RT5W-06: when the running file is user-writable, the allow entry must carry the
+/// file's SHA-256 and it must equal the process's (the R43 rule); a missing hash on either
+/// side never matches (fail closed). A non-writable path needs no hash.
 pub fn chrome_is_allowed(p: &ProcessInfo, allowed: &[AppEntry], os: Os) -> bool {
-    match os {
-        Os::Windows => {
-            let key = windows_path_key(&p.path);
-            allowed.iter().any(|e| windows_path_key(&e.path) == key)
-        }
-        Os::Linux => allowed.iter().any(|e| e.path == p.path),
+    allowed.iter().any(|e| {
+        let path_matches = match os {
+            Os::Windows => windows_path_key(&e.path) == windows_path_key(&p.path),
+            Os::Linux => e.path == p.path,
+        };
+        path_matches && (!p.file_user_writable || sha_eq(&e.sha256, &p.sha256))
+    })
+}
+
+/// SHA-256 compare (R43): both sides hold a value, and they match case-insensitively.
+fn sha_eq(entry: &Option<String>, found: &Option<String>) -> bool {
+    match (entry, found) {
+        (Some(x), Some(y)) => x.eq_ignore_ascii_case(y),
+        _ => false,
     }
 }
 

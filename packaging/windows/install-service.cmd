@@ -12,6 +12,7 @@ if errorlevel 1 (
 )
 
 echo Installing the Lockdown service...
+echo Lockdown must run from C:\Program Files\Lockdown: copy the three files there first.
 "%~dp0lockdownd.exe" install
 if errorlevel 1 (
   echo The Lockdown service install failed. See the message above.

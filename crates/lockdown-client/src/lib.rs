@@ -89,19 +89,22 @@ impl Write for Conn {
 fn open_path(path: &str) -> std::io::Result<Conn> {
     unsafe {
         use std::os::windows::io::FromRawHandle as _;
-        use windows_sys::Win32::Foundation::{
-            CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_GENERIC_READ, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, OPEN_EXISTING,
         };
-        use windows_sys::Win32::Storage::FileSystem::{CreateFileW, OPEN_EXISTING};
         use windows_sys::Win32::System::Pipes::{SetNamedPipeHandleState, PIPE_READMODE_BYTE};
 
         let mut wide: Vec<u16> = path.encode_utf16().collect();
         wide.push(0);
-        // Read and write, existing only: the pipe is already there (R34). Share mode 0 keeps the
-        // pipe to one client; no security attributes are given.
+        // Read and write data, existing only: the pipe is already there (R34). Share mode 0
+        // keeps the pipe to one client; no security attributes are given. Exactly these
+        // rights, never GENERIC_WRITE: that carries FILE_CREATE_PIPE_INSTANCE (0x4), which
+        // the pipe's data-only user ACE (R34, RT5W-02) no longer grants, so asking for it
+        // would fail the open for an un-elevated UI.
         let handle = CreateFileW(
             wide.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
+            FILE_GENERIC_READ | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES,
             0,
             std::ptr::null(),
             OPEN_EXISTING,

@@ -10,10 +10,13 @@ This folder has the three Lockdown programs, made for Windows 64-bit:
 
 Install the service (admin)
 ---------------------------
-Right-click install-service.cmd and choose "Run as administrator". It creates the
-Windows service, the watchdog tasks, the Safe Mode keys and the data dirs, and it
-starts the service. Nothing else is installed. To start the hidden app with every
-login, add a Run entry for lockdown.exe --background yourself (or use the installer,
+First copy the three files into C:\Program Files\Lockdown: install refuses to run
+from any other folder, because the service must live where only administrators can
+change its files. Then right-click install-service.cmd in that folder and choose
+"Run as administrator". It creates the Windows service, the watchdog tasks, the
+Safe Mode keys and the data dirs, and it starts the service. Nothing else is
+installed. To start the hidden app with every login, add a Run entry for
+lockdown.exe --background yourself (or use the installer,
 Lockdown-Setup-<version>-unsigned.exe, which is part of the release).
 
 This build is not signed. Windows SmartScreen may warn you the first time you start

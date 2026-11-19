@@ -75,6 +75,36 @@ const SDDL_UNINSTALL_DIR: &str = "D:P(A;OICI;GA;;;BA)(A;OICI;GA;;;SY)";
 const FAILURE_DELAY_MS: u32 = 1000;
 const FAILURE_RESET_S: u32 = 60;
 
+/// RT5W-01: true when `exe` sits inside one of the Program Files folders. The compare is
+/// case-insensitive with `/` treated as `\`, and the exe must start with the folder followed
+/// by a `\`, so `C:\Program Files\LockdownX\...` only matches the `C:\Program Files\LockdownX`
+/// folder and `C:\Program FilesX\a.exe` never matches `C:\Program Files`.
+#[cfg_attr(feature = "dev-escape", allow(dead_code))]
+fn in_program_files(exe: &str, program_files: &[String]) -> bool {
+    let exe_key = exe.replace('/', "\\").to_ascii_lowercase();
+    program_files.iter().any(|folder| {
+        let mut prefix = folder.replace('/', "\\").to_ascii_lowercase();
+        while prefix.ends_with('\\') {
+            prefix.pop();
+        }
+        if prefix.is_empty() {
+            return false;
+        }
+        prefix.push('\\');
+        exe_key.starts_with(&prefix)
+    })
+}
+
+/// The Program Files folders from the environment; unset or empty variables are skipped.
+#[cfg_attr(feature = "dev-escape", allow(dead_code))]
+fn program_files_folders() -> Vec<String> {
+    ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .filter(|value| !value.is_empty())
+        .collect()
+}
+
 /// `lockdownd install`: create everything and start the service. Returns the exit code.
 pub fn install() -> i32 {
     let exe = match std::env::current_exe() {
@@ -84,6 +114,21 @@ pub fn install() -> i32 {
             return 1;
         }
     };
+
+    // RT5W-01: the service's own re-arm runs this exe as SYSTEM, so it must live in a folder
+    // only administrators can change. Before anything else is created, refuse any other
+    // placement. (Under dev-escape the test service installs from the build folder, so the
+    // check is skipped there.)
+    #[cfg(not(feature = "dev-escape"))]
+    {
+        let folders = program_files_folders();
+        if !in_program_files(&exe.to_string_lossy(), &folders) {
+            eprintln!(
+                "lockdownd install: Lockdown must run from a folder only administrators can change. Put the three files in C:\\Program Files\\Lockdown and run install again."
+            );
+            return 2;
+        }
+    }
 
     // The data directory comes first, but its key file must exist BEFORE the directory ACL
     // is applied: after that only SYSTEM may create files in it (R35), and the installer is
@@ -944,5 +989,37 @@ mod tests {
             sddl_to_sd("not an sddl string").is_err(),
             "junk SDDL is refused"
         );
+    }
+
+    #[test]
+    fn rt5w01_in_program_files() {
+        let pf = ["C:\\Program Files".to_string()];
+        let lockx = ["C:\\Program Files\\LockdownX".to_string()];
+        let exe = r"C:\Program Files\Lockdown\lockdownd.exe";
+
+        // Inside the folder, and letter case does not matter.
+        assert!(in_program_files(exe, &pf));
+        assert!(in_program_files(
+            r"c:\program files\LOCKDOWN\lockdownd.exe",
+            &pf
+        ));
+        // Forward slashes are treated as backslashes.
+        assert!(in_program_files(
+            "C:/Program Files/Lockdown/lockdownd.exe",
+            &pf
+        ));
+
+        // The boundary (RT5W-01): the lookalike neighbour "C:\Program FilesX" without a
+        // separator after the prefix never matches, and neither does a sibling folder.
+        assert!(!in_program_files(r"C:\Program FilesX\lockdownd.exe", &pf));
+        assert!(!in_program_files(exe, &lockx));
+        // The deeper folder holds its own exe, never the sibling's.
+        assert!(in_program_files(
+            r"C:\Program Files\LockdownX\lockdownd.exe",
+            &lockx
+        ));
+
+        // An unset list (empty) holds nothing to install into: refuse.
+        assert!(!in_program_files(exe, &[]));
     }
 }
