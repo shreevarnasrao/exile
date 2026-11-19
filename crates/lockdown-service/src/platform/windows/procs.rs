@@ -1385,6 +1385,7 @@ mod tests {
             .expect("can start cmd.exe");
         std::thread::sleep(std::time::Duration::from_millis(500));
         let pid = child.id();
+        eprintln!("[lead] child pid {pid} direct cmdline {:?} creation {}", process_open_cmdline(pid), process_creation(pid));
         let mut platform = WinPlatform::new();
         let snap = platform.snapshot();
         let row = snap
