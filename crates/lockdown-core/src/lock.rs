@@ -48,6 +48,15 @@ pub enum Change {
     CancelTest {
         id: String,
     },
+    /// Start spending the allowance of an enforcing schedule (allowed while locked: the
+    /// budget was fixed with the schedule).
+    StartAllowance {
+        schedule_id: String,
+    },
+    /// Stop spending the allowance (always allowed: it only makes the block stricter).
+    StopAllowance {
+        schedule_id: String,
+    },
     UpdateSettings {
         settings: Settings,
     },
@@ -247,6 +256,7 @@ pub fn apply(
                 breaks: None,
                 test_mode: false,
                 cancelled: false,
+                allowance_min: None,
             });
         }
         Change::StartTest {
@@ -276,6 +286,7 @@ pub fn apply(
                 breaks: None,
                 test_mode: true,
                 cancelled: false,
+                allowance_min: None,
             });
         }
         Change::CancelTest { id } => {
@@ -286,6 +297,13 @@ pub fn apply(
                 return Err(LockError::NotTestMode);
             }
             s.cancelled = true;
+        }
+        Change::StartAllowance { .. } | Change::StopAllowance { .. } => {
+            // The allowance rules land with the allowance worker (ux-core); until then the
+            // change is refused, so nothing loosens.
+            return Err(LockError::Invalid(
+                "allowance is not available in this build".to_string(),
+            ));
         }
         Change::UpdateSettings { settings } => {
             if is_locked(state, now, boot_id)

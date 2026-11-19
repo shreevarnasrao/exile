@@ -102,6 +102,7 @@ mod tests {
                     breaks: None,
                     test_mode: false,
                     cancelled: false,
+                    allowance_min: None,
                 }],
                 ..State::default()
             },
@@ -111,6 +112,8 @@ mod tests {
             in_break_ids: in_break.iter().map(|s| s.to_string()).collect(),
             time_ok: true,
             tampered: false,
+            allowance: Vec::new(),
+            recent_blocked: Vec::new(),
         }
     }
 

@@ -310,6 +310,8 @@ impl<P: Platform> Engine<P> {
             in_break_ids: self.break_ids(now).into_iter().collect(),
             time_ok: now.is_some(),
             tampered: self.tampered,
+            allowance: Vec::new(),
+            recent_blocked: Vec::new(),
         }
     }
 
@@ -687,6 +689,7 @@ pub(crate) mod testutil {
             breaks: None,
             test_mode: false,
             cancelled: false,
+            allowance_min: None,
         }
     }
 
@@ -723,6 +726,7 @@ pub(crate) mod testutil {
             breaks: None,
             test_mode: false,
             cancelled: false,
+            allowance_min: None,
         }
     }
 

@@ -30,6 +30,8 @@ mod fake {
                 in_break_ids: Vec::new(),
                 time_ok: true,
                 tampered: false,
+                allowance: Vec::new(),
+                recent_blocked: Vec::new(),
             },
         }
     }

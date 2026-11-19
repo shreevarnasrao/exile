@@ -132,6 +132,7 @@ mod tests {
         State {
             generation: 3,
             last_trusted: Some(T0),
+            allowance_use: Vec::new(),
             ..State::default()
         }
     }

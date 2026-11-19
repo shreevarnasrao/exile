@@ -130,6 +130,7 @@ fn ask(cmd: Command, client: &mut Client) -> Result<Response, String> {
                     breaks,
                     test_mode: false,
                     cancelled: false,
+                    allowance_min: None,
                 },
             },
         },

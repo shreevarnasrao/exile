@@ -261,6 +261,7 @@ fn demo_state() -> State {
                 }),
                 test_mode: false,
                 cancelled: false,
+                allowance_min: None,
             },
             // The running block (R16): it started 15 minutes ago and ends 45 minutes from now.
             Schedule {
@@ -274,6 +275,7 @@ fn demo_state() -> State {
                 breaks: None,
                 test_mode: false,
                 cancelled: false,
+                allowance_min: None,
             },
             // The repeating schedule (R46): every weekday until four weeks from today.
             Schedule {
@@ -290,6 +292,7 @@ fn demo_state() -> State {
                 breaks: None,
                 test_mode: false,
                 cancelled: false,
+                allowance_min: None,
             },
             // One break (R9): the allow list runs with 25 minutes of work and 5 of break, so the
             // Status tab shows the frozen app with its Restart button (R32).
@@ -307,10 +310,12 @@ fn demo_state() -> State {
                 }),
                 test_mode: false,
                 cancelled: false,
+                allowance_min: None,
             },
         ],
         recent: vec![app("code.exe"), app("game.exe")],
         last_trusted: Some(now),
+        allowance_use: Vec::new(),
     }
 }
 

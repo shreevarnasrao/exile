@@ -24,6 +24,7 @@ fn sample(generation: u64) -> State {
         schedules: vec![],
         recent: vec![],
         last_trusted: None,
+        allowance_use: Vec::new(),
     }
 }
 

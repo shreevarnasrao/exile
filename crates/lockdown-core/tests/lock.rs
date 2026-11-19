@@ -46,6 +46,7 @@ fn sched(id: &str, list_id: &str, start: Millis, end: Millis) -> Schedule {
         breaks: None,
         test_mode: false,
         cancelled: false,
+        allowance_min: None,
     }
 }
 
@@ -66,6 +67,7 @@ fn base_state() -> State {
         schedules: Vec::new(),
         recent: Vec::new(),
         last_trusted: None,
+        allowance_use: Vec::new(),
     }
 }
 
@@ -523,6 +525,7 @@ fn r21_start_now() {
             breaks: None,
             test_mode: false,
             cancelled: false,
+            allowance_min: None,
         }
     );
     assert!(schedule::is_enforcing(added, T + MIN, BOOT));
@@ -556,6 +559,7 @@ fn r22_locked_actions_fail() {
         Box::new(move |s: &State| Change::UpdateSettings {
             settings: Settings {
                 protection_on: false,
+                notify_app_blocked: true,
                 ..s.settings.clone()
             },
         }),
