@@ -306,7 +306,7 @@ impl WinPlatform {
         if self.arg_sha_cache.len() >= 20_000 {
             self.arg_sha_cache.clear();
         }
-        self.arg_sha_cache.insert(key, hash);
+        self.arg_sha_cache.insert(key, hash.clone());
         hash
     }
 
