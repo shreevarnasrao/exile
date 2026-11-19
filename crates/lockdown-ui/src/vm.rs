@@ -692,22 +692,21 @@ impl AppVM {
     }
 
     /// R4 in v1: the exe path comes from a text field, for no system packages (no native dialog).
+    /// R43: the entry takes the file's identity from the client helper, so it also stores the
+    /// SHA-256 and, on Windows, the PE names (RT4W-03). A file the helper cannot read adds
+    /// nothing and says why.
     pub fn add_exe_path(&mut self, path: &str) {
         let p = path.trim();
         if p.is_empty() {
             self.message = Some("Give the exe file".to_string());
             return;
         }
-        let name = std::path::Path::new(p)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map_or_else(|| p.to_string(), ToString::to_string);
-        let entry = AppEntry {
-            path: p.to_string(),
-            name,
-            original_filename: None,
-            product_name: None,
-            sha256: None,
+        let entry = match lockdown_client::app_entry(p) {
+            Ok(entry) => entry,
+            Err(e) => {
+                self.message = Some(format!("Cannot read that file: {e}"));
+                return;
+            }
         };
         self.change_list(|l| l.apps.push(entry));
     }
@@ -2208,6 +2207,37 @@ mod tests {
                 .starts_with("The schedule needs a start:"),
             "got {}",
             vm.schedule_summary_at(now)
+        );
+    }
+
+    #[test]
+    fn r43_add_exe_path_stores_the_file_sha256() {
+        // RT4W-03: a path typed into the lists tab gets the same identity as the recent-apps
+        // flow — the name and the SHA-256 of the file (R43) — so a renamed copy still matches.
+        let file = std::env::temp_dir().join(format!("lockdown-rtf7-{}.exe", std::process::id()));
+        std::fs::write(&file, b"hello").expect("the temp exe file writes");
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        vm.add_exe_path(&file.to_string_lossy());
+        let added = vm
+            .state
+            .lists
+            .first()
+            .and_then(|l| l.apps.last())
+            .expect("the typed path joined the list");
+        assert_eq!(added.name, file.file_name().and_then(|n| n.to_str()));
+        assert_eq!(
+            added.sha256.as_deref(),
+            Some("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"),
+            "the stored sha256 is the file's hash"
+        );
+        std::fs::remove_file(&file).ok();
+        // A path the helper cannot read adds nothing and says why (R34).
+        vm.add_exe_path("C:/no/such/file/lockdown-missing.exe");
+        assert_eq!(vm.state.lists[0].apps.len(), 1, "nothing joined");
+        let note = vm.message.clone().expect("the message says why");
+        assert!(
+            note.starts_with("Cannot read that file: "),
+            "got {note}"
         );
     }
 }
