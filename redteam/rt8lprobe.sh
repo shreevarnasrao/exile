@@ -474,10 +474,10 @@ phase_gate() {
     python3 - "$ATK/otherbytes.py" <<'PY'
 import sys
 src = "/var/lib/lockdown-test/fixtures/rt8l/attacker/bapp.py"
-with open(src, "rb") as f: b = bytearray(f.read())
-half = len(b) // 2
-b[half] = b[half] ^ 1
-open(sys.argv[1], "wb").write(bytes(b))
+with open(src, "rb") as f: b = f.read()
+assert b'gp1' in b, "marker not found for the same-size swap"
+b = b.replace(b'gp1', b'gp2', 1)   # one character, same size, still valid python
+open(sys.argv[1], "wb").write(b)
 PY
     chmod 644 "$ATK/otherbytes.py"
     run_att GATE-same-size-other-bytes 12 $NOBODY "$FX/host/mypy" "$ATK/otherbytes.py"
