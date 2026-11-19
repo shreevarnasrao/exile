@@ -849,8 +849,10 @@ fn r30_multiprocess_and_no_window() {
         },
     );
 
-    // Part 2 (R30 helpers): the allowlist names fixtures/app2/main.exe only; a second exe in
-    // the same private folder is the same app, so both keep running.
+    // Part 2 (R30 helpers, decision of 19 Nov after red-team RT1-01): the allowlist names
+    // fixtures/app2/main.exe only. C:\lockdown-test is writable by the test user, so a second
+    // exe there is NOT the same app: it is closed. (A helper in a protected folder is allowed;
+    // the core test r30_helper_in_protected_folder_allowed covers that case.)
     let main = fixture_copy("app2", "main");
     let helper = fixture_copy("app2", "helper");
     ok(
@@ -879,8 +881,8 @@ fn r30_multiprocess_and_no_window() {
     );
     let helper_child = kids.spawn(&helper, &["nowindow"]);
     assert!(
-        !exits_within(kids.child(helper_child), STAY_LIMIT),
-        "a helper exe in the same private folder must keep running (R30)"
+        exits_within(kids.child(helper_child), KILL_LIMIT),
+        "a second exe in a user-writable folder must be closed (R30, RT1-01)"
     );
 
     ok(
