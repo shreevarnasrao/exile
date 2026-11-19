@@ -2,6 +2,14 @@
 # RT4L probe (pass 4 worker rt4l): re-test RT3-01..04 live, then attack the RTF5 arg-file rule.
 set -u
 DM=$1
+if [ -z "$DM" ] ]; then
+  CTD=${CARGO_TARGET_DIR:-target}
+  DM="$CTD/debug/lockdownd"
+  if [ ! -x "$DM" ]; then
+    echo "EVID: building lockdownd on the VM"
+    cargo build -p lockdown-service --features dev-escape || exit 71
+  fi
+fi
 FX=/var/lib/lockdown-test/fixtures/rt4l
 ST=/var/lib/lockdown-test/rt4l-state
 RUN=/var/lib/lockdown-test/rt4l-run
@@ -34,14 +42,23 @@ target = sys.argv[1]
 with open(target, "w") as f:
     f.write("import os, time\n")
     f.write('os.system("touch /var/lib/lockdown-test/fixtures/rt4l/ran-marker")\n')
-    f.write("# pad\n" * 600000)
+    line = "# " + "x" * 78 + "\n"
+    for i in range(450000):
+        f.write(line)
     f.write("time.sleep(300)\n")
+with open(target) as f:
+    size = len(f.read())
+print("EVID: big.py size", size, "BR>32MiB" if size > 32 * 1024 * 1024 else "SMALL")
 PY
+  [ "$(stat -c%s "$FX/big.py" 2>/dev/null || echo 0)" -gt 33554432 ] || echo "EVID: WARN big.py under 32 MiB"; rm -f "$FX/ran-marker2"
   # The renamed byte-identical copies used in the attack phase.
   cp "$FX/big.py" "$FX/stolen.py" 2>/dev/null || true
   cp "$FX/script.sh" "$FX/sneak.sh"
-  chmod 755 "$FX/host" "$FX/mybash" "$FX/mypython" "$FX/myld" "$FX/myawk" "$FX/game" \
-            "$FX/script.sh" "$FX/script.py" "$FX/stolen.py" "$FX/sneak.sh" 2>/dev/null || true
+  cp "$DASH" "$FX/pysh"
+  printf 'x' >> "$FX/pysh"
+  printf 'BEGIN { system("touch %s/ran-marker"); system("sleep 60") }\n' "$FX" > "$FX/script.awk"
+  chmod 755 "$FX/host" "$FX/mybash" "$FX/mypython" "$FX/myld" "$FX/myawk" "$FX/pysh" \
+            "$FX/game" "$FX/script.sh" "$FX/script.py" "$FX/stolen.py" "$FX/sneak.sh" "$FX/script.awk" 2>/dev/null || true
   sleep 0.05
 }
 mkfix
