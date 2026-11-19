@@ -45,23 +45,26 @@ if p.poll() is None:
     p.kill()
 else:
     print("EVID: RT7L-04 pre-start game KILLED; about %.1f s after the block began (budget: 1 s, tick 0.5 s)" % elapsed_since_start)
-s = call('{"req":"dev_escape"}')
-say("dev escape (top level)", s)
-say("remove it", call(json.dumps({"req": "change", "change": {"op": "remove_schedule", "id": "lat"}})))
-say("remove it again", call(json.dumps({"req": "change", "change": {"op": "remove_schedule", "id": "lat"}})))
-
-echo "---- future schedule locks (R18/R20/R22)"
+print("---- future schedule locks (R18/R20/R22)")
 now = json.loads(call('{"req":"get_status"}'))["status"]["trusted_now"]
 say("future schedule on l2 (start +150 s)", call(json.dumps({"req": "change", "change": {"op": "add_schedule", "schedule": {"id": "fut", "list_id": "l2", "start": now + 150000, "end": {"type": "at", "end": now + 400000}}}})))
 say("delete_list l2 while future-scheduled", call(json.dumps({"req": "change", "change": {"op": "delete_list", "id": "l2"}})))
-say("update_list l2 emptied", call(json.dumps({"req": "change", "change": {"op": "update_list", "list": {"id": "l2", "name": "F", "kind": "block", "apps": []}}}})))
+say("update_list l2 emptied", call(json.dumps({"req": "change", "change": {"op": "update_list", "list": {"id": "l2", "name": "F", "kind": "block", "apps": []}}})))
 e2 = {"path": fx + "/extra", "name": "extra"}
-say("update_list l2 strict add", call(json.dumps({"req": "change", "change": {"op": "update_list", "list": {"id": "l2", "name": "F", "kind": "block", "apps": [dict(e), e2]}}}})))
+say("update_list l2 strict add", call(json.dumps({"req": "change", "change": {"op": "update_list", "list": {"id": "l2", "name": "F", "kind": "block", "apps": [dict(e), e2]}}})))
 say("remove_schedule of the future schedule", call(json.dumps({"req": "change", "change": {"op": "remove_schedule", "id": "fut"}})))
+s = call('{"req":"dev_escape"}')
+say("dev escape (top level)", s)
+say("remove lat after escape", call(json.dumps({"req": "change", "change": {"op": "remove_schedule", "id": "lat"}})))
+say("remove lat twice", call(json.dumps({"req": "change", "change": {"op": "remove_schedule", "id": "lat"}})))
+say("remove fut after escape", call(json.dumps({"req": "change", "change": {"op": "remove_schedule", "id": "fut"}})))
 PY
 
 echo "---- prerm uninstall-check, the missing row: UNLOCKED must exit 0"
-call '{"req":"change","change":{"op":"start_now","list_id":"l1","minutes":5,"id":"uc1"}}' >/dev/null
+call '{"req":"change","change":{"op":"create_list","list":{"id":"lb","name":"LB","kind":"block","apps":[{"path":"'"$FX"'/game","name":"game"}]}}}' >/dev/null
+r=$(call '{"req":"change","change":{"op":"start_now","list_id":"lb","minutes":5,"id":"uc1"}}')
+echo "EVID: relock start_now lb reply -> ${r:0:80}"
+call '{"req":"get_status"}' | grep -o '"locked":[a-z]*' | head -1 | sed 's/^/EVID: daemon /;s/$/ at uninstall-check time/'
 env LOCKDOWN_STATE_DIR="$ST" LOCKDOWN_RUN_DIR="$RUN" timeout 10 "$DM" uninstall-check >/dev/null 2>&1
 echo "EVID: uninstall-check while LOCKED -> exit $?"
 r=$(call '{"req":"dev_escape"}')
