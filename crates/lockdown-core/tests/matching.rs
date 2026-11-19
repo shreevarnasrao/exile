@@ -185,25 +185,27 @@ fn r43_app_matching() {
     assert!(block_entry_matches(&e, &proc("/usr/bin/game"), LIN, &[]));
     assert!(!block_entry_matches(&e, &proc("/usr/bin/Game"), LIN, &[]));
 
-    // Block rule: SHA-256 equal (both Some).
+    // Block rule: SHA-256 equal (both Some). Every process here lives outside the entry's
+    // folder, so only the rule under test can fire: the block-side folder rule (RT6W-04)
+    // would match a same-folder helper, and it has its own test.
     let e = sha(entry("C:\\Apps\\a.exe"), "aa11");
     assert!(block_entry_matches(
         &e,
-        &with_sha(proc("C:\\Apps\\renamed.exe"), "AA11"),
+        &with_sha(proc("C:\\Elsewhere\\renamed.exe"), "AA11"),
         WIN,
         &[]
     ));
     // Non-match: both hashes stored but different (path and name differ too, so no other rule fires).
     assert!(!block_entry_matches(
         &e,
-        &with_sha(proc("C:\\Apps\\copy.exe"), "bb22"),
+        &with_sha(proc("C:\\Elsewhere\\copy.exe"), "bb22"),
         WIN,
         &[]
     ));
     // Non-match: the process has no hash.
     assert!(!block_entry_matches(
         &e,
-        &proc("C:\\Apps\\renamed.exe"),
+        &proc("C:\\Elsewhere\\renamed.exe"),
         WIN,
         &[]
     ));
@@ -211,7 +213,7 @@ fn r43_app_matching() {
     // Block rule: OriginalFilename plus ProductName equal, non-empty on both.
     let e = pe(entry("C:\\Apps\\a.exe"), "Game.exe", "Super Game");
     let p = with(
-        proc("C:\\Apps\\moved.exe"),
+        proc("C:\\Elsewhere\\moved.exe"),
         Some("GAME.EXE"),
         Some("super game"),
     );
@@ -225,14 +227,14 @@ fn r43_app_matching() {
     // Non-match: the pair is not complete (ProductName differs).
     assert!(!block_entry_matches(
         &e,
-        &with(proc("C:\\Apps\\moved.exe"), Some("GAME.EXE"), Some("Other")),
+        &with(proc("C:\\Elsewhere\\moved.exe"), Some("GAME.EXE"), Some("Other")),
         WIN,
         &[]
     ));
     // Non-match: an empty PE name never pairs.
     assert!(!block_entry_matches(
         &pe(entry("C:\\Apps\\a.exe"), "", "Super Game"),
-        &with(proc("C:\\Apps\\moved.exe"), Some("x"), Some("super game")),
+        &with(proc("C:\\Elsewhere\\moved.exe"), Some("x"), Some("super game")),
         WIN,
         &[]
     ));
