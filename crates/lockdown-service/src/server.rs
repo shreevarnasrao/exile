@@ -68,8 +68,10 @@ fn apply_change<P: Platform>(e: &mut Engine<P>, change: Change) -> Response {
     let change = fill_boot_id(change, &boot_id);
     let change = match backfill_change(e, change) {
         Ok(change) => change,
-        Err(message) => {
-            return Response::Error { message };
+        Err(path) => {
+            return Response::Error {
+                message: cannot_read(&path),
+            };
         }
     };
     match lock::apply(&mut e.state, change, now, &boot_id) {
