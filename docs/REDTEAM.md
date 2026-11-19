@@ -2,7 +2,7 @@
 
 The attacker: a normal (not admin) user on their own computer who started a real block and wants to end it early, shorten it, or run a blocked app during it. An admin or root user can always stop or remove anything; that is out of scope.
 
-The target: two passes in a row with no high and no medium finding, on Windows and on Linux. Reached in passes 8 and 9 (19 Nov 2026). Pass 10 checks the features added after pass 9.
+The target: two passes in a row with no high and no medium finding, on Windows and on Linux. Reached in passes 8 and 9 (19 Nov 2026), and held in pass 10 (20 Nov 2026), which checked the features added after pass 9.
 
 ## Passes
 
@@ -11,7 +11,7 @@ The target: two passes in a row with no high and no medium finding, on Windows a
 | 1 to 7 | findings in each pass (pass 3: 3 high, 1 medium) | findings in each pass | RTF1 to RTF10 |
 | 8 | clean | clean | (lows: ux-core) |
 | 9 | clean | clean | (lows: ux-core) |
-| 10 | see below | see below | |
+| 10 | clean (new features, both systems' shared code) | clean | (3 lows, kept) |
 
 ## What the passes found and how it was closed
 
@@ -38,4 +38,14 @@ These are design limits, written down in `docs/DECISIONS.md`. None lets a normal
 
 Scope: the allowance (Use allowance, End allowance), Test mode and End test, `lockdownctl uninstall-check` and the uninstaller, Recently blocked, the refusal of unreadable entries, and the new window (which only sends requests; the service judges every one).
 
-Result: pending.
+Result: clean, no high and no medium finding (report: branch `rt10-redteam`, `redteam/RT10.md`).
+
+- The allowance cannot give more than its minutes per block or per repeat: two clients, a service restart and a repeat boundary all go through one budget check, and a stop without trusted time counts the whole allowance as used.
+- End test refuses any block that is not a test; no request stores a real block as a test.
+- The uninstaller stops on any non-zero answer of the uninstall check, so it cannot remove Lockdown during a block.
+
+Low findings, kept:
+
+- RT10-01: "Restart a frozen app" takes the app name from the window. It only restarts an app the allow list already allows.
+- RT10-02: Recently blocked keeps one row per process id, so a reused id replaces an older row. Display only.
+- RT10-03: a clock step during a running allowance can count a little more time as used. It never gives time back.
