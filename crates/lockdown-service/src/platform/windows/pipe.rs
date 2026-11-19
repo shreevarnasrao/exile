@@ -44,8 +44,7 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{
-    FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
-    PIPE_ACCESS_DUPLEX,
+    ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
@@ -335,11 +334,10 @@ fn stop_watcher(stop: Arc<AtomicBool>, served: Arc<AtomicBool>, name: String) {
 /// Talk to one client until it goes away or misbehaves, then close the pipe.
 fn client_session(session: ClientIo, token: &str, handler: &Handler) {
     client_talk(&session, token, handler, HELLO_WINDOW, IDLE_WINDOW);
-    // Push any response still in the out-buffer to the client before the disconnect
-    // drops it. The client reads every response, so this does not wait for long.
-    unsafe {
-        let _ = FlushFileBuffers(session.handle);
-    }
+    // No FlushFileBuffers here (RT9L-01): the flush waits until a client has read every
+    // buffered byte, and a client that never reads would hold this thread for ever. The
+    // writes already carry the idle window in client_talk; what is still buffered when the
+    // talk ends is dropped by the disconnect, like on the Linux socket.
     unsafe { CloseHandle(session.read_ev) };
     unsafe { CloseHandle(session.write_ev) };
     close_instance(session.handle);

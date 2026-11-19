@@ -31,6 +31,9 @@ pub(crate) const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// A client that sends no complete line for this long is closed; it frees its slot (R34,
 /// lead decision 5).
 pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Each client's write waits at most this long; a client the service cannot answer is then
+/// closed, so a stalled reader never holds its slot for ever (RT9L-01).
+pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// The accept loop polls this often, so `stop` ends serve promptly.
 const ACCEPT_POLL: Duration = Duration::from_millis(100);
 /// Clients served at once; extra clients are closed (R34).
@@ -50,6 +53,7 @@ pub fn serve(
     token: String,
     handler: Handler,
     stop: Arc<AtomicBool>,
+    write_timeout: Duration,
 ) -> io::Result<()> {
     match fs::remove_file(socket_path) {
         Ok(()) => {}
@@ -83,6 +87,7 @@ pub fn serve(
                         &handler,
                         HELLO_TIMEOUT,
                         IDLE_TIMEOUT,
+                        write_timeout,
                     );
                     live.fetch_sub(1, Ordering::Relaxed);
                     if let Err(e) = result {
@@ -101,8 +106,10 @@ pub fn serve(
 
 /// One client, from Hello to close. The Hello must land within `hello_timeout`; after the
 /// hello, every read waits at most `idle_timeout`, so a client that sends no complete line
-/// in that window is closed (lead decision 5). Returns on EOF, on a refused Hello, on a
-/// line over [`MAX_LINE`], or when a window ends.
+/// in that window is closed (lead decision 5), and every write waits at most
+/// `write_timeout`, so a client that stops reading its answers is closed and frees its slot
+/// (RT9L-01). Returns on EOF, on a refused Hello, on a line over [`MAX_LINE`], or when a
+/// window ends.
 pub(crate) fn client_loop(
     stream: &mut UnixStream,
     uid: Option<u32>,
@@ -110,9 +117,11 @@ pub(crate) fn client_loop(
     handler: &Handler,
     hello_timeout: Duration,
     idle_timeout: Duration,
+    write_timeout: Duration,
 ) -> io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(hello_timeout))?;
+    stream.set_write_timeout(Some(write_timeout))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     eprintln!("lockdownd: pipe client accepted (uid {uid:?})");
     let hello = match read_line(&mut reader)? {
@@ -285,7 +294,7 @@ mod tests {
             let stop = Arc::new(AtomicBool::new(false));
             let (path2, stop2, token2) = (path.clone(), stop.clone(), token.clone());
             thread::spawn(move || {
-                let _ = serve(&path2, token2, handled_handler(), stop2);
+                let _ = serve(&path2, token2, handled_handler(), stop2, WRITE_TIMEOUT);
             });
             for _ in 0..200 {
                 if socket_ready(&path) {
@@ -366,7 +375,7 @@ mod tests {
         let (path2, stop2) = (path.clone(), stop.clone());
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            let _ = tx.send(serve(&path2, token, handled_handler(), stop2));
+            let _ = tx.send(serve(&path2, token, handled_handler(), stop2, WRITE_TIMEOUT));
         });
         (path, stop, rx)
     }
@@ -545,6 +554,7 @@ mod tests {
                 &handler,
                 hello_window,
                 idle,
+                WRITE_TIMEOUT,
             );
         });
         client
@@ -571,5 +581,140 @@ mod tests {
             "the close came from the idle window, not on the spot"
         );
         let _ = server_thread.join();
+    }
+
+    /// The response is "ok": the new client is served.
+    #[test]
+    fn rt9l_01_write_timeout_is_30s() {
+        assert_eq!(WRITE_TIMEOUT, Duration::from_secs(30));
+    }
+
+    /// Serve on a caller-made path with a chosen write timeout; the test keeps the join
+    /// handle to end the thread when the wedges are done, and cleans its dir itself.
+    fn spawn_stalled_serve(
+        path: &Path,
+        token: String,
+        stop: Arc<AtomicBool>,
+        write: Duration,
+    ) -> mpsc::Receiver<io::Result<()>> {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(serve(path, token, handled_handler(), stop, write));
+        });
+        rx
+    }
+
+    /// Send `until` requests, never reading one answer, until the client's own send wedges.
+    /// The client's write timeout is short, so a wedged flood never hangs the test: the
+    /// wedge's send raises EAGAIN, the flood stops, and the wedge keeps never reading.
+    fn flood(stream: &mut UnixStream, until: usize) {
+        stream
+            .set_write_timeout(Some(Duration::from_millis(600)))
+            .expect("the flood's write timeout sets");
+        let line = ipc::encode(&Request::GetStatus);
+        for _ in 0..until {
+            match stream.write_all(line.as_bytes()) {
+                Ok(()) => {}
+                // Wedged: the client's own send buffer is full.
+                Err(_) => return,
+            }
+        }
+    }
+
+    /// The hello's answer, or `None` when the connection is closed without one (the server
+    /// closes extra clients at once, and a stalled one when its write window ends).
+    fn hello_answer(stream: &mut UnixStream, token: &str) -> Option<String> {
+        send_line(stream, &hello_line(token));
+        let mut line = String::new();
+        let n = BufReader::new(stream.try_clone().expect("the client stream clones"))
+            .read_line(&mut line)
+            .expect("the new client reads");
+        (n > 0).then_some(line)
+    }
+
+    /// RT9L-01: every client stream answers within at most 30 s of a write, and a client
+    /// that stops reading its answers is closed. MAX_CLIENTS wedges hold all the slots at
+    /// once: each hello, then floods requests and never reads one answer; before the fix
+    /// the server's writes blocked for ever and no new client was ever served. With the
+    /// write timeout (30 s here, shrunk to keep the test in seconds) a wedged slot frees,
+    /// and a new client connects and is served within the 40 s the task allows.
+    #[test]
+    fn rt9l_01_stalled_reader_frees_its_slot() {
+        let write = Duration::from_millis(400);
+        let dir = temp_dir("stalled");
+        let path = dir.join("ui.sock");
+        let token = new_token();
+        let stop = Arc::new(AtomicBool::new(false));
+        let rx = spawn_stalled_serve(&path, token.clone(), Arc::clone(&stop), write);
+        wait_for_socket(&path);
+
+        // The wedges: their streams stay open with no read at all, so only the server's own
+        // write timeout can free a slot.
+        let mut wedges: Vec<UnixStream> = Vec::new();
+        for _ in 0..MAX_CLIENTS {
+            let mut stream = connected(&path);
+            send_line(&mut stream, &hello_line(&token));
+            // About 1.5 MB of requests: far past what a stuck reader can hold.
+            flood(&mut stream, 60_000);
+            wedges.push(stream);
+        }
+
+        // A new client must connect and be served within 40 s of the floods.
+        let started = std::time::Instant::now();
+        let mut fresh = loop {
+            let mut stream = match UnixStream::connect(&path) {
+                Ok(stream) => stream,
+                Err(_) => {
+                    thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .expect("the new client's read timeout sets");
+            match hello_answer(&mut stream, &token) {
+                Some(line) => {
+                    if let Ok(resp) = ipc::decode::<Response>(line.trim_end()) {
+                        if matches!(resp, Response::Ok) {
+                            break stream;
+                        }
+                    }
+                }
+                None => {}
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(40),
+                "a new client was not served within 40 s of the floods: took {} s",
+                started.elapsed().as_secs()
+            );
+            thread::sleep(Duration::from_millis(200));
+        };
+        assert!(
+            started.elapsed() < Duration::from_secs(40),
+            "the new client took {} s to be served",
+            started.elapsed().as_secs()
+        );
+        drop(fresh);
+
+        // The wedges were closed by the server: a stalled reader's words were pushed into
+        // its own buffer, and the connection with no reader ends at the write timeout.
+        for mut stream in wedges {
+            let mut one = [0u8; 1];
+            match stream.read(&mut one) {
+                Ok(0) => {}
+                Ok(n) => panic!("the server wrote more after the wedge: {n} bytes"),
+                Err(e) => assert!(
+                    e.kind() == io::ErrorKind::ConnectionReset,
+                    "the wedged connection ended with {e}"
+                ),
+            }
+        }
+
+        // serve returns clean on stop.
+        let ended = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("serve ends within 2 s of stop");
+        assert_eq!(ended.expect("serve ends clean on stop"), ());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
