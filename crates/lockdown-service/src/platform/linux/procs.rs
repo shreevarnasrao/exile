@@ -1201,8 +1201,14 @@ mod tests {
         let _ = child.wait();
         let _ = fs::remove_dir_all(&work);
 
-        let arg = &row.arg_files[0];
-        assert_eq!(Path::new(&arg.path), big.as_path(), "the big file is named");
+        // RTF9 (RT6W-02): the watched environment values are scanned before the
+        // command line now, so a test VM's own watched value can land first: find
+        // the big file by its path, not by its place in the row.
+        let arg = row
+            .arg_files
+            .iter()
+            .find(|a| Path::new(&a.path) == big.as_path())
+            .expect("the big file is named");
         assert!(
             arg.sha256.is_none(),
             "a file over 32 MiB is not hashed (sha256 stays None)"
