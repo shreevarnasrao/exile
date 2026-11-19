@@ -125,3 +125,13 @@ Issues for round 3:
 1. Regression: the Duration tab is now only text, so Start now can only last N minutes. "Until restart" and "Ends at" for Start now are gone (they were in the Duration tab). Fix: the Start tab gets the same Ends row as a new schedule (Lasts, Ends at, Until restart); the Duration tab keeps the default length that fills both forms.
 2. "3 h 0 min left" should read "3 h left"; "Time OK" should read "Trusted time is OK".
 3. The Start summary says "IST" again under "Times are IST".
+
+## UX round 3 (19 Nov 2026): 8 of 10
+
+Screenshots: `docs/screens/round-3/`. Start now again has every end: Lasts, Ends at, and Until restart. The Duration tab holds the default length and end for both forms. Time left reads "3 h left". The Start summary no longer repeats "IST". `dev` after the merge: 128 tests, clippy and fmt clean.
+
+Found in this round and fixed by the lead: the Windows UI cannot read the boot id, so its Until-restart block was stored with an empty id and counted as already ended. The service now fills the boot id of every Until-restart schedule (test `r08_until_restart_gets_service_boot_id`).
+
+Small items left (not blocking the target): the Start and Duration tabs have empty space below the form; the Duration "End" box is wider than the other fields.
+
+Also after RTF1: the Linux end-to-end r30 test now expects a second exe in a user-writable folder to be closed (the RT1-01 decision). Linux CI: 186 tests pass.
