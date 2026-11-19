@@ -342,7 +342,10 @@ fn rt7l_01_bad_breaks_refused() {
     let end = start + 60 * MIN;
     let bad = |work_min: u32, break_min: u32| {
         let mut s = block("t-a1", start, end);
-        s.breaks = Some(Breaks { work_min, break_min });
+        s.breaks = Some(Breaks {
+            work_min,
+            break_min,
+        });
         schedule::validate(&s, true).unwrap_err().to_string()
     };
     for (msg, w, b) in [

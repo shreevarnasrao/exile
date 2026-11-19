@@ -227,14 +227,22 @@ fn r43_app_matching() {
     // Non-match: the pair is not complete (ProductName differs).
     assert!(!block_entry_matches(
         &e,
-        &with(proc("C:\\Elsewhere\\moved.exe"), Some("GAME.EXE"), Some("Other")),
+        &with(
+            proc("C:\\Elsewhere\\moved.exe"),
+            Some("GAME.EXE"),
+            Some("Other")
+        ),
         WIN,
         &[]
     ));
     // Non-match: an empty PE name never pairs.
     assert!(!block_entry_matches(
         &pe(entry("C:\\Apps\\a.exe"), "", "Super Game"),
-        &with(proc("C:\\Elsewhere\\moved.exe"), Some("x"), Some("super game")),
+        &with(
+            proc("C:\\Elsewhere\\moved.exe"),
+            Some("x"),
+            Some("super game")
+        ),
         WIN,
         &[]
     ));
@@ -874,7 +882,12 @@ fn rt6w_04_block_side_groups_folder() {
         WIN,
         &[]
     ));
-    assert!(block_entry_matches(&e, &proc("C:\\Games\\X\\helper.exe"), WIN, &[]));
+    assert!(block_entry_matches(
+        &e,
+        &proc("C:\\Games\\X\\helper.exe"),
+        WIN,
+        &[]
+    ));
     // Unlike the allow side, the block side does not skip user-writable helpers.
     assert!(block_entry_matches(
         &e,
@@ -883,18 +896,43 @@ fn rt6w_04_block_side_groups_folder() {
         &[]
     ));
     // An app in another tree is untouched.
-    assert!(!block_entry_matches(&e, &proc("C:\\Windows\\notepad.exe"), WIN, &[]));
+    assert!(!block_entry_matches(
+        &e,
+        &proc("C:\\Windows\\notepad.exe"),
+        WIN,
+        &[]
+    ));
     // The entry's own path still matches (rule a) with or without the new rule.
-    assert!(block_entry_matches(&e, &proc("C:\\Games\\X\\game.exe"), WIN, &[]));
+    assert!(block_entry_matches(
+        &e,
+        &proc("C:\\Games\\X\\game.exe"),
+        WIN,
+        &[]
+    ));
 
     // A shared folder does not group, so Downloads stays per-exact-exe.
     let dl = entry("C:\\Users\\me\\Downloads\\game.exe");
-    assert!(!block_entry_matches(&dl, &proc("C:\\Users\\me\\Downloads\\other.exe"), WIN, &[]));
+    assert!(!block_entry_matches(
+        &dl,
+        &proc("C:\\Users\\me\\Downloads\\other.exe"),
+        WIN,
+        &[]
+    ));
 
     // Linux: /opt/game groups a helper under it (/, /opt itself stay shared).
     let lin = entry("/opt/game/game");
-    assert!(block_entry_matches(&lin, &proc("/opt/game/bin/helper"), LIN, &[]));
-    assert!(!block_entry_matches(&lin, &proc("/opt/other/game"), LIN, &[]));
+    assert!(block_entry_matches(
+        &lin,
+        &proc("/opt/game/bin/helper"),
+        LIN,
+        &[]
+    ));
+    assert!(!block_entry_matches(
+        &lin,
+        &proc("/opt/other/game"),
+        LIN,
+        &[]
+    ));
     // /usr/bin is shared: foo does not block bar.
     let usr = entry("/usr/bin/foo");
     assert!(!block_entry_matches(&usr, &proc("/usr/bin/bar"), LIN, &[]));

@@ -1287,7 +1287,6 @@ mod tests {
     }
 }
 
-
 /// RT2-03: the script hosts of this machine as paths, hashed once at start. Linux lists the
 /// fixed shells and interpreters, every `/usr/bin/python3*` and `/usr/bin/python`, and the
 /// GNU loaders; Windows lists the system script hosts in System32 and SysWOW64.
