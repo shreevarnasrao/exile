@@ -1629,6 +1629,11 @@ export component LockdownUI inherits Window {
             height: 56px;
             Rule { y: 0; width: parent.width; }
             HorizontalLayout {
+                // A fixed place in the bar: the bar does not size itself from this row.
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
                 padding-left: 20px;
                 // In line with the page column above (Lists keeps the full width).
                 padding-right: root.tab-index == 1 ? 20px : max(20px, root.width - 213px - 900px);
