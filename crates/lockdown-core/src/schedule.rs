@@ -217,7 +217,7 @@ fn break_at(s: &Schedule, occ_start: Millis, now: Millis) -> bool {
     let Some(b) = s.breaks else {
         return false;
     };
-    if !break_bound_ok(b) || now < occ_start {
+    if !break_bound_ok(&b) || now < occ_start {
         return false;
     }
     let cycle_min = b.work_min as Millis + b.break_min as Millis;
