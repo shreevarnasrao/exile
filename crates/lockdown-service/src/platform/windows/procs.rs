@@ -1158,10 +1158,15 @@ fn pe_string(path: &str, field: &str) -> Option<String> {
     if !ok || buf.is_null() || blen == 0 {
         return None;
     }
-    // A null-terminated UTF-16 string inside the version block.
+    // A UTF-16 string inside the version block. The walk stops at the NUL, at the length the
+    // API gave (blen, in characters), and at the end of the fetched block (RT8W-01): a crafted
+    // version resource with no NUL must not walk the service out of its own buffer.
+    let block_end = data.as_ptr_range().end as usize;
+    let room = block_end.saturating_sub(buf as usize) / 2;
+    let max = (blen as usize).min(room);
     let mut len = 0usize;
     unsafe {
-        while *(buf.cast::<u16>().add(len)) != 0 {
+        while len < max && *(buf.cast::<u16>().add(len)) != 0 {
             len += 1;
         }
     }

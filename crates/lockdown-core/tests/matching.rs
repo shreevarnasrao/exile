@@ -321,6 +321,7 @@ fn r43_app_matching() {
         "/home/alice",
         "/home/alice/Downloads",
         "/home/alice/Desktop",
+        "/home/alice/Documents",
         "/home/alice/.local/bin",
     ] {
         assert!(is_shared_folder(d, LIN), "linux should share {d}");

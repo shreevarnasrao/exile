@@ -130,6 +130,19 @@ pub fn install() -> i32 {
         }
     }
 
+    // An update over an installed Lockdown: the installer has already put the new files next
+    // to (renamed) running ones. The running service restarts into the new lockdownd.exe by
+    // itself (service.rs watches its own file), so nothing is removed or loosened here: the
+    // service, its ACLs, the data and the lock state stay as they are; only the start is made
+    // sure. A refused "already exists" would stop every update.
+    if service_exists() {
+        let code = ensure();
+        if code == 0 {
+            println!("updated {SERVICE_NAME}; the service restarts into the new files by itself");
+        }
+        return code;
+    }
+
     // The data directory comes first, but its key file must exist BEFORE the directory ACL
     // is applied: after that only SYSTEM may create files in it (R35), and the installer is
     // not SYSTEM.
@@ -194,6 +207,21 @@ fn report_create_error(err: &io::Error) {
     } else {
         eprintln!("lockdownd install: cannot create the service {SERVICE_NAME}: {err}");
     }
+}
+
+/// True when the Lockdown service is installed (an update, not a first install).
+fn service_exists() -> bool {
+    let Ok(scm) = open_scm(SC_MANAGER_CONNECT) else {
+        return false;
+    };
+    let name = wide(SERVICE_NAME);
+    let svc = unsafe { OpenServiceW(scm, name.as_ptr(), SERVICE_QUERY_STATUS) };
+    unsafe { CloseServiceHandle(scm) };
+    if svc.is_null() {
+        return false;
+    }
+    unsafe { CloseServiceHandle(svc) };
+    true
 }
 
 /// `lockdownd ensure` (R36): when the service exists and is not running, start it.

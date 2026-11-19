@@ -358,9 +358,17 @@ impl Drop for WorkerDone {
 /// The tick loop (R33): one engine step every 500 ms, log the events, and refresh the
 /// accepted controls each tick — Stop only when the machine is not locked (R22).
 fn tick_loop(engine: EngineRef, stop: Arc<AtomicBool>, status: Option<ServiceStatusHandle>) {
+    let mut own_exe = ExeWatch::new();
     loop {
         if stop.load(Ordering::SeqCst) {
             return;
+        }
+        if own_exe.replaced() {
+            // An update put a new lockdownd.exe in place (the installer renamed this one).
+            // Exit without reporting Stopped: the SCM failure actions start the new file
+            // within 1 s, and the saved state re-arms every block (R27, R36).
+            eprintln!("[lockdownd] a new lockdownd.exe is installed; restarting into it");
+            std::process::exit(3);
         }
         let (events, controls) = {
             let mut guard = lock_engine(&engine);
@@ -382,6 +390,43 @@ fn tick_loop(engine: EngineRef, stop: Arc<AtomicBool>, status: Option<ServiceSta
             }
         }
         rest(&stop, TICK_MS);
+    }
+}
+
+/// Watches the service's own exe path for an update (size or write time changed, or a new
+/// file at the path). Checked every 10 s; a path that cannot be read counts as unchanged, so
+/// a read error never restarts the service.
+struct ExeWatch {
+    path: Option<PathBuf>,
+    stamp: Option<(u64, std::time::SystemTime)>,
+    next: Instant,
+}
+
+impl ExeWatch {
+    fn new() -> Self {
+        let path = std::env::current_exe().ok();
+        let stamp = path.as_deref().and_then(Self::stamp_of);
+        Self {
+            path,
+            stamp,
+            next: Instant::now() + Duration::from_secs(10),
+        }
+    }
+
+    fn stamp_of(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some((meta.len(), meta.modified().ok()?))
+    }
+
+    fn replaced(&mut self) -> bool {
+        if Instant::now() < self.next {
+            return false;
+        }
+        self.next = Instant::now() + Duration::from_secs(10);
+        let (Some(path), Some(old)) = (self.path.as_deref(), self.stamp) else {
+            return false;
+        };
+        matches!(Self::stamp_of(path), Some(now) if now != old)
     }
 }
 
