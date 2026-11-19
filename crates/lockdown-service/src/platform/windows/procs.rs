@@ -108,6 +108,10 @@ pub struct WinPlatform {
     /// RTF5: the process cwd per (pid, creation time), read from its PEB when the
     /// command line names a relative path; `None` when Windows does not answer.
     cwd_cache: HashMap<(u32, u64), Option<String>>,
+    /// RTF5: SHA-256 of one arg file, keyed by (lowercased path, size, modified
+    /// time in ns). Block side only: a stale entry can only over-block, so no
+    /// per-process salt (R43) is needed.
+    arg_sha_cache: HashMap<(String, u64, u64), Option<String>>,
     /// RTF5: arg files are computed only while a block can act; `true` so a platform
     /// built directly and snapshotted (the unit tests) still reports arg files.
     arg_files_on: bool,
@@ -127,6 +131,7 @@ impl WinPlatform {
             ancestor_cache: HashMap::new(),
             cmdline_cache: HashMap::new(),
             cwd_cache: HashMap::new(),
+            arg_sha_cache: HashMap::new(),
             arg_files_on: true,
         }
     }
@@ -284,14 +289,36 @@ impl WinPlatform {
         cwd
     }
 
+    /// RTF5: SHA-256 of one arg file of at most [`MAX_ARG_HASH_BYTES`], cached by
+    /// (lowercased path, size, modified time in ns) so the second snapshot reads no
+    /// bytes. Block side only: a stale entry can only over-block, so no per-process
+    /// salt is needed, and no PE names or AccessCheck walk ([`Self::file_names`])
+    /// are spent on an arg file.
+    fn arg_file_sha256(&mut self, path: &str, size: u64, mtime_ns: u64) -> Option<String> {
+        if size > MAX_ARG_HASH_BYTES {
+            return None;
+        }
+        let key = (path.to_lowercase(), size, mtime_ns);
+        if let Some(hash) = self.arg_sha_cache.get(&key) {
+            return hash.clone();
+        }
+        let hash = file_sha256(path);
+        if self.arg_sha_cache.len() >= 20_000 {
+            self.arg_sha_cache.clear();
+        }
+        self.arg_sha_cache.insert(key, hash);
+        hash
+    }
+
     /// RTF5: the existing regular files the command line names, resolved to absolute
     /// paths. Each argument after argv[0], up to the first [`MAX_ARG_ARGS`], is one
     /// candidate; an `--name=value` or `-X=value` option hands over its value, quotes
     /// come off, and a relative path resolves against the PEB cwd read above; when
     /// that read fails, the relative arguments of that process are skipped. A
     /// candidate stays only when it exists and is a regular file; the process's own
-    /// exe is skipped. The hash comes from the same file cache the exe hash uses, and
-    /// only for files of at most 32 MiB; bigger files keep their path with no hash.
+    /// exe is skipped. The hash comes from the arg-file hash cache (block side
+    /// only; see [`Self::arg_file_sha256`]), and only for files of at most 32 MiB;
+    /// bigger files keep their path with no hash.
     /// Paths dedupe (case-insensitive on Windows); at most [`MAX_ARG_FILES`] files
     /// per process.
     fn arg_files_from_cmdline(
@@ -342,12 +369,10 @@ impl WinPlatform {
             if !meta.is_file() {
                 continue;
             }
-            // Only a file of at most 32 MiB is hashed; a bigger one stays with no hash.
-            let sha256 = if meta.len() <= MAX_ARG_HASH_BYTES {
-                self.file_names(&candidate, pid).sha256
-            } else {
-                None
-            };
+            // RTF5: only a file of at most 32 MiB is hashed, from the plain arg-file
+            // hash cache, not from [`Self::file_names`]: an arg file needs no PE
+            // names and no per-process writable walk.
+            let sha256 = self.arg_file_sha256(&candidate, meta.len(), meta_mtime_ns(&meta));
             seen.push(dedupe);
             out.push(ArgFile {
                 path: candidate,
@@ -888,6 +913,15 @@ fn pe_string(path: &str, field: &str) -> Option<String> {
     }
     let wide = unsafe { std::slice::from_raw_parts(buf.cast::<u16>(), len) };
     Some(OsString::from_wide(wide).to_string_lossy().into_owned())
+}
+
+/// The file's last write time in nanoseconds since the epoch; 0 when it cannot be read.
+fn meta_mtime_ns(meta: &fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
 }
 
 fn file_sha256(path: &str) -> Option<String> {
