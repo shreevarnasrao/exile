@@ -428,8 +428,11 @@ impl AppVM {
                 } => schedule.id.starts_with("now-"),
                 _ => false,
             };
-            if self.send(req) && starts_now {
-                self.tab = Tab::Status;
+            // One call only: the window polls right after (main.rs), so the tab fills at once.
+            match self.call(req) {
+                Some(Response::Error { message }) => self.message = Some(message),
+                Some(_) if starts_now => self.tab = Tab::Status,
+                _ => {}
             }
         }
     }
@@ -2876,6 +2879,7 @@ mod tests {
         vm.start_now();
         vm.confirm();
         assert_eq!(vm.tab, Tab::Status);
+        vm.refresh();
         assert_eq!(vm.state.schedules[0].allowance_min, Some(1));
 
         // A cancelled confirm sends nothing and stays.
