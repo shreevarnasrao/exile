@@ -51,7 +51,8 @@ fn now_unknown_enforcing(s: &crate::model::Schedule, boot_id: &str) -> bool {
 }
 
 /// The lists used by schedules that are enforcing under this input (unknown ids are dropped).
-fn enforcing_lists<'a>(input: &PolicyInput<'a>) -> Vec<&'a AppList> {
+/// Public so the engine reuses the exact same helper for the arg-file hash sizes (RTF8).
+pub fn enforcing_lists<'a>(input: &PolicyInput<'a>) -> Vec<&'a AppList> {
     let ids: Vec<&str> = input
         .state
         .schedules

@@ -220,6 +220,7 @@ fn blocked_entry() -> AppEntry {
         original_filename: None,
         product_name: None,
         sha256: Some(sha256_file(BLOCKED_EXE)),
+        size: None,
     }
 }
 

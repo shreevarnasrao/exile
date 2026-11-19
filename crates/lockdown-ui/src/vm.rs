@@ -611,6 +611,7 @@ impl AppVM {
             original_filename: None,
             product_name: None,
             sha256: None,
+            size: None,
         };
         self.send(Request::Change {
             change: Change::AllowChrome { entry },
@@ -1438,6 +1439,7 @@ mod tests {
                     original_filename: None,
                     product_name: None,
                     sha256: None,
+                    size: None,
                 },
                 AppEntry {
                     path: "C:\\apps\\game.exe".into(),
@@ -1445,6 +1447,7 @@ mod tests {
                     original_filename: None,
                     product_name: None,
                     sha256: None,
+                    size: None,
                 },
             ],
             ..State::default()
@@ -1695,6 +1698,7 @@ mod tests {
                     original_filename: None,
                     product_name: None,
                     sha256: None,
+                    size: None,
                 }],
             }],
             ..State::default()

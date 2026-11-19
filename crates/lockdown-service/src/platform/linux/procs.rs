@@ -27,7 +27,9 @@ const MAX_ARG_ARGS: usize = 1024;
 /// RTF5: how many arg files one process reports at most (RT4W-02: 64, and the cap is
 /// reached only by files that exist, so it costs nothing on a hostile command line).
 const MAX_ARG_FILES: usize = 64;
-/// RTF5: only a file of at most 32 MiB is hashed; a bigger one keeps `sha256: None`.
+/// RTF5, RTF8 (RT4L-01): a file is hashed when its size is one of the enforcing
+/// block entries' sizes; when some entry has no known size (`hash_any`), every
+/// file of at most this size is hashed as before, a bigger one keeps no hash.
 const MAX_ARG_HASH_BYTES: u64 = 32 * 1024 * 1024;
 /// RT4W-01: the shell characters that cut one compound argument into path pieces.
 const ARG_SPLIT_CHARS: &[char] = &['\'', '"', ';', '&', '|', '(', ')', '<', '>', ',', '`'];
@@ -37,6 +39,22 @@ const MAX_ARG_CANDIDATES: usize = 4096;
 /// RTF7 part 2: a process's resolved arg-file paths are reused for this many
 /// milliseconds; an older list is resolved again by the next snapshot.
 const ARG_PATHS_TTL_MS: i64 = 5_000;
+/// RTF8 (RT4L-02): the environment variables whose values are extra arguments for
+/// the arg-file candidates, with the same splitting and filters as command-line
+/// arguments. An interpreter takes the blocked file's path from one of these
+/// (BASH_ENV, PYTHONSTARTUP, NODE_OPTIONS=--require <file>, and their class), so
+/// no command line names it (RT4L-02).
+const ENV_ARG_VARS: &[&str] = &[
+    "BASH_ENV", "ENV", "PYTHONSTARTUP", "PYTHONPATH", "NODE_OPTIONS", "PERL5OPT", "PERL5LIB",
+    "RUBYOPT", "RUBYLIB",
+];
+/// RTF8 (RT4L-02): the watched variables whose value is a path list, split on the
+/// path-list separator first; every other watched value is one extra argument.
+const ENV_PATH_LIST_VARS: &[&str] = &["PYTHONPATH", "PERL5LIB", "RUBYLIB"];
+/// RTF8 (RT4L-02): the separator of a path-list value on Linux.
+const ENV_PATH_LIST_SEP: char = ':';
+/// RTF8 (RT4L-02): at most this much of /proc/<pid>/environ is read.
+const ENV_READ_MAX: u64 = 64 * 1024;
 
 /// Cache key of a SHA-256: (path, size, mtime seconds, mtime nanoseconds, ctime seconds,
 /// ctime nanoseconds, inode) (R38, R43). A user can fake mtime, but not ctime or the inode,
@@ -57,6 +75,17 @@ pub struct LinuxPlatform {
     /// RTF5: arg files are computed only while a block can act; `true` so a platform
     /// built directly and snapshotted (the unit tests) still reports arg files.
     arg_files_on: bool,
+    /// RTF8 (RT4L-01): the sizes of the enforcing block entries that carry a SHA-256,
+    /// set by `set_arg_files`; a named file is hashed only when its size is one of
+    /// these, since equal hashes need equal sizes. Sizes are sorted and deduped.
+    arg_hash_sizes: Vec<u64>,
+    /// RTF8 (RT4L-01): set when some enforcing block entry carries a SHA-256 but no
+    /// size, so every named file of at most 32 MiB is hashed as before.
+    arg_hash_any: bool,
+    /// RTF8 (RT4L-02): the extra arg-file arguments the watched environment variables
+    /// carry, per (pid, start time from /proc/<pid>/stat field 22); read once per
+    /// process instance, a failed read is not cached (the next snapshot retries).
+    env_args_cache: HashMap<(u32, u64), Vec<String>>,
 }
 
 impl Default for LinuxPlatform {
@@ -65,6 +94,9 @@ impl Default for LinuxPlatform {
             sha_cache: HashMap::new(),
             arg_paths_cache: HashMap::new(),
             arg_files_on: true,
+            arg_hash_sizes: Vec::new(),
+            arg_hash_any: true,
+            env_args_cache: HashMap::new(),
         }
     }
 }
@@ -116,8 +148,14 @@ impl LinuxPlatform {
             if !meta.is_file() {
                 continue;
             }
-            // Only a file of at most 32 MiB is hashed; a bigger one stays with no hash.
-            let sha256 = if meta.len() <= MAX_ARG_HASH_BYTES {
+            // RTF8 (RT4L-01): hash the file only when its size is one of the enforcing
+            // block entries' sizes (equal hashes need equal sizes), or when some
+            // enforcing entry has no known size (`hash_any`) and the file is at most
+            // 32 MiB, as before; any other file keeps its path with no hash.
+            let size = meta.len();
+            let sha256 = if self.arg_hash_sizes.contains(&size)
+                || (self.arg_hash_any && size <= MAX_ARG_HASH_BYTES)
+            {
                 self.cached_sha256(Path::new(&path))
             } else {
                 None
@@ -148,6 +186,26 @@ impl LinuxPlatform {
         paths
     }
 
+    /// RTF8 (RT4L-02): the extra arg-file arguments the process's watched environment
+    /// variables carry: the value of every [`ENV_ARG_VARS`] name from
+    /// /proc/<pid>/environ, a path-list value split on ':' first. Read once per
+    /// (pid, start time from /proc/<pid>/stat field 22), like the other per-process
+    /// caches; a failed read is not cached, so the next snapshot tries again.
+    fn env_extra_args(&mut self, pid: u32) -> Vec<String> {
+        let key = (pid, proc_start(pid));
+        if let Some(args) = self.env_args_cache.get(&key) {
+            return args.clone();
+        }
+        let Some(args) = read_environ_args(pid) else {
+            return Vec::new();
+        };
+        if self.env_args_cache.len() >= 20_000 {
+            self.env_args_cache.clear();
+        }
+        self.env_args_cache.insert(key, args.clone());
+        args
+    }
+
     /// The resolving half of the arg-file scan (RTF5, RT4W-01): the first
     /// [`MAX_ARG_ARGS`] arguments after argv[0] are read — a scan bound, not a
     /// positional window (RT4W-02). Each argument hands over the candidates of
@@ -160,13 +218,26 @@ impl LinuxPlatform {
     /// files per process. The cwd link is read only when some candidate is
     /// relative. No hashing here: [`Self::arg_files_from_cmdline`] answers it from
     /// the SHA cache.
+    ///
+    /// RTF8 (RT4L-02): the values of the watched environment variables ride in as
+    /// extra arguments behind the command line ([`Self::env_extra_args`]), so the
+    /// same [`arg_candidates`] splitting and the same filters apply to them.
     fn scan_arg_paths(&mut self, pid: u32, cmdline: &[String], own_exe: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
+        // RTF8 (RT4L-02): the watched environment variables' values, read (and
+        // cached) once per process instance.
+        let env_args = self.env_extra_args(pid);
         // Read /proc/<pid>/cwd once, and only when a relative candidate needs it.
         let mut cwd: Option<PathBuf> = None;
         let mut read = 0usize;
-        'args: for arg in cmdline.iter().skip(1).take(MAX_ARG_ARGS) {
+        'args: for arg in cmdline
+            .iter()
+            .skip(1)
+            .take(MAX_ARG_ARGS)
+            .map(String::as_str)
+            .chain(env_args.iter().map(String::as_str))
+        {
             for mut candidate in arg_candidates(arg) {
                 if candidate.is_empty() {
                     continue;
@@ -446,8 +517,14 @@ impl Platform for LinuxPlatform {
         Os::Linux
     }
 
-    fn set_arg_files(&mut self, on: bool) {
+    /// RTF5/RTF8: arg files are read only while a block can act; the enforcing block
+    /// entries' sizes gate the hashing and `hash_any` marks an entry without a size.
+    fn set_arg_files(&mut self, on: bool, hash_sizes: &[u64], hash_any: bool) {
         self.arg_files_on = on;
+        self.arg_hash_sizes = hash_sizes.to_vec();
+        self.arg_hash_sizes.sort_unstable();
+        self.arg_hash_sizes.dedup();
+        self.arg_hash_any = hash_any;
     }
 
     fn snapshot(&mut self) -> Vec<ProcessInfo> {
@@ -508,6 +585,37 @@ impl Platform for LinuxPlatform {
 /// One /proc/<pid> file path.
 fn status_path(pid: u32, leaf: &str) -> PathBuf {
     Path::new(PROC_DIR).join(pid.to_string()).join(leaf)
+}
+
+/// RTF8 (RT4L-02): the watched environment values of /proc/<pid>/environ: the
+/// value of every [`ENV_ARG_VARS`] name, at most [`ENV_READ_MAX`] bytes, a
+/// path-list value split on ':' first. `None` when the read fails, so the caller
+/// does not cache anything for the process.
+fn read_environ_args(pid: u32) -> Option<Vec<String>> {
+    let raw = {
+        let mut file = fs::File::open(status_path(pid, "environ")).ok()?;
+        let mut buf = Vec::new();
+        // take() stops at ENV_READ_MAX bytes; a short read still returns the bytes.
+        file.take(ENV_READ_MAX).read_to_end(&mut buf).ok()?;
+        buf
+    };
+    let mut out: Vec<String> = Vec::new();
+    for entry in raw.split(|&byte| byte == 0) {
+        // Entries are NAME=value strings; a lossy read still yields readable paths.
+        let text = String::from_utf8_lossy(entry);
+        let Some((name, value)) = text.split_once('=') else {
+            continue;
+        };
+        if !ENV_ARG_VARS.contains(&name) {
+            continue;
+        }
+        if ENV_PATH_LIST_VARS.contains(&name) {
+            out.extend(value.split(ENV_PATH_LIST_SEP).map(str::to_string));
+        } else {
+            out.push(value.to_string());
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -1036,6 +1144,104 @@ mod tests {
         assert!(
             arg.sha256.is_none(),
             "a file over 32 MiB is not hashed (sha256 stays None)"
+        );
+    }
+
+    /// RTF8 (RT4L-01): a sparse 40 MiB file named on a child's command line is hashed
+    /// when its size is one of the enforcing sizes (the renamed blocked script padded
+    /// past the old 32 MiB cap cannot slip away), and keeps no hash when the sizes
+    /// list is empty and `hash_any` is false. The path stays an arg file either way.
+    #[test]
+    fn rtf8_big_arg_file_hashed_only_by_size_match() {
+        let work = std::env::temp_dir().join(format!("lockdown-rtf8-big-{}", std::process::id()));
+        fs::create_dir_all(&work).expect("the temp folder is creatable");
+        let big = work.join("big.py");
+        let file = fs::File::create(&big).expect("the sparse file is creatable");
+        file.set_len(40 * 1024 * 1024)
+            .expect("the sparse file grows");
+        drop(file);
+        let expected = sha256_file(&big).expect("hashing the sparse file works");
+        let shell = work.join("mysh");
+        fs::copy(dash_bin(), &shell).expect("copying the shell works");
+        let mut child = Command::new(&shell)
+            .args(["-c", "sleep 30", "big.py"])
+            .current_dir(&work)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawning the wrapper works");
+        let mut platform = LinuxPlatform::default();
+
+        // 40 MiB among the sizes: the big named file gets its SHA-256.
+        platform.set_arg_files(true, &[40 * 1024 * 1024], false);
+        let hashed = find_process(&mut platform, child.id())
+            .expect("the wrapper appears in the snapshot");
+        assert!(
+            hashed.arg_files.iter().any(|file| file.path == big.to_string_lossy()
+                && file.sha256.as_deref() == Some(expected.as_str())),
+            "the 40 MiB named file must be hashed when 40 MiB is a hash size: {:?}",
+            hashed.arg_files
+        );
+
+        // No size, no hash_any: the same file keeps its path with no hash.
+        platform.set_arg_files(true, &[], false);
+        let unhashed = find_process(&mut platform, child.id())
+            .expect("the wrapper appears again in the snapshot");
+        assert!(
+            unhashed
+                .arg_files
+                .iter()
+                .any(|file| file.path == big.to_string_lossy() && file.sha256.is_none()),
+            "without a size match the named file keeps no hash: {:?}",
+            unhashed.arg_files
+        );
+
+        let _ = platform.kill(child.id());
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    /// RTF8 (RT4L-02): the interpreter takes the blocked file's path from its
+    /// environment (`BASH_ENV`), so no command line names it. The watched value is an
+    /// extra argument for the arg-file candidates and the file lands in arg_files.
+    #[test]
+    fn rtf8_env_var_value_names_arg_file() {
+        let work = std::env::temp_dir().join(format!("lockdown-rtf8-env-{}", std::process::id()));
+        fs::create_dir_all(&work).expect("the temp folder is creatable");
+        let env_file = work.join("blocked.sh");
+        fs::write(&env_file, b"echo blocked\n").expect("the temp file writes");
+        let expected = sha256_file(&env_file).expect("hashing works");
+        let shell = work.join("mysh");
+        fs::copy(dash_bin(), &shell).expect("copying the shell works");
+        let mut child = Command::new(&shell)
+            .args(["-c", "sleep 30"])
+            .env("BASH_ENV", &env_file)
+            .current_dir(&work)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawning the shell works");
+        let mut platform = LinuxPlatform::default();
+        let row =
+            find_process(&mut platform, child.id()).expect("the shell appears in the snapshot");
+        let _ = platform.kill(child.id());
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&work);
+
+        let arg = row.arg_files.iter().find(|file| file.path == env_file.to_string_lossy());
+        let arg = match arg {
+            Some(arg) => arg,
+            None => panic!(
+                "the BASH_ENV file must be an arg file: arg_files={:?} cmdline={:?}",
+                row.arg_files, row.cmdline
+            ),
+        };
+        assert_eq!(
+            arg.sha256.as_deref(),
+            Some(expected.as_str()),
+            "the BASH_ENV file carries its sha like any other arg file"
         );
     }
 

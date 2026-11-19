@@ -33,6 +33,10 @@ pub struct AppEntry {
     /// Lower-case hex SHA-256 of the file when added.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// File size in bytes when added (RTF8): the service hashes a named file only when
+    /// its size equals a blocked entry's size, since equal hashes need equal sizes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
