@@ -10,6 +10,7 @@ use lockdown_core::model::{
 use lockdown_core::policy::{any_enforcing, decide, PolicyInput, Verdict};
 
 const WIN: Os = Os::Windows;
+const LIN: Os = Os::Linux;
 const BOOT: &str = "boot-1";
 const INSTALL_DIR: &str = r"C:\Program Files\Lockdown";
 const CHROME_SHA: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f9012131415161718192021222324252627";
@@ -47,6 +48,11 @@ fn with_pe(mut p: ProcessInfo, original_filename: &str, product_name: &str) -> P
 
 fn with_sha(mut p: ProcessInfo, digest: &str) -> ProcessInfo {
     p.sha256 = Some(digest.to_string());
+    p
+}
+
+fn with_cmdline(mut p: ProcessInfo, args: &[&str]) -> ProcessInfo {
+    p.cmdline = args.iter().map(|s| s.to_string()).collect();
     p
 }
 
@@ -109,7 +115,7 @@ fn state() -> State {
     }
 }
 
-/// A policy input with trusted time unknown (`now: None`).
+/// A policy input with trusted time unknown (`now: None`) and no known host hashes.
 fn input(st: &State) -> PolicyInput<'_> {
     PolicyInput {
         state: st,
@@ -118,6 +124,7 @@ fn input(st: &State) -> PolicyInput<'_> {
         os: WIN,
         install_dir: INSTALL_DIR,
         chrome_hashes: &[],
+        host_hashes: &[],
     }
 }
 
@@ -180,6 +187,62 @@ fn r02_blocklist_allows_other_apps() {
         STEAM_SHA,
     );
     assert_eq!(decide(&ip, &renamed), Verdict::Block);
+}
+
+// ---------------------------------------------------------------- r02, RT2-03
+
+/// The fake SHA-256 of the dash host binary hashed at start.
+const DASH_SHA: &str = "3b4b9c8a1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5e6f7081920a3b4c5d6";
+
+/// A Linux policy input at a trusted time inside the s1 block, with the given host hashes.
+fn linux_input<'a>(st: &'a State, host_hashes: &'a [String]) -> PolicyInput<'a> {
+    PolicyInput {
+        state: st,
+        now: Some(at(10, 0)),
+        boot_id: BOOT,
+        os: LIN,
+        install_dir: INSTALL_DIR,
+        chrome_hashes: &[],
+        host_hashes,
+    }
+}
+
+/// R2 with RT2-03: the interpreter file was renamed, so its name matches no host list,
+/// but its running file's SHA-256 is in `PolicyInput.host_hashes`. It is still a script
+/// host and the block rule still reads the script it runs from the command line.
+#[test]
+fn r02_renamed_host_by_hash_is_blocked() {
+    let mut st = state();
+    st.lists.push(block_list("games", &["/home/u/game.sh"]));
+    st.schedules.push(sched("s1", "games", at(9, 0), at(12, 0)));
+
+    // dash renamed to mydash: only the content gives it away.
+    let mydash = with_cmdline(
+        with_sha(proc("/home/u/mydash"), DASH_SHA),
+        &["/home/u/mydash", "/home/u/game.sh"],
+    );
+    let host_hashes = vec![DASH_SHA.to_string()];
+    assert_eq!(
+        decide(&linux_input(&st, &host_hashes), &mydash),
+        Verdict::Block
+    );
+
+    // The same blocklist also names the script by file name from another folder.
+    let mut st_name = state();
+    st_name
+        .lists
+        .push(block_list("games", &["/opt/other/game.sh"]));
+    st_name
+        .schedules
+        .push(sched("s1", "games", at(9, 0), at(12, 0)));
+    assert_eq!(
+        decide(&linux_input(&st_name, &host_hashes), &mydash),
+        Verdict::Block
+    );
+
+    // Without its hash in the list the renamed name alone is no host: the script rule
+    // stays off and the process runs (this is the finding the fix closes).
+    assert_eq!(decide(&linux_input(&st, &[]), &mydash), Verdict::Allow);
 }
 
 // ---------------------------------------------------------------- r10, r11

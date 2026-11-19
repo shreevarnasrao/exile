@@ -1,6 +1,7 @@
 //! App matching (R30, R43). Allow rules fail closed on a user-writable file (RT1-11),
 //! helpers carry the R30 grouping (RT1-01), and script hosts are blocked by the script
-//! they run from their command line (RT1-02).
+//! they run from their command line (RT1-02). The ELF loader is a host (RT2-01), and
+//! a renamed host is still one through its PE name or its hash (RT2-03).
 
 use crate::model::{AppEntry, Os, ProcessInfo};
 
@@ -133,8 +134,15 @@ fn name_eq(a: &str, b: &str, os: Os) -> bool {
     }
 }
 
-/// True when a blocklist entry blocks this process (R43).
-pub fn block_entry_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
+/// True when a blocklist entry blocks this process (R43). `host_hashes` are the SHA-256
+/// values of this machine's script hosts (RT2-03): a renamed interpreter is still a host
+/// through its content, and the block side still reads the script from the command line.
+pub fn block_entry_matches(
+    entry: &AppEntry,
+    p: &ProcessInfo,
+    os: Os,
+    host_hashes: &[String],
+) -> bool {
     if path_eq(&entry.path, &p.path, os) {
         return true;
     }
@@ -150,7 +158,7 @@ pub fn block_entry_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
         return true;
     }
     // RT1-02: the process is a script host running a listed script from its command line.
-    script_entry_matches(entry, p, os)
+    script_entry_matches(entry, p, os, host_hashes)
 }
 
 /// The file name part of a path, `None` when empty. Both separators count on Windows.
@@ -186,25 +194,123 @@ const SCRIPT_HOSTS_WINDOWS: [&str; 8] = [
     "wscript.exe",
 ];
 
-/// True when the process is a script host. The file name is exact on Linux and
-/// case-insensitive on Windows; `python3.N` is the versioned Python 3 name.
-fn is_script_host(name: &str, os: Os) -> bool {
+/// Which rule reads the target a host runs (RT1-02, RT2-01, RT2-03).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostKind {
+    /// Windows `cmd.exe`: the argument after `/c` or `/k`.
+    Cmd,
+    /// Windows PowerShell: the argument after `-File` when present, else the first
+    /// non-option one.
+    PowerShell,
+    /// The Linux ELF loader (RT2-01): the program file it would run.
+    Loader,
+    /// Every other host: the first argument that is not an option.
+    Generic,
+}
+
+/// How this process is a script host, or `None` when it is not one (RT2-03). The sources
+/// are tried in order: the file name, then on Windows the PE `OriginalFilename`, then the
+/// running file's SHA-256 against `host_hashes`, the hosts hashed once at start.
+fn host_kind(p: &ProcessInfo, os: Os, host_hashes: &[String]) -> Option<HostKind> {
+    if let Some(k) = host_kind_by_name(&p.name, os) {
+        return Some(k);
+    }
+    if os == Os::Windows {
+        if let Some(of) = &p.original_filename {
+            if let Some(k) = host_kind_by_name(of, Os::Windows) {
+                return Some(k);
+            }
+        }
+    }
+    match p.sha256.as_deref() {
+        Some(found) if !found.is_empty() && host_hashes.iter().any(|h| ci_eq(h, found)) => {
+            Some(HostKind::Generic)
+        }
+        _ => None,
+    }
+}
+
+/// The host kind from a file name alone: exact on Linux, case-insensitive on Windows.
+/// A name not in the loader or host lists, and not the versioned `python3.N` Python 3
+/// name, is no host.
+fn host_kind_by_name(name: &str, os: Os) -> Option<HostKind> {
     match os {
         Os::Linux => {
-            SCRIPT_HOSTS_LINUX.contains(&name)
+            if is_loader_name(name) {
+                return Some(HostKind::Loader);
+            }
+            if SCRIPT_HOSTS_LINUX.contains(&name)
                 || name
                     .strip_prefix("python3.")
                     .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return Some(HostKind::Generic);
+            }
+            None
         }
-        Os::Windows => SCRIPT_HOSTS_WINDOWS.iter().any(|h| ci_eq(h, name)),
+        Os::Windows => {
+            if ci_eq(name, "cmd.exe") {
+                return Some(HostKind::Cmd);
+            }
+            if ci_eq(name, "powershell.exe") || ci_eq(name, "pwsh.exe") {
+                return Some(HostKind::PowerShell);
+            }
+            if SCRIPT_HOSTS_WINDOWS.iter().any(|h| ci_eq(h, name)) {
+                return Some(HostKind::Generic);
+            }
+            None
+        }
     }
+}
+
+/// The ELF loader, GNU or musl (RT2-01): a program exec'd through the loader reports the loader as
+/// the exe, so the loader is a script host and its target is the program file it would run.
+fn is_loader_name(name: &str) -> bool {
+    matches!(
+        name,
+        "ld.so"
+            | "ld-linux-x86-64.so.2"
+            | "ld-linux.so.2"
+            | "ld-linux-aarch64.so.1"
+            | "ld-linux-armhf.so.3"
+    ) || ((name.starts_with("ld-linux") || name.starts_with("ld-musl")) && name.contains(".so"))
+}
+
+/// Loader options that take a value (RT2-01); the target search skips them with their value.
+const LOADER_VALUE_OPTS: [&str; 5] = [
+    "--library-path",
+    "--preload",
+    "--argv0",
+    "--audit",
+    "--inhibit-rpath",
+];
+
+/// RT2-01: the loader's target is the first argument that is not an option. The options above
+/// consume their value; `--opt=value` carries its own value and counts as a plain option.
+fn loader_target(args: &[String]) -> Option<String> {
+    let mut skip_value = false;
+    for a in args {
+        if skip_value {
+            skip_value = false;
+            continue;
+        }
+        if LOADER_VALUE_OPTS.contains(&a.as_str()) {
+            skip_value = true;
+            continue;
+        }
+        if a.is_empty() || a.starts_with('-') {
+            continue;
+        }
+        return Some(a.clone());
+    }
+    None
 }
 
 /// True when the blocklist entry names the script this script-host process would run,
 /// by path (same `path_eq` rules) or by file name (RT1-02). The command line is
 /// user input: it can only ever add blocking, it never allows anything (R1).
-fn script_entry_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
-    let Some(target) = script_target(p, os) else {
+fn script_entry_matches(entry: &AppEntry, p: &ProcessInfo, os: Os, host_hashes: &[String]) -> bool {
+    let Some(target) = script_target(p, os, host_hashes) else {
         return false;
     };
     if path_eq(&entry.path, &target, os) {
@@ -216,24 +322,23 @@ fn script_entry_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
 /// The script file a script-host process would run, from its command line (RT1-02):
 /// the first argument after the host that is not an option. `cmd.exe` reads the
 /// argument after `/c` or `/k`; PowerShell reads the argument after `-File` when
-/// present, else its first non-option argument. `None` when there is no script.
-pub fn script_target(p: &ProcessInfo, os: Os) -> Option<String> {
-    if p.cmdline.len() < 2 || !is_script_host(&p.name, os) {
+/// present, else its first non-option argument; the ELF loader reads the program
+/// it would run, after skipping its value-taking options (RT2-01). `None` when
+/// there is no script.
+pub fn script_target(p: &ProcessInfo, os: Os, host_hashes: &[String]) -> Option<String> {
+    if p.cmdline.len() < 2 {
         return None;
     }
+    let kind = host_kind(p, os, host_hashes)?;
     let args = &p.cmdline[1..];
-    let target = match os {
-        Os::Windows => {
-            let host = p.name.to_lowercase();
-            if host == "cmd.exe" {
-                cmd_target(args)
-            } else if host == "powershell.exe" || host == "pwsh.exe" {
-                powershell_target(args)
-            } else {
-                option_free_target(args, &['-', '/'])
-            }
-        }
-        Os::Linux => option_free_target(args, &['-']),
+    let target = match kind {
+        HostKind::Cmd => cmd_target(args),
+        HostKind::PowerShell => powershell_target(args),
+        HostKind::Loader => loader_target(args),
+        HostKind::Generic => match os {
+            Os::Windows => option_free_target(args, &['-', '/']),
+            Os::Linux => option_free_target(args, &['-']),
+        },
     };
     // Paths reach the command line quoted and spaced; take the bare path.
     target.map(|t| t.trim().trim_matches('"').to_string())
