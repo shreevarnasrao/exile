@@ -62,6 +62,34 @@ pub fn notices(prev: &Status, next: &Status, settings: &Settings) -> Vec<String>
             out.push(format!("Break ended: {}", label(&next.state, id)));
         }
     }
+    // The allowance pieces: a start and an end each give one line with the block start and
+    // end switches, since a piece is a pause of the block.
+    for a in &next.allowance {
+        let was = prev
+            .allowance
+            .iter()
+            .find(|p| p.schedule_id == a.schedule_id)
+            .is_some_and(|p| p.running);
+        if a.running && !was && settings.notify_break_start {
+            out.push(format!(
+                "Allowance started: {}",
+                label(&next.state, &a.schedule_id)
+            ));
+        }
+        if !a.running && was && settings.notify_break_end {
+            out.push(format!("Allowance ended: {}", label(&next.state, &a.schedule_id)));
+        }
+    }
+    // Notify when an app is blocked: one line per new row of the recent blocked apps. A row
+    // is new when the last poll did not hold it (same name, path and time).
+    if settings.notify_app_blocked {
+        for b in next.recent_blocked.iter().filter(|b| !prev.recent_blocked.contains(b)) {
+            out.push(format!(
+                "Lockdown blocked {}",
+                crate::vm::app_label(&b.name)
+            ));
+        }
+    }
     out
 }
 

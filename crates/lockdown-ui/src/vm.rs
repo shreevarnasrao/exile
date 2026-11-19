@@ -265,6 +265,10 @@ pub struct AppVM {
     pub sched_end_time: String,
     pub work_min: String,
     pub break_min: String,
+    /// The Breaks tab's choice (Micromanager parity): 0 = no breaks, 1 = Pomodoro (the work
+    /// and break minutes), 2 = Allowance (free minutes to spend in pieces, `allowance_min`).
+    pub break_mode: usize,
+    pub allowance_min: String,
     /// The Ends row of the Start tab (issue 1 of UX round 3), the same three choices the
     /// new-schedule form has: 0 = Lasts (hours and minutes from now, sent as
     /// `Change::StartNow { minutes }`), 1 = Ends at (an IST date and time), 2 = Until
@@ -323,6 +327,16 @@ impl AppVM {
             || ("25".to_string(), "5".to_string()),
             |b| (b.work_min.to_string(), b.break_min.to_string()),
         );
+        // The Breaks tab opens on the kind the last schedule used, else on No breaks.
+        let last = state.schedules.last();
+        let break_mode = match last {
+            Some(s) if s.breaks.is_some() => 1,
+            Some(s) if s.allowance_min.is_some() => 2,
+            _ => 0,
+        };
+        let allowance_min = last
+            .and_then(|s| s.allowance_min)
+            .map_or_else(|| "15".to_string(), |m| m.to_string());
         let now = now_millis();
         let (y, mo, d, _, tod) = ist::ist_parts(now);
         // The "Ends at" fields open 90 minutes after the start's now, so a quick schedule
@@ -345,9 +359,12 @@ impl AppVM {
             sched_lasts_m: "0".to_string(),
             sched_end_date: format!("{ey:04}-{emo:02}-{ed:02}"),
             sched_end_time: format!("{:02}:{:02}", etod / 3_600_000, (etod % 3_600_000) / 60_000),
-            new_list_kind: 0,
+            // A new list is a block list unless the user picks Allow.
+            new_list_kind: 1,
             work_min,
             break_min,
+            break_mode,
+            allowance_min,
             start_end_kind: 0,
             start_lasts_h: "1".to_string(),
             start_lasts_m: "0".to_string(),
@@ -644,6 +661,9 @@ impl AppVM {
             return;
         }
         self.list_index = (i.clamp(0, 128) as usize).min(self.state.lists.len() - 1);
+        // The wizard runs Lists, Duration, Breaks, Start: the list picked here is the one
+        // the Start tab blocks, until the user picks another there.
+        self.start_index = self.list_index;
     }
 
     fn change_list(&mut self, set: impl FnOnce(&mut AppList)) {
@@ -668,6 +688,15 @@ impl AppVM {
                 l.apps.push(entry);
             }
         });
+    }
+
+    /// The Remove button of row `i` on the Lists page: that app of the chosen list leaves it.
+    /// The service judges whether the edit loosens a running block (R20, R22).
+    pub fn remove_app(&mut self, i: usize) {
+        let Some(entry) = self.selected_list().and_then(|l| l.apps.get(i)).cloned() else {
+            return;
+        };
+        self.change_list(|l| l.apps.retain(|a| a.path != entry.path));
     }
 
     /// R3 (issue 6 of UX round 2): the app picked from the recent apps of the last session
@@ -798,6 +827,11 @@ impl AppVM {
                 },
             },
         });
+        // The new list is the chosen one, so its apps can be added at once.
+        if let Some(i) = self.state.lists.iter().rposition(|l| l.name == n) {
+            self.list_index = i;
+            self.start_index = i;
+        }
     }
 
     /// The list picker of the Schedules form (issue 5): which list the new schedule blocks.
@@ -907,7 +941,7 @@ impl AppVM {
             .unwrap_or("the picked list");
         let now = self.trusted_now().unwrap_or_else(now_millis);
         let use_24h = self.state.settings.use_24h;
-        let breaks = breaks_words(&self.work_min, &self.break_min);
+        let breaks = self.breaks_line();
         match self.start_end_kind {
             2 => format!("Blocks the apps in {list} until the next restart.{breaks}"),
             1 => match (
@@ -923,19 +957,73 @@ impl AppVM {
                 _ => "The end needs a date as YYYY-MM-DD and a time as HH:MM.".to_string(),
             },
             _ => match self.start_lasts_minutes() {
-                Some(m) => start_summary(
-                    list,
-                    &m.to_string(),
-                    now,
-                    use_24h,
-                    &self.work_min,
-                    &self.break_min,
-                ),
+                Some(m) => {
+                    let until = crate::backend::ist_clock_words(now + i64::from(m) * 60_000, use_24h);
+                    format!("Blocks the apps in {list} for {m} minutes, until {until}.{breaks}")
+                }
                 None => {
                     "The end needs hours and minutes as numbers, at least one minute.".to_string()
                 }
             },
         }
+    }
+
+    /// The Start page's heading: what the chosen list does while the block runs.
+    pub fn start_heading(&self) -> String {
+        match self.state.lists.get(self.start_index) {
+            Some(l) if l.kind == ListKind::Allow => {
+                format!("Only these apps can run ({})", l.name)
+            }
+            Some(l) => format!("These apps are blocked ({})", l.name),
+            None => "Make a list first, on the Lists page.".to_string(),
+        }
+    }
+
+    /// The Start page's app lines: at most 8 names, then "and N more".
+    pub fn start_apps(&self) -> Vec<String> {
+        let Some(l) = self.state.lists.get(self.start_index) else {
+            return Vec::new();
+        };
+        let mut v: Vec<String> = l.apps.iter().take(8).map(entry_label).collect();
+        if l.apps.len() > 8 {
+            v.push(format!("and {} more", l.apps.len() - 8));
+        }
+        v
+    }
+
+    /// The Start page's end line, from the Duration page: `For 1 h 30 min, until 4:13 PM.`
+    pub fn start_until_text(&self) -> String {
+        let now = self.trusted_now().unwrap_or_else(now_millis);
+        let use_24h = self.state.settings.use_24h;
+        match self.start_end_kind {
+            2 => "Until the computer restarts.".to_string(),
+            1 => match (
+                parse_date(&self.start_end_date),
+                parse_time(&self.start_end_time),
+            ) {
+                (Some((y, mo, d)), Some((h, mi))) => format!(
+                    "Until {}.",
+                    friendly(ist::from_ist(y, mo, d, h, mi), now, use_24h)
+                ),
+                _ => "Pick the end date and time on the Duration page.".to_string(),
+            },
+            _ => match self.start_lasts_minutes() {
+                Some(m) => format!(
+                    "For {}, until {}.",
+                    length_words(m),
+                    friendly(now + i64::from(m) * 60_000, now, use_24h)
+                ),
+                None => "Pick the length on the Duration page.".to_string(),
+            },
+        }
+    }
+
+    /// The preset the Duration page marks: the timer's minutes when the timer is picked.
+    pub fn preset_minutes(&self) -> i32 {
+        if self.start_end_kind != 0 {
+            return 0;
+        }
+        self.start_lasts_minutes().map_or(0, |m| m as i32)
     }
 
     /// The summary line of the Schedules form (issue 1 of UX round 2): its list, its
@@ -955,7 +1043,7 @@ impl AppVM {
         };
         let list = list.name.as_str();
         let use_24h = self.state.settings.use_24h;
-        let breaks = breaks_words(&self.work_min, &self.break_min);
+        let breaks = self.breaks_line();
         let Some(start) = (match (parse_date(&self.sched_date), parse_time(&self.sched_time)) {
             (Some((y, mo, d)), Some((h, mi))) => Some(ist::from_ist(y, mo, d, h, mi)),
             _ => None,
@@ -1042,9 +1130,44 @@ impl AppVM {
 
     // ---- Breaks (R9) ----
 
+    /// The Pomodoro minutes. Typing them picks Pomodoro on the Breaks tab.
     pub fn set_breaks(&mut self, work: String, brk: String) {
         self.work_min = work;
         self.break_min = brk;
+        self.break_mode = 1;
+    }
+
+    /// The Breaks tab's choice: 0 no breaks, 1 Pomodoro, 2 Allowance.
+    pub fn set_break_mode(&mut self, i: i32) {
+        self.break_mode = i.clamp(0, 2) as usize;
+    }
+
+    pub fn set_allowance_min(&mut self, s: String) {
+        self.allowance_min = s;
+        self.break_mode = 2;
+    }
+
+    /// The allowance minutes when the Breaks tab picks Allowance and the count is 1 to 1440.
+    fn allowance_now(&self) -> Option<u32> {
+        if self.break_mode != 2 {
+            return None;
+        }
+        let m = self.allowance_min.trim().parse::<u32>().ok()?;
+        (1..=1440).contains(&m).then_some(m)
+    }
+
+    /// The breaks part of both summary lines, from the Breaks tab's choice.
+    pub fn breaks_line(&self) -> String {
+        match self.break_mode {
+            1 => breaks_words(&self.work_min, &self.break_min),
+            2 => match self.allowance_now() {
+                Some(m) => format!(
+                    " Allowance: {m} free minutes to use in pieces, from the Status tab."
+                ),
+                None => " Allowance: give the free minutes, 1 to 1440.".to_string(),
+            },
+            _ => " Breaks: none.".to_string(),
+        }
     }
 
     fn parse_breaks(&mut self) -> Option<Breaks> {
@@ -1109,6 +1232,9 @@ impl AppVM {
     /// The Breaks tab's span when it stands (R9): the same validity the summary's words use
     /// (`b < w`, both counts in range). `None` sends no breaks and reads "Breaks: none.".
     fn breaks_now(&self) -> Option<Breaks> {
+        if self.break_mode != 1 {
+            return None;
+        }
         match (
             parse_minutes(&self.work_min),
             parse_minutes(&self.break_min),
@@ -1133,7 +1259,18 @@ impl AppVM {
             self.message = Some("Pick a list first".to_string());
             return;
         };
-        if self.start_end_kind == 0 {
+        if self.break_mode == 2 && self.allowance_now().is_none() {
+            self.message = Some("Allowance needs the free minutes, 1 to 1440.".to_string());
+            return;
+        }
+        if self.break_mode == 1 && self.breaks_now().is_none() {
+            self.message = Some(
+                "Pomodoro needs work and break minutes (1 to 120), the break shorter.".to_string(),
+            );
+            return;
+        }
+        let plain = self.break_mode == 0;
+        if self.start_end_kind == 0 && plain {
             let Some(minutes) = self.start_lasts_minutes() else {
                 self.message = Some(
                     "Lasts needs hours and minutes as numbers, at least one minute in all."
@@ -1154,7 +1291,20 @@ impl AppVM {
                 Some("Start now waits for the trusted time: none is known yet.".to_string());
             return;
         };
-        let end = if self.start_end_kind == 1 {
+        let end = if self.start_end_kind == 0 {
+            // A timer with breaks or an allowance: the same length, as a schedule that
+            // starts at the trusted now, so the breaks ride along.
+            let Some(minutes) = self.start_lasts_minutes() else {
+                self.message = Some(
+                    "Lasts needs hours and minutes as numbers, at least one minute in all."
+                        .to_string(),
+                );
+                return;
+            };
+            EndRule::At {
+                end: t + i64::from(minutes) * 60_000,
+            }
+        } else if self.start_end_kind == 1 {
             match (
                 parse_date(&self.start_end_date),
                 parse_time(&self.start_end_time),
@@ -1184,9 +1334,17 @@ impl AppVM {
                 breaks: self.breaks_now(),
                 test_mode: false,
                 cancelled: false,
-                allowance_min: None,
+                allowance_min: self.allowance_now(),
             },
         });
+    }
+
+    /// The Duration tab's presets: one click sets the timer to that many minutes.
+    pub fn set_preset(&mut self, minutes: i32) {
+        let m = minutes.clamp(1, 525_600);
+        self.start_end_kind = 0;
+        self.start_lasts_h = (m / 60).to_string();
+        self.start_lasts_m = (m % 60).to_string();
     }
 
     // ---- the Duration tab's defaults (issue 2 of UX round 3) ----
@@ -1244,9 +1402,17 @@ impl AppVM {
         let Some(list) = self.state.lists.get(self.schedule_list_index).cloned() else {
             return;
         };
-        let Some(breaks) = self.parse_breaks() else {
-            return;
+        let breaks = match self.break_mode {
+            1 => match self.parse_breaks() {
+                Some(b) => Some(b),
+                None => return,
+            },
+            _ => None,
         };
+        if self.break_mode == 2 && self.allowance_now().is_none() {
+            self.message = Some("Allowance needs the free minutes, 1 to 1440.".to_string());
+            return;
+        }
         let Some(start) = self.start_instant() else {
             return;
         };
@@ -1265,10 +1431,10 @@ impl AppVM {
                 start,
                 end: end_rule,
                 repeat,
-                breaks: Some(breaks),
+                breaks,
                 test_mode: false,
                 cancelled: false,
-                allowance_min: None,
+                allowance_min: self.allowance_now(),
             },
         });
     }
@@ -1340,6 +1506,166 @@ impl AppVM {
             .enumerate()
             .map(|(i, d)| (d.to_string(), self.repeat_days[i]))
             .collect()
+    }
+
+    // ---- list edits: rename, delete, add by name ----
+
+    /// Rename the chosen list. A name change neither adds nor removes an app.
+    pub fn rename_list(&mut self, name: &str) {
+        let n = name.trim();
+        if n.is_empty() {
+            self.message = Some("Give the list a name".to_string());
+            return;
+        }
+        let n = n.to_string();
+        self.change_list(|l| l.name = n);
+    }
+
+    /// Delete the chosen list. The service refuses it while a block uses the list.
+    pub fn delete_list(&mut self) {
+        let Some(list) = self.selected_list().cloned() else {
+            return;
+        };
+        self.send(Request::Change {
+            change: Change::DeleteList { id: list.id },
+        });
+        if self.message.is_none() {
+            self.message = Some(format!("Deleted {}", list.name));
+        }
+    }
+
+    /// Add an app by a bare name such as `notepad` or `chrome.exe`: the first match on the
+    /// PATH, in System32 or under App Paths (Windows). A full path goes as it is.
+    pub fn add_by_name(&mut self, name: &str) {
+        let n = name.trim().trim_matches('"');
+        if n.is_empty() {
+            self.message = Some("Type an app name or a path".to_string());
+            return;
+        }
+        if n.contains('/') || n.contains('\\') {
+            self.add_exe_path(n);
+            return;
+        }
+        match crate::resolve::find_exe(n) {
+            Some(path) => self.add_exe_path(&path),
+            None => {
+                self.message = Some(format!(
+                    "Lockdown cannot find {n}. Use Add app… and pick the file."
+                ))
+            }
+        }
+    }
+
+    // ---- allowance (Status tab) ----
+
+    /// One row per enforcing block with an allowance: the list's name, the minutes left and
+    /// whether a piece runs now.
+    pub fn allowance_rows(&self) -> Vec<(String, String, bool, bool)> {
+        let Some(st) = &self.status else {
+            return Vec::new();
+        };
+        st.allowance
+            .iter()
+            .map(|a| {
+                let left_ms = a.budget_ms.saturating_sub(a.used_ms);
+                let left = allowance_left_words(left_ms);
+                let label = crate::notices::label(&st.state, &a.schedule_id);
+                (label, left, a.running, !a.running && left_ms > 0)
+            })
+            .collect()
+    }
+
+    /// Use allowance: one free piece of the block on row `i` starts now.
+    pub fn start_allowance(&mut self, i: usize) {
+        let Some(id) = self.allowance_id(i) else {
+            return;
+        };
+        self.send(Request::Change {
+            change: Change::StartAllowance { schedule_id: id },
+        });
+    }
+
+    /// End allowance: the piece on row `i` ends now and the block enforces again.
+    pub fn stop_allowance(&mut self, i: usize) {
+        let Some(id) = self.allowance_id(i) else {
+            return;
+        };
+        self.send(Request::Change {
+            change: Change::StopAllowance { schedule_id: id },
+        });
+    }
+
+    fn allowance_id(&self, i: usize) -> Option<String> {
+        self.status
+            .as_ref()?
+            .allowance
+            .get(i)
+            .map(|a| a.schedule_id.clone())
+    }
+
+    /// The apps Lockdown closed or minimized lately, newest first: name, path, and when.
+    pub fn blocked_rows(&self) -> Vec<(String, String, String)> {
+        let Some(st) = &self.status else {
+            return Vec::new();
+        };
+        let now = st.trusted_now.unwrap_or_else(now_millis);
+        st.recent_blocked
+            .iter()
+            .map(|b| {
+                let at = if b.at > 0 {
+                    friendly(b.at, now, self.state.settings.use_24h)
+                } else {
+                    String::new()
+                };
+                (app_label(&b.name), b.path.clone(), at)
+            })
+            .collect()
+    }
+}
+
+/// A length in words: `45 min`, `1 hour`, `2 h 30 min`, `1 day`.
+pub fn length_words(m: u32) -> String {
+    match (m / 60, m % 60) {
+        (0, mm) => format!("{mm} min"),
+        (24, 0) => "1 day".to_string(),
+        (1, 0) => "1 hour".to_string(),
+        (h, 0) => format!("{h} hours"),
+        (h, mm) => format!("{h} h {mm} min"),
+    }
+}
+
+/// The minutes left of an allowance, in words: `12 min left`, `40 s left`, `used up`.
+pub fn allowance_left_words(left_ms: u64) -> String {
+    if left_ms == 0 {
+        return "used up".to_string();
+    }
+    if left_ms < 60_000 {
+        return format!("{} s left", left_ms.div_ceil(1000));
+    }
+    format!("{} min left", left_ms.div_ceil(60_000))
+}
+
+/// The friendly name of an app: the product name when the file has one, else the file name
+/// without `.exe`, with its first letter in capitals: `notepad.exe` reads `Notepad`.
+pub fn app_label(name: &str) -> String {
+    let base = name
+        .strip_suffix(".exe")
+        .or_else(|| name.strip_suffix(".EXE"))
+        .unwrap_or(name);
+    let mut c = base.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+/// The label of one list row: the product name when the PE file gives one, else app_label.
+pub fn entry_label(e: &AppEntry) -> String {
+    match e.product_name.as_deref().map(str::trim) {
+        Some(p) if !p.is_empty() && !p.eq_ignore_ascii_case("Microsoft® Windows® Operating System") => {
+            p.to_string()
+        }
+        _ => app_label(&e.name),
     }
 }
 

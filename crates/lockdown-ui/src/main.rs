@@ -7,7 +7,9 @@
 //! and every control is reachable with Tab (R50).
 
 mod backend;
+mod dialogs;
 mod notices;
+mod resolve;
 mod vm;
 
 slint::include_modules!();
@@ -360,6 +362,8 @@ fn store(app: &App, ui: &LockdownUI) {
     ui.set_notify_break_start(s.settings.notify_break_start);
     ui.set_notify_break_end(s.settings.notify_break_end);
     ui.set_notify_block_end(s.settings.notify_block_end);
+    ui.set_notify_app_blocked(s.settings.notify_app_blocked);
+    ui.set_has_dialogs(cfg!(windows));
     // Chrome (R28): the allowed paths, with one Remove button each; the add waits for the
     // service while locked.
     ui.set_service_locked(vm.locked());
@@ -377,9 +381,14 @@ fn store(app: &App, ui: &LockdownUI) {
             .iter()
             .map(|l| {
                 let (name, kind) = list_row(l);
+                let n = l.apps.len();
                 ListRow {
                     name: name.into(),
-                    kind: kind.into(),
+                    kind: format!(
+                        "{kind} list · {n} app{}",
+                        if n == 1 { "" } else { "s" }
+                    )
+                    .into(),
                 }
             })
             .collect::<Vec<ListRow>>(),
@@ -397,13 +406,23 @@ fn store(app: &App, ui: &LockdownUI) {
         SharedString::from("Allow list"),
         SharedString::from("Block list"),
     ]))));
-    ui.set_new_list_kind(vm.new_list_kind as i32);
     ui.set_app_model(ModelRc::from(Rc::new(VecModel::from(
-        vm.app_rows()
+        vm.selected_list()
+            .map(|l| l.apps.clone())
+            .unwrap_or_default()
             .into_iter()
-            .map(|(e, _on)| AppRow {
-                name: e.name.clone().into(),
-                path: e.path.clone().into(),
+            .map(|e| {
+                let label = crate::vm::entry_label(&e);
+                AppRow {
+                    initial: label
+                        .chars()
+                        .next()
+                        .map(|c| c.to_uppercase().to_string())
+                        .unwrap_or_default()
+                        .into(),
+                    name: label.into(),
+                    path: e.path.clone().into(),
+                }
             })
             .collect::<Vec<AppRow>>(),
     ))));
@@ -417,18 +436,28 @@ fn store(app: &App, ui: &LockdownUI) {
     // The chosen list's kind in words (issue 7 of UX round 1): what the list does.
     ui.set_chosen_kind(
         match vm.selected_list().map(|l| l.kind) {
-            Some(ListKind::Allow) => "Allow list: only these apps may run",
-            Some(ListKind::Block) => "Block list: these apps are closed",
+            Some(ListKind::Allow) => "Allow list: during a block only these apps can run",
+            Some(ListKind::Block) => "Block list: during a block these apps cannot run",
             None => "",
         }
         .to_string()
         .into(),
     );
+    // The rename field holds the list's name; it is filled again only when the chosen list
+    // changes, so the poll never wipes what the user types.
+    let chosen = vm.selected_list().map(|l| l.name.clone()).unwrap_or_default();
+    if ui.get_chosen_name().as_str() != chosen {
+        ui.set_rename_text(chosen.clone().into());
+        ui.set_chosen_name(chosen.into());
+    }
 
     // Duration tab: the Breaks minutes (R9) and the defaults of every new block (issue 2 of
     // UX round 3); a change to a default fills both forms' Ends rows in the view-model.
     ui.set_work_min(vm.work_min.clone().into());
     ui.set_break_min(vm.break_min.clone().into());
+    ui.set_break_mode(vm.break_mode as i32);
+    ui.set_allowance_min(vm.allowance_min.clone().into());
+    ui.set_preset_minutes(vm.preset_minutes());
     ui.set_duration_lasts_h(vm.def_lasts_h.clone().into());
     ui.set_duration_lasts_m(vm.def_lasts_m.clone().into());
     ui.set_duration_end_kind(vm.def_end_kind as i32);
@@ -491,6 +520,15 @@ fn store(app: &App, ui: &LockdownUI) {
     ui.set_sched_date(vm.sched_date.clone().into());
     ui.set_sched_time(vm.sched_time.clone().into());
     ui.set_start_summary(vm.start_summary_text().into());
+    ui.set_start_heading(vm.start_heading().into());
+    ui.set_start_apps(ModelRc::from(Rc::new(VecModel::from(
+        vm.start_apps()
+            .into_iter()
+            .map(SharedString::from)
+            .collect::<Vec<SharedString>>(),
+    ))));
+    ui.set_start_until(vm.start_until_text().into());
+    ui.set_start_breaks(vm.breaks_line().trim().to_string().into());
     ui.set_schedule_summary(vm.schedule_summary_text().into());
     // The repeat picker of the next schedule (R46): kind, last date, weekday checkboxes.
     ui.set_repeat_kind(vm.repeat_kind as i32);
@@ -584,6 +622,27 @@ fn store(app: &App, ui: &LockdownUI) {
         }
     }
     ui.set_block_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+    ui.set_allow_rows(ModelRc::from(Rc::new(VecModel::from(
+        vm.allowance_rows()
+            .into_iter()
+            .map(|(name, left, running, can_start)| AllowRow {
+                name: name.into(),
+                left: left.into(),
+                running,
+                can_start,
+            })
+            .collect::<Vec<AllowRow>>(),
+    ))));
+    ui.set_blocked_rows(ModelRc::from(Rc::new(VecModel::from(
+        vm.blocked_rows()
+            .into_iter()
+            .map(|(name, path, at)| BlockedRow {
+                name: name.into(),
+                path: path.into(),
+                at: at.into(),
+            })
+            .collect::<Vec<BlockedRow>>(),
+    ))));
     ui.set_scheduled_next(ModelRc::from(Rc::new(VecModel::from(scheduled))));
 }
 
@@ -707,6 +766,7 @@ fn wire(app: &App, ui: &LockdownUI) {
         s.notify_break_start = ui.get_notify_break_start();
         s.notify_break_end = ui.get_notify_break_end();
         s.notify_block_end = ui.get_notify_block_end();
+        s.notify_app_blocked = ui.get_notify_app_blocked();
         vm.save_settings(s);
     }));
 
@@ -776,7 +836,7 @@ fn wire(app: &App, ui: &LockdownUI) {
     // The Remove row of the Lists tab (issue 7): the app leaves the chosen list. The service
     // judges whether the edit is stricter or looser (R20, R22).
     ui.on_remove_app(on1_i32(app, ui, |vm, _ui, i| {
-        vm.toggle_app(i.clamp(0, 512) as usize, false)
+        vm.remove_app(i.clamp(0, 512) as usize)
     }));
     ui.on_add_recent_app(on0(app, ui, |vm, _ui| vm.add_recent_app()));
     // The recent-apps picker (R3, issue 6 of UX round 2): the chosen row rides the index.
@@ -808,6 +868,73 @@ fn wire(app: &App, ui: &LockdownUI) {
     }));
     ui.on_day_toggled(on2(app, ui, |vm, _ui, i, on| {
         vm.set_repeat_day(i as usize, on)
+    }));
+
+    // The new controls: add by name, the native file dialogs, rename and delete, the
+    // Breaks choice, the Duration presets, the date picker, and the allowance buttons.
+    ui.on_add_by_name(on1_str(app, ui, |vm, ui, p| {
+        vm.add_by_name(&p);
+        if vm.message.is_none() {
+            ui.set_exe_path("".into());
+        }
+    }));
+    ui.on_browse_app(on0(app, ui, |vm, _ui| {
+        if let Some(p) = dialogs::pick_app("Add an app to the list") {
+            vm.add_exe_path(&p);
+        }
+    }));
+    ui.on_browse_chrome(on0(app, ui, |vm, _ui| {
+        if let Some(p) = dialogs::pick_app("Pick the chrome.exe to allow") {
+            vm.add_chrome(&p);
+        }
+    }));
+    ui.on_browse_import(on0(app, ui, |vm, _ui| {
+        if let Some(p) = dialogs::pick_list_file() {
+            vm.import_from(&p);
+        }
+    }));
+    ui.on_browse_export(on0(app, ui, |vm, _ui| {
+        let name = vm
+            .selected_list()
+            .map(|l| l.name.clone())
+            .unwrap_or_else(|| "list".to_string());
+        if let Some(p) = dialogs::save_list_file(&name) {
+            vm.export_to(&p);
+        }
+    }));
+    ui.on_rename_list(on1_str(app, ui, |vm, _ui, n| vm.rename_list(&n)));
+    ui.on_delete_list(on0(app, ui, |vm, _ui| vm.delete_list()));
+    ui.on_break_mode_changed(on1_i32(app, ui, |vm, _ui, i| vm.set_break_mode(i)));
+    ui.on_allowance_min_changed(on1_str(app, ui, |vm, _ui, s| {
+        vm.set_allowance_min(s.to_string())
+    }));
+    ui.on_preset_picked(on1_i32(app, ui, |vm, _ui, m| vm.set_preset(m)));
+    ui.on_date_picked({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |target, y, m, d| {
+            let Some(ui) = weak.upgrade() else { return };
+            {
+                let Ok(mut vm) = app.try_borrow_mut() else {
+                    return;
+                };
+                let s = format!("{y:04}-{m:02}-{d:02}");
+                match target.as_str() {
+                    "start-end" => vm.set_start_end_date(s),
+                    "sched-start" => vm.set_sched_date(s),
+                    "sched-end" => vm.set_sched_end_date(s),
+                    "repeat-until" => vm.set_repeat_until(s),
+                    _ => {}
+                }
+            }
+            store(&app, &ui);
+        }
+    });
+    ui.on_start_allowance(on1_i32(app, ui, |vm, _ui, i| {
+        vm.start_allowance(i.clamp(0, 1000) as usize)
+    }));
+    ui.on_stop_allowance(on1_i32(app, ui, |vm, _ui, i| {
+        vm.stop_allowance(i.clamp(0, 1000) as usize)
     }));
 
     // The confirm dialog (R19): Yes sends the waiting save, Cancel none.

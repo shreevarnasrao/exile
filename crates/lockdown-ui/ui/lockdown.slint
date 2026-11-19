@@ -1,16 +1,16 @@
-// The Lockdown window (R34, R42): a native Slint window, no page engine inside. The TabWidget
-// keeps the R42 tab order in one fixed row; the selected tab is marked by the style, and every
-// pane scrolls when it is taller than the window (R50). No color is hard-coded: every text and
-// background comes from the std-widgets Palette, so both themes read well. The panes only show
-// state: every save goes out as an ipc::Request through a callback, and the core judges.
-// UX round 1: compact rows (32 to 36 px), 8 px spacing, 16 px window padding, summary lines
-// under Start now and the new-schedule form, and no requirement id in any user-visible text.
+// The Lockdown window (R34, R42): a native Slint window, no page engine inside. A header with
+// the wordmark and the lock state, one nav row in the R42 tab order, the page, and a wizard
+// footer on the four steps of a block (Lists, Duration, Breaks, Start). Every color comes from
+// the Theme tokens below, with one set for the light scheme and one for the dark. The pages
+// only show state: every save goes out as an ipc::Request through a callback, and the
+// service judges.
 
-import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, TabWidget } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, DatePickerPopup } from "std-widgets.slint";
 
 export struct AppRow {
     name: string,
     path: string,
+    initial: string,
 }
 
 export struct ListRow {
@@ -31,8 +31,7 @@ export struct DayRow {
     checked: bool,
 }
 
-// One active block of the Status tab (issue 8): the list, the end, the time left, and the
-// break flag.
+// One active block of the Status tab: the list, the end, the time left, and the break flag.
 export struct BlockRow {
     name: string,
     ends: string,
@@ -40,78 +39,368 @@ export struct BlockRow {
     in-break: bool,
 }
 
+// One allowance row of the Status tab: the block, the time left, whether a piece runs now,
+// and whether a new piece may start.
+export struct AllowRow {
+    name: string,
+    left: string,
+    running: bool,
+    can-start: bool,
+}
+
+// One app Lockdown closed or minimized lately.
+export struct BlockedRow {
+    name: string,
+    path: string,
+    at: string,
+}
+
 export struct StatusRow {
     locked: bool,
     trusted: string,
     time-ok: bool,
-    // The time words (R35): "Trusted time is OK" or "Waiting for trusted time".
     time-label: string,
-    // The tampered banner (R35) and the locked banner (R22) when their flag is on.
     tampered: bool,
     tampered-text: string,
     locked-text: string,
 }
 
-// Every section heading (issue 5 of UX round 2): one heading style on every tab, page title
-// or group, 16 px semibold. The Status tab's "Notices" heading uses it too.
+// The color tokens: one accent of Lockdown's own (indigo) and the neutrals, per scheme.
+global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> accent: dark ? #8b8cf6 : #4f46e5;
+    out property <color> accent-strong: dark ? #a5a6ff : #3730a3;
+    out property <color> accent-soft: dark ? #2a2b52 : #eef0ff;
+    out property <color> on-accent: dark ? #10112a : #ffffff;
+    out property <color> page: dark ? #14151a : #f5f6fa;
+    out property <color> card: dark ? #1d1f26 : #ffffff;
+    out property <color> header: dark ? #181a20 : #ffffff;
+    out property <color> line: dark ? #2d3039 : #e2e4eb;
+    out property <color> text: dark ? #e9eaf0 : #1a1c23;
+    out property <color> muted: dark ? #9ca1b0 : #5d6273;
+    out property <color> danger: dark ? #f78b8b : #b42318;
+    out property <color> danger-soft: dark ? #3a1f22 : #fdecea;
+    out property <color> ok: dark ? #5ad38a : #16794a;
+    out property <color> warn-soft: dark ? #3a3220 : #fff6e0;
+}
+
 component Heading inherits Text {
     font-size: 16px;
     font-weight: 600;
-    color: Palette.foreground;
+    color: Theme.text;
     vertical-stretch: 0;
 }
 
-// Quiet helper text (issue 5 of UX round 2): 12 px, for secondary text only — paths and
-// hints; never a heading or a body line. The theme's own muted color, never a hard-coded one.
+component PageTitle inherits Text {
+    font-size: 20px;
+    font-weight: 700;
+    color: Theme.text;
+    vertical-stretch: 0;
+}
+
+component Body inherits Text {
+    font-size: 14px;
+    color: Theme.text;
+    vertical-stretch: 0;
+    wrap: word-wrap;
+}
+
 component Muted inherits Text {
     font-size: 12px;
-    color: Palette.alternate-foreground;
+    color: Theme.muted;
+    vertical-stretch: 0;
+    wrap: word-wrap;
+}
+
+// A white panel with a thin border; its children stack with 8 px gaps.
+component Card inherits Rectangle {
+    in property <length> pad: 16px;
+    background: Theme.card;
+    border-color: Theme.line;
+    border-width: 1px;
+    border-radius: 10px;
+    vertical-stretch: 0;
+    VerticalLayout {
+        padding: root.pad;
+        spacing: 8px;
+        @children
+    }
+}
+
+// A thin line between rows.
+component Rule inherits Rectangle {
+    height: 1px;
+    background: Theme.line;
     vertical-stretch: 0;
 }
 
-// One column of the schedules table (issue 2 of UX round 2): the header and the rows give
-// each cell its fixed percent of the table width (List, Starts, Ends, Repeats 22% each;
-// State 12%), so every column lines up; the text elides with "..." when too long.
-component SchedCell inherits Text {
-    font-size: 14px;
-    vertical-alignment: center;
-    overflow: elide;
-    color: Palette.foreground;
-}
-
-// One label with a field beside it: rows 32 px, 8 px spacing (issue 6 of UX round 1).
+// One label with a field beside it.
 component FieldRow inherits HorizontalLayout {
     spacing: 8px;
     min-height: 32px;
     vertical-stretch: 0;
     Text {
         text: label;
-        width: 120px;
+        width: 110px;
         font-size: 14px;
-        color: Palette.foreground;
+        color: Theme.text;
         vertical-alignment: center;
     }
     in-out property <string> label;
     @children
 }
 
+// One nav item: Tab reaches it, Space or Enter opens it, the accent line marks the open page.
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked();
+    accessible-role: tab;
+    accessible-label: label;
+    accessible-item-selected: selected;
+    accessible-action-default => { root.clicked(); }
+    min-width: txt.preferred-width + 24px;
+    height: 40px;
+    background: touch.has-hover && !selected ? Theme.accent-soft.with-alpha(0.5) : transparent;
+    border-radius: 6px;
+    txt := Text {
+        text: root.label;
+        font-size: 14px;
+        font-weight: root.selected ? 600 : 400;
+        color: root.selected ? Theme.accent-strong : Theme.muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        y: parent.height - 3px;
+        height: 3px;
+        x: 8px;
+        width: parent.width - 16px;
+        border-radius: 1.5px;
+        background: root.selected ? Theme.accent : transparent;
+    }
+    if focus.has-focus: Rectangle {
+        border-color: Theme.accent;
+        border-width: 1px;
+        border-radius: 6px;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    focus := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+// A radio card: a choice with a title and one line of help. Tab reaches it; Space picks it.
+component ChoiceCard inherits Rectangle {
+    in property <string> title;
+    in property <string> help;
+    in property <bool> selected;
+    callback picked();
+    accessible-role: radio-button;
+    accessible-label: title;
+    accessible-checked: selected;
+    accessible-action-default => { root.picked(); }
+    min-height: lay.preferred-height;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    background: selected ? Theme.accent-soft : Theme.card;
+    border-color: selected ? Theme.accent : (fs.has-focus ? Theme.accent : Theme.line);
+    border-width: selected ? 2px : 1px;
+    border-radius: 10px;
+    lay := HorizontalLayout {
+        padding: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 2px;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                border-width: 2px;
+                border-color: root.selected ? Theme.accent : Theme.muted;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: root.selected ? Theme.accent : transparent;
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: root.title;
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.text;
+            }
+            Text {
+                text: root.help;
+                font-size: 12px;
+                color: Theme.muted;
+                wrap: word-wrap;
+            }
+        }
+    }
+    TouchArea {
+        clicked => { root.picked(); }
+    }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") {
+                root.picked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+// A small pill for a preset; the picked one is filled with the accent.
+component Pill inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+    min-width: t.preferred-width + 24px;
+    height: 32px;
+    horizontal-stretch: 0;
+    border-radius: 16px;
+    background: selected ? Theme.accent : (ta.has-hover ? Theme.accent-soft : Theme.card);
+    border-color: selected ? Theme.accent : (pf.has-focus ? Theme.accent : Theme.line);
+    border-width: 1px;
+    t := Text {
+        text: root.label;
+        font-size: 13px;
+        color: root.selected ? Theme.on-accent : Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    pf := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+// A banner line: tinted panel with one text.
+component Banner inherits Rectangle {
+    in property <string> text;
+    in property <color> tint: Theme.warn-soft;
+    background: tint;
+    border-radius: 8px;
+    min-height: b.preferred-height + 20px;
+    vertical-stretch: 0;
+    b := Text {
+        x: 12px;
+        width: parent.width - 24px;
+        text: root.text;
+        color: Theme.text;
+        font-size: 14px;
+        wrap: word-wrap;
+        vertical-alignment: center;
+    }
+}
+
+// One list of the Lists page's left column.
+component ListPick inherits Rectangle {
+    in property <string> name;
+    in property <string> kind;
+    in property <bool> selected;
+    callback clicked();
+    accessible-role: list-item;
+    accessible-label: name;
+    accessible-item-selected: selected;
+    accessible-action-default => { root.clicked(); }
+    height: 48px;
+    vertical-stretch: 0;
+    border-radius: 8px;
+    background: selected ? Theme.accent-soft : (lt.has-hover ? Theme.page : transparent);
+    border-color: lf.has-focus ? Theme.accent : transparent;
+    border-width: 1px;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        Rectangle {
+            width: 4px;
+            height: 24px;
+            y: (parent.height - 24px) / 2;
+            border-radius: 2px;
+            background: root.selected ? Theme.accent : transparent;
+        }
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.name;
+                font-size: 14px;
+                font-weight: root.selected ? 600 : 400;
+                color: Theme.text;
+                overflow: elide;
+            }
+            Text {
+                text: root.kind;
+                font-size: 12px;
+                color: Theme.muted;
+            }
+        }
+    }
+    lt := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    lf := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+component SchedCell inherits Text {
+    font-size: 13px;
+    vertical-alignment: center;
+    overflow: elide;
+    color: Theme.text;
+}
+
 export component LockdownUI inherits Window {
     title: "Lockdown";
-    width: 820px;
-    height: 600px;
-    background: Palette.background;
+    preferred-width: 920px;
+    preferred-height: 680px;
+    min-width: 720px;
+    min-height: 520px;
+    background: Theme.page;
 
-    // The R42 tab titles live in the fixed TabWidget tabs below, in the same order.
     in-out property <int> tab-index;
-    // R19: the confirm dialog with the exact text and the two buttons.
     in-out property <bool> confirm-shown;
     in-out property <string> confirm-text;
-    // The one-line message under the panes.
     in-out property <string> message;
-    // The pipe banner (R37): the standing text while the service is not reachable.
     in-out property <string> service-text;
+    // True on Windows: the Browse buttons open the native file dialog. Else the typed field.
+    in-out property <bool> has-dialogs;
 
-    // Settings (R10 to R14): the switches of model::Settings.
+    // Settings (R10 to R14).
     in-out property <bool> use-24h;
     in-out property <bool> block-task-manager;
     in-out property <bool> block-settings;
@@ -122,41 +411,41 @@ export component LockdownUI inherits Window {
     in-out property <bool> notify-break-start;
     in-out property <bool> notify-break-end;
     in-out property <bool> notify-block-end;
-    // Chrome (R28): the allowed paths, plus the add field; add waits while locked (R22).
+    in-out property <bool> notify-app-blocked;
     in-out property <[string]> chrome-paths;
     in-out property <string> chrome-path;
     in-out property <bool> service-locked;
 
-    // Lists (R15, R3 to R6): the saved lists, their apps as remove rows (issue 7), and the
-    // kind of the next New list.
+    // Lists (R15, R3 to R6).
     in-out property <[ListRow]> lists;
     in-out property <[string]> list-names;
     in-out property <int> list-index;
-    // The chosen list's kind in words: "Block list: these apps are closed" or the allow words.
     in-out property <string> chosen-kind;
+    in-out property <string> chosen-name;
     in-out property <[AppRow]> app-model;
-    // The recent apps of the last session as the picker's rows (R3, issue 6 of UX round 2).
     in-out property <[string]> recent-apps;
     in-out property <string> exe-path;
     in-out property <string> io-path;
     in-out property <string> new-list-name;
-    // The kind of the next New list (R15): 0 = allow, 1 = block.
     in-out property <[string]> list-kinds;
+    // The kind of the next New list: 0 = allow, 1 = block (the default).
     in-out property <int> new-list-kind;
+    in-out property <bool> new-list-open;
+    in-out property <string> rename-text;
 
-    // Breaks (R9): the work and break minutes.
+    // Breaks (R9, allowance).
+    in-out property <int> break-mode;
     in-out property <string> work-min;
     in-out property <string> break-min;
+    in-out property <string> allowance-min;
 
-    // Duration (issue 2 of UX round 3): the default length and the default end that fill
-    // the Ends rows of the Start tab and the new-schedule form when they change.
+    // Duration: the end of the next Start block.
     in-out property <string> duration-lasts-h;
     in-out property <string> duration-lasts-m;
     in-out property <int> duration-end-kind;
+    in-out property <int> preset-minutes;
 
-    // Start (R21, R31): the list picker, the Ends row of a start now (issue 1 of UX round
-    // 3: Lasts, Ends at, or Until restart, like the new-schedule form), and the two buttons,
-    // with the summary line of what the click will do (issue 4 of UX round 1).
+    // Start (R21, R31).
     in-out property <[ListRow]> start-lists;
     in-out property <[string]> start-names;
     in-out property <int> start-index;
@@ -166,10 +455,12 @@ export component LockdownUI inherits Window {
     in-out property <string> start-end-date;
     in-out property <string> start-end-time;
     in-out property <string> start-summary;
+    in-out property <string> start-heading;
+    in-out property <[string]> start-apps;
+    in-out property <string> start-until;
+    in-out property <string> start-breaks;
 
-    // Schedules (R16, R18, R46): the saved schedules as a table (issue 5), and the form of the
-    // next schedule with its own list, start, its own end (issue 1 of UX round 2: Lasts,
-    // Ends at, or Until restart — no field of the Duration tab feeds it), repeat, and summary.
+    // Schedules (R16, R18, R46).
     in-out property <[SchedRow]> sched-model;
     in-out property <int> schedule-list-index;
     in-out property <string> sched-date;
@@ -184,14 +475,17 @@ export component LockdownUI inherits Window {
     in-out property <[DayRow]> day-model;
     in-out property <string> schedule-summary;
 
-    // Status (R42): what is active now, what is scheduled, and the trusted time. The notice
-    // lines of the polls show here (R14).
+    // Status (R42).
     in-out property <StatusRow> status-row;
     in-out property <[BlockRow]> block-rows;
     in-out property <[string]> scheduled-next;
     in-out property <string> notice-text;
-    // The apps of the enforcing allow lists, with one Restart button each (R32).
     in-out property <[string]> enforcing-apps;
+    in-out property <[AllowRow]> allow-rows;
+    in-out property <[BlockedRow]> blocked-rows;
+
+    // The date picker's target: "start-end", "sched-start", "sched-end" or "repeat-until".
+    in-out property <string> date-target;
 
     callback tab-picked(int);
     callback restart-app(int);
@@ -200,9 +494,15 @@ export component LockdownUI inherits Window {
     callback recent-picked(int);
     callback add-recent-app();
     callback add-exe(string);
+    callback add-by-name(string);
+    callback browse-app();
     callback do-import(string);
     callback do-export(string);
+    callback browse-import();
+    callback browse-export();
     callback do-new-list(string, int);
+    callback rename-list(string);
+    callback delete-list();
     callback start-picked(int);
     callback start-now();
     callback start-test();
@@ -219,9 +519,13 @@ export component LockdownUI inherits Window {
     callback day-toggled(int, bool);
     callback save-settings();
     callback add-chrome(string);
+    callback browse-chrome();
     callback remove-chrome(int);
     callback work-min-changed(string);
     callback break-min-changed(string);
+    callback break-mode-changed(int);
+    callback allowance-min-changed(string);
+    callback preset-picked(int);
     callback duration-lasts-h-changed(string);
     callback duration-lasts-m-changed(string);
     callback duration-end-changed(int);
@@ -230,853 +534,1011 @@ export component LockdownUI inherits Window {
     callback start-lasts-m-changed(string);
     callback start-end-date-changed(string);
     callback start-end-time-changed(string);
+    callback date-picked(string, int, int, int);
+    callback start-allowance(int);
+    callback stop-allowance(int);
     callback confirm();
     callback cancel();
 
+    function open-date(target: string) {
+        root.date-target = target;
+        date-popup.show();
+    }
+
     VerticalLayout {
-        // The window never lets itself shrink below 640 x 480; 820 x 600 opens (issue 11).
-        min-width: 640px;
-        min-height: 480px;
-        padding: 16px;
-        spacing: 8px;
+        spacing: 0px;
+
+        // The header: the wordmark, the lock state, and the nav row.
+        Rectangle {
+            background: Theme.header;
+            vertical-stretch: 0;
+            VerticalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 12px;
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    height: 32px;
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        y: 2px;
+                        border-radius: 7px;
+                        background: Theme.accent;
+                        // A padlock drawn from two shapes: the shackle and the body.
+                        Rectangle {
+                            x: 9px;
+                            y: 5px;
+                            width: 10px;
+                            height: 10px;
+                            border-radius: 5px;
+                            border-width: 2px;
+                            border-color: Theme.on-accent;
+                        }
+                        Rectangle {
+                            x: 6px;
+                            y: 12px;
+                            width: 16px;
+                            height: 11px;
+                            border-radius: 2px;
+                            background: Theme.on-accent;
+                        }
+                    }
+                    Text {
+                        text: "Lockdown";
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { }
+                    // The lock state pill.
+                    Rectangle {
+                        height: 26px;
+                        y: 3px;
+                        width: pill.preferred-width + 28px;
+                        border-radius: 13px;
+                        background: root.status-row.locked ? Theme.accent-soft : Theme.page;
+                        border-color: Theme.line;
+                        border-width: 1px;
+                        Rectangle {
+                            x: 10px;
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: root.status-row.locked ? Theme.accent : (root.status-row.time-ok ? Theme.ok : Theme.muted);
+                        }
+                        pill := Text {
+                            x: 22px;
+                            text: root.status-row.locked ? "Locked" : (root.status-row.time-ok ? "Not locked" : "Waiting for time");
+                            font-size: 12px;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 2px;
+                    alignment: start;
+                    NavItem { label: "Settings"; selected: root.tab-index == 0; clicked => { root.tab-index = 0; root.tab-picked(0); } }
+                    NavItem { label: "Lists"; selected: root.tab-index == 1; clicked => { root.tab-index = 1; root.tab-picked(1); } }
+                    NavItem { label: "Duration"; selected: root.tab-index == 2; clicked => { root.tab-index = 2; root.tab-picked(2); } }
+                    NavItem { label: "Breaks"; selected: root.tab-index == 3; clicked => { root.tab-index = 3; root.tab-picked(3); } }
+                    NavItem { label: "Start"; selected: root.tab-index == 4; clicked => { root.tab-index = 4; root.tab-picked(4); } }
+                    NavItem { label: "Schedules"; selected: root.tab-index == 5; clicked => { root.tab-index = 5; root.tab-picked(5); } }
+                    NavItem { label: "Status"; selected: root.tab-index == 6; clicked => { root.tab-index = 6; root.tab-picked(6); } }
+                }
+            }
+        }
+        Rule { }
 
         // The pipe banner (R37): the window keeps working while the service is down.
         if root.service-text != "": Rectangle {
-            background: Palette.alternate-background;
-            border-radius: 4px;
-            min-height: 32px;
+            vertical-stretch: 0;
+            background: Theme.danger-soft;
+            height: 36px;
             Text {
                 text: root.service-text;
-                color: Palette.foreground;
+                color: Theme.danger;
                 font-size: 14px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
         }
 
-        // One row of fixed-height tabs at the top (R42, R50): the TabWidget keeps its native
-        // bar unstretched, marks the selected tab, and walks with the arrow keys.
-        TabWidget {
+        // ---- Settings ----
+        if root.tab-index == 0: ScrollView {
             vertical-stretch: 1;
-            current-index <=> root.tab-index;
-            changed current-index => { root.tab-picked(self.current-index); }
-
-            Tab {
-                title: "Settings";
-                ScrollView {
-                    VerticalLayout {
-                        spacing: 8px;
-                        Heading { text: "Settings"; }
-                        Heading { text: "Clock"; }
-                        CheckBox {
-                            text: "Use the 24-hour clock";
-                            checked <=> root.use-24h;
-                            toggled => { root.save-settings(); }
-                        }
-                        Heading { text: "Protection"; }
-                        CheckBox {
-                            text: "Block Task Manager";
-                            checked <=> root.block-task-manager;
-                            // While locked, the switch off would loosen (R22): it waits.
-                            enabled: !(root.service-locked && root.block-task-manager);
-                            toggled => { root.save-settings(); }
-                        }
-                        CheckBox {
-                            text: "Block the system settings app";
-                            checked <=> root.block-settings;
-                            enabled: !(root.service-locked && root.block-settings);
-                            toggled => { root.save-settings(); }
-                        }
-                        CheckBox {
-                            text: "Protection on";
-                            checked <=> root.protection-on;
-                            enabled: !(root.service-locked && root.protection-on);
-                            toggled => { root.save-settings(); }
-                        }
-                        // One label for the action (issue 7): no repeated line under it.
-                        Heading { text: "When a blocked app opens:"; }
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                PageTitle { text: "Settings"; }
+                if root.service-locked: Banner {
+                    text: "A block is active or scheduled, so the looser switches wait until every block ends.";
+                }
+                Card {
+                    Heading { text: "Preferences"; }
+                    CheckBox {
+                        text: "Use the 24-hour clock";
+                        checked <=> root.use-24h;
+                        toggled => { root.save-settings(); }
+                    }
+                }
+                Card {
+                    Heading { text: "Blocking"; }
+                    FieldRow {
+                        label: "Blocked apps";
                         ComboBox {
                             model: root.action-list;
                             current-index <=> root.action-index;
-                            // While locked, minimize would loosen (R22): it waits.
                             enabled: !(root.service-locked && root.action-index == 1);
                             selected => { root.save-settings(); }
                         }
-                        // The one-line reason of the disabled controls (R22).
-                        if root.service-locked: Text {
-                            text: "Locked: quit, uninstall, protection off and the looser switches wait until every block ends.";
-                            color: Palette.foreground;
-                            font-size: 14px;
-                            wrap: word-wrap;
+                        Rectangle { }
+                    }
+                    CheckBox {
+                        text: "Block Task Manager while a block runs";
+                        checked <=> root.block-task-manager;
+                        enabled: !(root.service-locked && root.block-task-manager);
+                        toggled => { root.save-settings(); }
+                    }
+                    CheckBox {
+                        text: "Block the Settings app while a block runs";
+                        checked <=> root.block-settings;
+                        enabled: !(root.service-locked && root.block-settings);
+                        toggled => { root.save-settings(); }
+                    }
+                    CheckBox {
+                        text: "Protection on (Lockdown restarts itself and cannot be stopped)";
+                        checked <=> root.protection-on;
+                        enabled: !(root.service-locked && root.protection-on);
+                        toggled => { root.save-settings(); }
+                    }
+                }
+                Card {
+                    Heading { text: "Chrome"; }
+                    Muted {
+                        text: "Lockdown always blocks Chrome during a block, except the installs you allow here.";
+                    }
+                    for p[i] in root.chrome-paths: HorizontalLayout {
+                        spacing: 8px;
+                        min-height: 32px;
+                        Text {
+                            text: p;
+                            font-size: 13px;
+                            color: Theme.text;
+                            overflow: elide;
+                            vertical-alignment: center;
                         }
-                        Heading { text: "Chrome"; }
-                        Muted {
-                            text: "The Chrome installs you may still use while an allow list runs.";
-                            wrap: word-wrap;
+                        Rectangle { }
+                        Button {
+                            text: "Remove";
+                            clicked => { root.remove-chrome(i); }
                         }
-                        for p[i] in root.chrome-paths: HorizontalLayout {
-                            spacing: 8px;
-                            min-height: 32px;
-                            Muted { text: p; vertical-alignment: center; }
-                            // The spacer keeps the Remove button small (issue 6).
-                            Rectangle { }
-                            Button {
-                                text: "Remove";
-                                vertical-stretch: 0;
-                                clicked => { root.remove-chrome(i); }
+                    }
+                    if root.chrome-paths.length == 0: Muted { text: "No Chrome install is allowed."; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            text <=> root.chrome-path;
+                            placeholder-text: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+                        }
+                        if root.has-dialogs: Button {
+                            text: "Browse…";
+                            enabled: !root.service-locked;
+                            clicked => { root.browse-chrome(); }
+                        }
+                        Button {
+                            text: "Allow";
+                            enabled: !root.service-locked;
+                            clicked => { root.add-chrome(root.chrome-path); }
+                        }
+                    }
+                }
+                Card {
+                    Heading { text: "Notifications"; }
+                    CheckBox { text: "When a block starts"; checked <=> root.notify-block-start; toggled => { root.save-settings(); } }
+                    CheckBox { text: "When a block ends"; checked <=> root.notify-block-end; toggled => { root.save-settings(); } }
+                    CheckBox { text: "When a break or an allowance starts"; checked <=> root.notify-break-start; toggled => { root.save-settings(); } }
+                    CheckBox { text: "When a break or an allowance ends"; checked <=> root.notify-break-end; toggled => { root.save-settings(); } }
+                    CheckBox { text: "When an app is blocked"; checked <=> root.notify-app-blocked; toggled => { root.save-settings(); } }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        // ---- Lists ----
+        if root.tab-index == 1: HorizontalLayout {
+            vertical-stretch: 1;
+            padding: 20px;
+            spacing: 16px;
+            // The left column: the lists and New list.
+            VerticalLayout {
+                width: 230px;
+                spacing: 8px;
+                PageTitle { text: "Lists"; }
+                Muted { text: "Pick a list, or make a new one."; }
+                Card {
+                    pad: 6px;
+                    vertical-stretch: 1;
+                    ScrollView {
+                        VerticalLayout {
+                            spacing: 2px;
+                            for l[i] in root.lists: ListPick {
+                                name: l.name;
+                                kind: l.kind;
+                                selected: !root.new-list-open && i == root.list-index;
+                                clicked => {
+                                    root.new-list-open = false;
+                                    root.list-index = i;
+                                    root.list-picked(i);
+                                }
                             }
+                            if root.lists.length == 0: Muted { text: "No list yet."; }
+                            Rectangle { vertical-stretch: 1; }
                         }
-                        if root.chrome-paths.length == 0: Muted {
-                            text: "No Chrome path is allowed.";
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            LineEdit {
-                                text <=> root.chrome-path;
-                                placeholder-text: "C:\\Program Files\\Google\\Chrome\\chrome.exe or /usr/bin/chrome";
-                            }
-                            Button {
-                                text: "Allow Chrome";
-                                // The service refuses a Chrome allow while a block runs (R28, R22).
-                                enabled: !root.service-locked;
-                                clicked => { root.add-chrome(root.chrome-path); }
-                            }
-                        }
-                        Heading { text: "Notices"; }
-                        CheckBox {
-                            text: "When a block starts";
-                            checked <=> root.notify-block-start;
-                            toggled => { root.save-settings(); }
-                        }
-                        CheckBox {
-                            text: "When a break starts";
-                            checked <=> root.notify-break-start;
-                            toggled => { root.save-settings(); }
-                        }
-                        CheckBox {
-                            text: "When a break ends";
-                            checked <=> root.notify-break-end;
-                            toggled => { root.save-settings(); }
-                        }
-                        CheckBox {
-                            text: "When a block ends";
-                            checked <=> root.notify-block-end;
-                            toggled => { root.save-settings(); }
-                        }
-                        // The invisible filler soaks the pane's spare height, so the fields
-                        // keep their compact preferred heights and no gap opens between rows.
-                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+                Button {
+                    text: "+ New list";
+                    primary: root.lists.length == 0;
+                    clicked => {
+                        root.new-list-name = "";
+                        root.new-list-kind = 1;
+                        root.new-list-open = true;
                     }
                 }
             }
-
-            Tab {
-                title: "Lists";
-                ScrollView {
-                    VerticalLayout {
-                        spacing: 8px;
-                        Heading { text: "Lists"; }
+            // The right column: the new-list form, or the chosen list.
+            ScrollView {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    spacing: 12px;
+                    if root.new-list-open || root.lists.length == 0: Card {
+                        Heading { text: "New list"; }
                         FieldRow {
-                            label: "List";
-                            ComboBox {
-                                model: root.list-names;
-                                current-index <=> root.list-index;
-                                selected => { root.list-picked(self.current-index); }
-                            }
-                        }
-                        // The chosen list's kind in words (issue 7): what the list does.
-                        Text {
-                            text: root.chosen-kind;
-                            font-size: 14px;
-                            color: Palette.foreground;
-                        }
-                        if root.app-model.length == 0: Muted {
-                            text: "No app is on this list yet. Add one below.";
-                        }
-                        for app[i] in root.app-model: VerticalLayout {
-                            spacing: 2px;
-                            HorizontalLayout {
-                                spacing: 8px;
-                                min-height: 36px;
-                                VerticalLayout {
-                                    spacing: 0px;
-                                    Text {
-                                        text: app.name;
-                                        font-size: 14px;
-                                        color: Palette.foreground;
-                                    }
-                                    Muted { text: app.path; }
-                                }
-                                // The spacer soaks the row's spare width; the button stays small.
-                                Rectangle {}
-                                Button {
-                                    text: "Remove";
-                                    vertical-stretch: 0;
-                                    clicked => { root.remove-app(i); }
-                                }
-                            }
-                            Rectangle {
-                                background: Palette.alternate-background;
-                                height: 1px;
-                            }
-                        }
-                        Heading { text: "Add an app"; }
-                        // The recent apps of the last session (R3, issue 6 of UX round 2):
-                        // the picker holds them; Add recent app adds the chosen row.
-                        FieldRow {
-                            label: "Recent";
-                            ComboBox {
-                                model: root.recent-apps;
-                                enabled: root.recent-apps.length > 0;
-                                selected => { root.recent-picked(self.current-index); }
-                            }
-                            Button {
-                                text: "Add recent app";
-                                enabled: root.recent-apps.length > 0;
-                                clicked => { root.add-recent-app(); }
-                            }
-                        }
-                        // The path field belongs to "Add exe file" only (issue 6).
-                        FieldRow {
-                            label: "Exe file";
+                            label: "Name";
                             LineEdit {
-                                text <=> root.exe-path;
-                                placeholder-text: "C:\\apps\\app.exe or /usr/bin/app";
+                                text <=> root.new-list-name;
+                                placeholder-text: "for example Games, or Work apps";
+                                accepted => { root.do-new-list(root.new-list-name, root.new-list-kind); root.new-list-open = false; }
+                            }
+                        }
+                        Body { text: "What does the list do?"; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            ChoiceCard {
+                                title: "Block list";
+                                help: "These apps cannot run. Every other app can.";
+                                selected: root.new-list-kind == 1;
+                                picked => { root.new-list-kind = 1; }
+                            }
+                            ChoiceCard {
+                                title: "Allow list";
+                                help: "Only these apps can run. Lockdown closes every other app.";
+                                selected: root.new-list-kind == 0;
+                                picked => { root.new-list-kind = 0; }
                             }
                         }
                         HorizontalLayout {
                             spacing: 8px;
+                            alignment: end;
+                            if root.lists.length > 0: Button {
+                                text: "Cancel";
+                                clicked => { root.new-list-open = false; }
+                            }
                             Button {
-                                text: "Add exe file";
-                                clicked => { root.add-exe(root.exe-path); }
+                                text: "Make the list";
+                                primary: true;
+                                clicked => { root.do-new-list(root.new-list-name, root.new-list-kind); root.new-list-open = false; }
                             }
                         }
-                        Heading { text: "Import and export"; }
-                        LineEdit {
+                    }
+                    if !root.new-list-open && root.lists.length > 0: Card {
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                Heading { text: root.chosen-name; }
+                                Muted { text: root.chosen-kind; }
+                            }
+                            Rectangle { }
+                            Button {
+                                text: "Delete list";
+                                enabled: !root.service-locked;
+                                clicked => { root.delete-list(); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit {
+                                text <=> root.rename-text;
+                                placeholder-text: "new name";
+                                accepted => { root.rename-list(root.rename-text); }
+                            }
+                            Button {
+                                text: "Rename";
+                                clicked => { root.rename-list(root.rename-text); }
+                            }
+                        }
+                    }
+                    if !root.new-list-open && root.lists.length > 0: Card {
+                        Heading { text: "Apps on this list"; }
+                        if root.app-model.length == 0: Muted { text: "No app is on this list yet. Add one below."; }
+                        for app[i] in root.app-model: VerticalLayout {
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                min-height: 40px;
+                                Rectangle {
+                                    width: 32px;
+                                    height: 32px;
+                                    y: 4px;
+                                    border-radius: 8px;
+                                    background: Theme.accent-soft;
+                                    Text {
+                                        text: app.initial;
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        color: Theme.accent-strong;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Text {
+                                        text: app.name;
+                                        font-size: 14px;
+                                        font-weight: 600;
+                                        color: Theme.text;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: app.path;
+                                        font-size: 12px;
+                                        color: Theme.muted;
+                                        overflow: elide;
+                                    }
+                                }
+                                Button {
+                                    text: "Remove";
+                                    clicked => { root.remove-app(i); }
+                                }
+                            }
+                            Rule { }
+                        }
+                        Heading { text: "Add an app"; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            if root.has-dialogs: Button {
+                                text: "Add app…";
+                                primary: true;
+                                clicked => { root.browse-app(); }
+                            }
+                            LineEdit {
+                                text <=> root.exe-path;
+                                placeholder-text: "or type a name (notepad) or a full path";
+                                accepted => { root.add-by-name(root.exe-path); }
+                            }
+                            Button {
+                                text: "Add";
+                                clicked => { root.add-by-name(root.exe-path); }
+                            }
+                        }
+                        if root.recent-apps.length > 0: HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: "Recently opened";
+                                font-size: 14px;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                horizontal-stretch: 1;
+                                model: root.recent-apps;
+                                selected => { root.recent-picked(self.current-index); }
+                            }
+                            Button {
+                                text: "Add this app";
+                                clicked => { root.add-recent-app(); }
+                            }
+                        }
+                    }
+                    if !root.new-list-open && root.lists.length > 0: Card {
+                        Heading { text: "Share the list"; }
+                        Muted { text: "Save the list as a file, or load a list from a file."; }
+                        if !root.has-dialogs: LineEdit {
                             text <=> root.io-path;
                             placeholder-text: "path to the list file";
                         }
                         HorizontalLayout {
                             spacing: 8px;
+                            alignment: start;
                             Button {
-                                text: "Import";
-                                clicked => { root.do-import(root.io-path); }
-                            }
-                            Button {
-                                text: "Export";
-                                clicked => { root.do-export(root.io-path); }
-                            }
-                        }
-                        Heading { text: "New list"; }
-                        LineEdit {
-                            text <=> root.new-list-name;
-                            placeholder-text: "name of the new list";
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            ComboBox {
-                                model: root.list-kinds;
-                                current-index <=> root.new-list-kind;
-                            }
-                            Button {
-                                text: "New list";
-                                clicked => { root.do-new-list(root.new-list-name, root.new-list-kind); }
-                            }
-                        }
-                        // The invisible filler keeps the pane's content top-packed: no empty
-                        // gap opens between the rows (issue 6 of UX round 1).
-                        Rectangle { vertical-stretch: 1; }
-                    }
-                }
-            }
-
-            Tab {
-                title: "Duration";
-                ScrollView {
-                    VerticalLayout {
-                        spacing: 8px;
-                        Heading { text: "Duration"; }
-                        // UX round 3, issue 2: the defaults of every new block. A change
-                        // here fills the Ends rows of the Start tab and the new-schedule
-                        // form; each row can still pick its own end after.
-                        Muted {
-                            text: "These defaults fill the Ends rows of the Start tab and the new-schedule form.";
-                            wrap: word-wrap;
-                        }
-                        Heading { text: "Default length"; }
-                        FieldRow {
-                            label: "Lasts";
-                            LineEdit {
-                                text <=> root.duration-lasts-h;
-                                min-width: 70px;
-                                max-width: 110px;
-                                placeholder-text: "hours";
-                                accepted => { root.duration-lasts-h-changed(self.text); }
-                                edited => { root.duration-lasts-h-changed(self.text); }
-                            }
-                            Text {
-                                text: "h,";
-                                font-size: 14px;
-                                color: Palette.foreground;
-                                vertical-alignment: center;
-                            }
-                            LineEdit {
-                                text <=> root.duration-lasts-m;
-                                min-width: 70px;
-                                max-width: 110px;
-                                placeholder-text: "minutes";
-                                accepted => { root.duration-lasts-m-changed(self.text); }
-                                edited => { root.duration-lasts-m-changed(self.text); }
-                            }
-                            Text {
-                                text: "min";
-                                font-size: 14px;
-                                color: Palette.foreground;
-                                vertical-alignment: center;
-                            }
-                            Rectangle { }
-                        }
-                        Heading { text: "Default end"; }
-                        FieldRow {
-                            label: "End";
-                            ComboBox {
-                                model: [ "Lasts", "Until restart" ];
-                                current-index <=> root.duration-end-kind;
-                                selected => { root.duration-end-changed(self.current-index); }
-                            }
-                            Rectangle { }
-                        }
-                        Rectangle { vertical-stretch: 1; }
-                    }
-                }
-            }
-
-            Tab {
-                title: "Breaks";
-                ScrollView {
-                    VerticalLayout {
-                        spacing: 8px;
-                        Heading { text: "Breaks"; }
-                        Text {
-                            text: "The block does not enforce for the break minutes; it enforces again after. The break never moves a block end later.";
-                            font-size: 14px;
-                            color: Palette.foreground;
-                            wrap: word-wrap;
-                        }
-                        FieldRow {
-                            label: "Work minutes";
-                            LineEdit {
-                                text <=> root.work-min;
-                                placeholder-text: "work minutes";
-                                accepted => { root.work-min-changed(self.text); }
-                                edited => { root.work-min-changed(self.text); }
-                            }
-                        }
-                        FieldRow {
-                            label: "Break minutes";
-                            LineEdit {
-                                text <=> root.break-min;
-                                placeholder-text: "break minutes";
-                                accepted => { root.break-min-changed(self.text); }
-                                edited => { root.break-min-changed(self.text); }
-                            }
-                        }
-                        Rectangle { vertical-stretch: 1; }
-                    }
-                }
-            }
-
-            Tab {
-                title: "Start";
-                ScrollView {
-                    VerticalLayout {
-                        spacing: 8px;
-                        Heading { text: "Start"; }
-                        // The tab's one IST note (issue 3): no time after this repeats it.
-                        Muted { text: "Times are IST."; }
-                        FieldRow {
-                            label: "List";
-                            ComboBox {
-                                model: root.start-names;
-                                current-index <=> root.start-index;
-                                selected => { root.start-picked(self.current-index); }
-                            }
-                        }
-                        // The Ends row of a start now (issue 1 of UX round 3): the same
-                        // three choices the new-schedule form has.
-                        FieldRow {
-                            label: "Ends";
-                            ComboBox {
-                                model: [
-                                    "Lasts — hours and minutes from now",
-                                    "Ends at — a date and time",
-                                    "Until restart",
-                                ];
-                                current-index <=> root.start-end-kind;
-                                selected => { root.start-end-changed(self.current-index); }
-                            }
-                        }
-                        if root.start-end-kind == 0: FieldRow {
-                            label: "Lasts";
-                            LineEdit {
-                                text <=> root.start-lasts-h;
-                                min-width: 70px;
-                                max-width: 110px;
-                                placeholder-text: "hours";
-                                accepted => { root.start-lasts-h-changed(self.text); }
-                                edited => { root.start-lasts-h-changed(self.text); }
-                            }
-                            Text {
-                                text: "h,";
-                                font-size: 14px;
-                                color: Palette.foreground;
-                                vertical-alignment: center;
-                            }
-                            LineEdit {
-                                text <=> root.start-lasts-m;
-                                min-width: 70px;
-                                max-width: 110px;
-                                placeholder-text: "minutes";
-                                accepted => { root.start-lasts-m-changed(self.text); }
-                                edited => { root.start-lasts-m-changed(self.text); }
-                            }
-                            Text {
-                                text: "min";
-                                font-size: 14px;
-                                color: Palette.foreground;
-                                vertical-alignment: center;
-                            }
-                            // The spacer soaks the row's spare width (issue 6 of UX round 1).
-                            Rectangle { }
-                        }
-                        if root.start-end-kind == 1: FieldRow {
-                            label: "Ends at";
-                            LineEdit {
-                                text <=> root.start-end-date;
-                                min-width: 150px;
-                                max-width: 190px;
-                                placeholder-text: "end date, YYYY-MM-DD";
-                                accepted => { root.start-end-date-changed(self.text); }
-                                edited => { root.start-end-date-changed(self.text); }
-                            }
-                            LineEdit {
-                                text <=> root.start-end-time;
-                                min-width: 90px;
-                                max-width: 110px;
-                                placeholder-text: "end time, HH:MM";
-                                accepted => { root.start-end-time-changed(self.text); }
-                                edited => { root.start-end-time-changed(self.text); }
-                            }
-                            Rectangle { }
-                        }
-                        if root.start-end-kind == 2: Muted {
-                            text: "The block holds until the machine restarts.";
-                        }
-                        // UX round 2, issue 4: Start now is the main action; Test mode is a
-                        // plain button next to it.
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Button {
-                                text: "Start now";
-                                primary: true;
-                                clicked => { root.start-now(); }
-                            }
-                            Button {
-                                text: "Test mode";
-                                clicked => { root.start-test(); }
-                            }
-                        }
-                        // The summary line (issue 4): exactly what Start now will do.
-                        Text {
-                            text: root.start-summary;
-                            font-size: 14px;
-                            color: Palette.foreground;
-                            wrap: word-wrap;
-                        }
-                        Muted {
-                            text: "Test mode lasts 5 to 10 minutes and you can cancel it at any time.";
-                            wrap: word-wrap;
-                        }
-                        Rectangle { vertical-stretch: 1; }
-                    }
-                }
-            }
-
-            Tab {
-                title: "Schedules";
-                ScrollView {
-                    VerticalLayout {
-                        spacing: 8px;
-                        Heading { text: "Schedules"; }
-                        // The tab's one IST note (issue 3): the table and the form share it.
-                        Muted { text: "Times are IST."; }
-                        // The saved schedules as a table (issue 2 of UX round 2): one header
-                        // row, one row per schedule, each column at its fixed percent width,
-                        // long text elided (R16, R18, R46).
-                        Rectangle {
-                            height: 32px;
-                            background: Palette.alternate-background;
-                            border-radius: 4px;
-                            SchedCell { text: "List"; x: 8px; width: parent.width * 0.22 - 14px; font-weight: 600; }
-                            SchedCell { text: "Starts"; x: parent.width * 0.22 + 6px; width: parent.width * 0.22 - 12px; font-weight: 600; }
-                            SchedCell { text: "Ends"; x: parent.width * 0.44 + 6px; width: parent.width * 0.22 - 12px; font-weight: 600; }
-                            SchedCell { text: "Repeats"; x: parent.width * 0.66 + 6px; width: parent.width * 0.22 - 12px; font-weight: 600; }
-                            SchedCell { text: "State"; x: parent.width * 0.88 + 6px; width: parent.width * 0.12 - 10px; font-weight: 600; }
-                        }
-                        if root.sched-model.length == 0: Text {
-                            text: "No schedule is saved yet.";
-                            font-size: 14px;
-                            color: Palette.alternate-foreground;
-                        }
-                        for s in root.sched-model: VerticalLayout {
-                            spacing: 0px;
-                            Rectangle {
-                                height: 32px;
-                                SchedCell { text: s.list; x: 8px; width: parent.width * 0.22 - 14px; }
-                                SchedCell { text: s.starts; x: parent.width * 0.22 + 6px; width: parent.width * 0.22 - 12px; color: Palette.alternate-foreground; }
-                                SchedCell { text: s.ends; x: parent.width * 0.44 + 6px; width: parent.width * 0.22 - 12px; color: Palette.alternate-foreground; }
-                                SchedCell { text: s.repeats; x: parent.width * 0.66 + 6px; width: parent.width * 0.22 - 12px; color: Palette.alternate-foreground; }
-                                SchedCell { text: s.state; x: parent.width * 0.88 + 6px; width: parent.width * 0.12 - 10px; }
-                            }
-                            Rectangle {
-                                background: Palette.alternate-background;
-                                height: 1px;
-                            }
-                        }
-                        Heading { text: "New schedule"; }
-                        FieldRow {
-                            label: "List";
-                            ComboBox {
-                                model: root.list-names;
-                                current-index <=> root.schedule-list-index;
-                            }
-                        }
-                        FieldRow {
-                            label: "Starts";
-                            LineEdit {
-                                text <=> root.sched-date;
-                                min-width: 150px;
-                                max-width: 190px;
-                                placeholder-text: "start date, YYYY-MM-DD";
-                                accepted => { root.sched-date-changed(self.text); }
-                                edited => { root.sched-date-changed(self.text); }
-                            }
-                            LineEdit {
-                                text <=> root.sched-time;
-                                min-width: 90px;
-                                max-width: 110px;
-                                placeholder-text: "start time, HH:MM";
-                                accepted => { root.sched-time-changed(self.text); }
-                                edited => { root.sched-time-changed(self.text); }
-                            }
-                            Rectangle { }
-                        }
-                        // The schedule's own end (issue 1 of UX round 2): Lasts, Ends at, or
-                        // Until restart, chosen by the small switch; no Duration-tab link.
-                        FieldRow {
-                            label: "Ends";
-                            ComboBox {
-                                model: [
-                                    "Lasts — hours and minutes from the start",
-                                    "Ends at — a date and time",
-                                    "Until restart",
-                                ];
-                                current-index <=> root.sched-end-kind;
-                                selected => { root.sched-end-changed(self.current-index); }
-                            }
-                        }
-                        if root.sched-end-kind == 0: FieldRow {
-                            label: "Lasts";
-                            LineEdit {
-                                text <=> root.sched-lasts-h;
-                                min-width: 70px;
-                                max-width: 110px;
-                                placeholder-text: "hours";
-                                accepted => { root.sched-lasts-h-changed(self.text); }
-                                edited => { root.sched-lasts-h-changed(self.text); }
-                            }
-                            Text {
-                                text: "h,";
-                                font-size: 14px;
-                                color: Palette.foreground;
-                                vertical-alignment: center;
-                            }
-                            LineEdit {
-                                text <=> root.sched-lasts-m;
-                                min-width: 70px;
-                                max-width: 110px;
-                                placeholder-text: "minutes";
-                                accepted => { root.sched-lasts-m-changed(self.text); }
-                                edited => { root.sched-lasts-m-changed(self.text); }
-                            }
-                            Text {
-                                text: "min";
-                                font-size: 14px;
-                                color: Palette.foreground;
-                                vertical-alignment: center;
-                            }
-                            // The spacer soaks the row's spare width (issue 6 of UX round 1).
-                            Rectangle { }
-                        }
-                        if root.sched-end-kind == 1: FieldRow {
-                            label: "Ends at";
-                            LineEdit {
-                                text <=> root.sched-end-date;
-                                min-width: 150px;
-                                max-width: 190px;
-                                placeholder-text: "end date, YYYY-MM-DD";
-                                accepted => { root.sched-end-date-changed(self.text); }
-                                edited => { root.sched-end-date-changed(self.text); }
-                            }
-                            LineEdit {
-                                text <=> root.sched-end-time;
-                                min-width: 90px;
-                                max-width: 110px;
-                                placeholder-text: "end time, HH:MM";
-                                accepted => { root.sched-end-time-changed(self.text); }
-                                edited => { root.sched-end-time-changed(self.text); }
-                            }
-                            Rectangle { }
-                        }
-                        if root.sched-end-kind == 2: Muted {
-                            text: "The schedule holds until the machine restarts.";
-                        }
-                        FieldRow {
-                            label: "Repeats";
-                            ComboBox {
-                                model: [ "No repeat", "Daily", "Weekdays" ];
-                                current-index <=> root.repeat-kind;
-                                selected => { root.repeat-kind-changed(self.current-index); }
-                            }
-                        }
-                        // The repeat's last date, labelled and on the form (issue 1):
-                        // a repeat without one never saves (R46).
-                        if root.repeat-kind >= 1: FieldRow {
-                            label: "Last date";
-                            LineEdit {
-                                text <=> root.repeat-until;
-                                placeholder-text: "YYYY-MM-DD";
-                                accepted => { root.repeat-until-changed(self.text); }
-                                edited => { root.repeat-until-changed(self.text); }
-                            }
-                            Rectangle { }
-                        }
-                        if root.repeat-kind == 2: HorizontalLayout {
-                            spacing: 4px;
-                            min-height: 32px;
-                            for d[i] in root.day-model: CheckBox {
-                                text: d.label;
-                                checked: d.checked;
-                                toggled => { root.day-toggled(i, self.checked); }
-                            }
-                        }
-                        // The summary line (issue 5): exactly what New schedule will save.
-                        Text {
-                            text: root.schedule-summary;
-                            font-size: 14px;
-                            color: Palette.foreground;
-                            wrap: word-wrap;
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Button {
-                                text: "New schedule";
-                                primary: true;
-                                horizontal-stretch: 0;
-                                clicked => { root.do-new-schedule(); }
-                            }
-                        }
-                        Muted {
-                            text: "A saved schedule is fixed: the save cannot be undone, and one occurrence lasts at most 24 hours.";
-                            wrap: word-wrap;
-                        }
-                        Rectangle { vertical-stretch: 1; }
-                    }
-                }
-            }
-
-            Tab {
-                title: "Status";
-                ScrollView {
-                    VerticalLayout {
-                        spacing: 8px;
-                        Heading { text: "Status"; }
-                        // The tab's one IST note (issue 3): the times below repeat no zone.
-                        Muted { text: "Times are IST."; }
-                        // The tampered banner (R35): the exact vm words.
-                        if root.status-row.tampered: Rectangle {
-                            background: Palette.accent-background;
-                            border-radius: 4px;
-                            min-height: 44px;
-                            Text {
-                                text: root.status-row.tampered-text;
-                                color: Palette.background;
-                                font-size: 14px;
-                                wrap: word-wrap;
-                            }
-                        }
-                        // The locked banner (R22): it lists what is locked now.
-                        if root.status-row.locked: Rectangle {
-                            background: Palette.alternate-background;
-                            border-radius: 4px;
-                            min-height: 44px;
-                            Text {
-                                text: root.status-row.locked-text;
-                                color: Palette.foreground;
-                                font-size: 14px;
-                                wrap: word-wrap;
-                            }
-                        }
-                        Text { text: "Trusted time: " + root.status-row.trusted; font-size: 14px; color: Palette.foreground; wrap: word-wrap; }
-                        Text {
-                            text: root.status-row.time-label;
-                            font-size: 14px;
-                            color: Palette.alternate-foreground;
-                        }
-                        Heading { text: "Active blocks"; }
-                        // One row per active block (issue 8): the list, the end, the time left,
-                        // and the In break chip while the break holds.
-                        if root.block-rows.length == 0: Text {
-                            text: "Nothing is blocked now.";
-                            font-size: 14px;
-                            color: Palette.alternate-foreground;
-                        }
-                        for row in root.block-rows: HorizontalLayout {
-                            spacing: 8px;
-                            min-height: 32px;
-                            Text {
-                                text: row.name;
-                                font-size: 14px;
-                                color: Palette.foreground;
-                                vertical-alignment: center;
-                            }
-                            if row.in-break: Rectangle {
-                                background: Palette.accent-background;
-                                border-radius: 4px;
-                                min-width: 64px;
-                                vertical-stretch: 0;
-                                Text {
-                                    text: "In break";
-                                    color: Palette.background;
-                                    font-size: 12px;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
+                                text: root.has-dialogs ? "Import…" : "Import";
+                                clicked => {
+                                    if (root.has-dialogs) { root.browse-import(); } else { root.do-import(root.io-path); }
                                 }
                             }
-                            Rectangle {}
-                            Text {
-                                text: row.ends == "" ? "" : "until " + row.ends;
-                                font-size: 12px;
-                                color: Palette.alternate-foreground;
-                                vertical-alignment: center;
-                            }
-                            Text {
-                                text: row.left;
-                                width: 130px;
-                                font-size: 14px;
-                                color: Palette.foreground;
-                                horizontal-alignment: right;
-                                vertical-alignment: center;
-                            }
-                        }
-                        Heading { text: "Scheduled"; }
-                        // The blocks that wait (issue 8): the next start of each.
-                        if root.scheduled-next.length == 0: Text {
-                            text: "Nothing is scheduled.";
-                            font-size: 14px;
-                            color: Palette.alternate-foreground;
-                        }
-                        for line in root.scheduled-next: Text {
-                            text: line;
-                            font-size: 14px;
-                            color: Palette.foreground;
-                            wrap: word-wrap;
-                        }
-                        // A frozen app of an enforcing allow list restarts here (R32, issue 9).
-                        Heading { text: "Restart a frozen app"; }
-                        Muted {
-                            text: "If an allowed app stops answering, restart it here.";
-                            wrap: word-wrap;
-                        }
-                        if root.enforcing-apps.length == 0: Text {
-                            text: "No allow list enforces now.";
-                            font-size: 14px;
-                            color: Palette.alternate-foreground;
-                        }
-                        for a[i] in root.enforcing-apps: HorizontalLayout {
-                            spacing: 8px;
-                            min-height: 32px;
-                            Text {
-                                text: a;
-                                font-size: 14px;
-                                color: Palette.foreground;
-                                vertical-alignment: center;
-                            }
-                            Rectangle {}
                             Button {
-                                text: "Restart";
-                                clicked => { root.restart-app(i); }
+                                text: root.has-dialogs ? "Export…" : "Export";
+                                clicked => {
+                                    if (root.has-dialogs) { root.browse-export(); } else { root.do-export(root.io-path); }
+                                }
                             }
                         }
-                        // The notices heading uses the one Heading style now (issue 5).
-                        Heading { text: "Notices"; }
-                        // One text or the other holds the space (issue 7's no-gap rule):
-                        // nothing invisible stays between the heading and its lines.
-                        if root.notice-text != "": Text {
-                            text: root.notice-text;
-                            font-size: 14px;
-                            color: Palette.alternate-foreground;
-                            wrap: word-wrap;
-                        }
-                        if root.notice-text == "": Text {
-                            text: "No notices yet.";
-                            font-size: 14px;
-                            color: Palette.alternate-foreground;
-                        }
-                        Rectangle { vertical-stretch: 1; }
                     }
+                    Rectangle { vertical-stretch: 1; }
                 }
             }
         }
 
-        if root.message != "": Text {
-            text: root.message;
-            color: Palette.foreground;
-            font-size: 14px;
-            wrap: word-wrap;
+        // ---- Duration ----
+        if root.tab-index == 2: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                PageTitle { text: "Duration"; }
+                Muted { text: "How long the block lasts when you press Start. Times are IST."; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    ChoiceCard {
+                        title: "Timer";
+                        help: "A set length from now.";
+                        selected: root.start-end-kind == 0;
+                        picked => { root.start-end-kind = 0; root.start-end-changed(0); }
+                    }
+                    ChoiceCard {
+                        title: "This date and time";
+                        help: "Until a set moment.";
+                        selected: root.start-end-kind == 1;
+                        picked => { root.start-end-kind = 1; root.start-end-changed(1); }
+                    }
+                    ChoiceCard {
+                        title: "Until restart";
+                        help: "Until the computer restarts.";
+                        selected: root.start-end-kind == 2;
+                        picked => { root.start-end-kind = 2; root.start-end-changed(2); }
+                    }
+                }
+                if root.start-end-kind == 0: Card {
+                    Heading { text: "Length"; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Pill { label: "5 min"; selected: root.preset-minutes == 5; clicked => { root.preset-picked(5); } }
+                        Pill { label: "15 min"; selected: root.preset-minutes == 15; clicked => { root.preset-picked(15); } }
+                        Pill { label: "30 min"; selected: root.preset-minutes == 30; clicked => { root.preset-picked(30); } }
+                        Pill { label: "1 hour"; selected: root.preset-minutes == 60; clicked => { root.preset-picked(60); } }
+                        Pill { label: "2 hours"; selected: root.preset-minutes == 120; clicked => { root.preset-picked(120); } }
+                        Pill { label: "4 hours"; selected: root.preset-minutes == 240; clicked => { root.preset-picked(240); } }
+                        Pill { label: "8 hours"; selected: root.preset-minutes == 480; clicked => { root.preset-picked(480); } }
+                        Pill { label: "1 day"; selected: root.preset-minutes == 1440; clicked => { root.preset-picked(1440); } }
+                    }
+                    FieldRow {
+                        label: "Or exactly";
+                        LineEdit {
+                            text <=> root.start-lasts-h;
+                            width: 80px;
+                            placeholder-text: "hours";
+                            edited => { root.start-lasts-h-changed(self.text); }
+                        }
+                        Text { text: "hours"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
+                        LineEdit {
+                            text <=> root.start-lasts-m;
+                            width: 80px;
+                            placeholder-text: "minutes";
+                            edited => { root.start-lasts-m-changed(self.text); }
+                        }
+                        Text { text: "minutes"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
+                        Rectangle { }
+                    }
+                }
+                if root.start-end-kind == 1: Card {
+                    Heading { text: "Ends at"; }
+                    FieldRow {
+                        label: "Date";
+                        LineEdit {
+                            text <=> root.start-end-date;
+                            width: 140px;
+                            placeholder-text: "YYYY-MM-DD";
+                            edited => { root.start-end-date-changed(self.text); }
+                        }
+                        Button {
+                            text: "Pick a date…";
+                            clicked => { root.open-date("start-end"); }
+                        }
+                        Rectangle { }
+                    }
+                    FieldRow {
+                        label: "Time";
+                        LineEdit {
+                            text <=> root.start-end-time;
+                            width: 140px;
+                            placeholder-text: "HH:MM, 24-hour";
+                            edited => { root.start-end-time-changed(self.text); }
+                        }
+                        Rectangle { }
+                    }
+                }
+                if root.start-end-kind == 2: Card {
+                    Body { text: "The block holds until the computer restarts. A shutdown and a new start count as a restart."; }
+                }
+                Body { text: root.start-until; color: Theme.muted; }
+                Rectangle { vertical-stretch: 1; }
+            }
         }
+
+        // ---- Breaks ----
+        if root.tab-index == 3: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                PageTitle { text: "Breaks"; }
+                Muted { text: "Free time inside the block. A break never moves the end of the block."; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    ChoiceCard {
+                        title: "No breaks";
+                        help: "The block holds from start to end.";
+                        selected: root.break-mode == 0;
+                        picked => { root.break-mode = 0; root.break-mode-changed(0); }
+                    }
+                    ChoiceCard {
+                        title: "Pomodoro";
+                        help: "A short break after every work span.";
+                        selected: root.break-mode == 1;
+                        picked => { root.break-mode = 1; root.break-mode-changed(1); }
+                    }
+                    ChoiceCard {
+                        title: "Allowance";
+                        help: "Free minutes you use when you want, in pieces.";
+                        selected: root.break-mode == 2;
+                        picked => { root.break-mode = 2; root.break-mode-changed(2); }
+                    }
+                }
+                if root.break-mode == 1: Card {
+                    Heading { text: "Pomodoro"; }
+                    FieldRow {
+                        label: "Work";
+                        LineEdit {
+                            text <=> root.work-min;
+                            width: 80px;
+                            edited => { root.work-min-changed(self.text); }
+                        }
+                        Text { text: "minutes, then a break of"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
+                        LineEdit {
+                            text <=> root.break-min;
+                            width: 80px;
+                            edited => { root.break-min-changed(self.text); }
+                        }
+                        Text { text: "minutes"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
+                        Rectangle { }
+                    }
+                    Muted { text: "Work and break are 1 to 120 minutes each; the break is shorter than the work."; }
+                }
+                if root.break-mode == 2: Card {
+                    Heading { text: "Allowance"; }
+                    FieldRow {
+                        label: "Free time";
+                        LineEdit {
+                            text <=> root.allowance-min;
+                            width: 80px;
+                            edited => { root.allowance-min-changed(self.text); }
+                        }
+                        Text { text: "minutes in each block"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
+                        Rectangle { }
+                    }
+                    Muted { text: "During the block, open the Status page and press Use allowance. The free time counts down until you press End allowance or it is used up. A repeat gets new minutes each time."; }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        // ---- Start ----
+        if root.tab-index == 4: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                PageTitle { text: "Start"; }
+                FieldRow {
+                    label: "List";
+                    ComboBox {
+                        model: root.start-names;
+                        current-index <=> root.start-index;
+                        selected => { root.start-picked(self.current-index); }
+                    }
+                    Rectangle { }
+                }
+                Card {
+                    Heading { text: root.start-heading; }
+                    if root.start-apps.length == 0: Muted { text: "The list has no apps yet."; }
+                    for a in root.start-apps: HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            width: 6px;
+                            height: 6px;
+                            y: 7px;
+                            border-radius: 3px;
+                            background: Theme.accent;
+                        }
+                        Body { text: a; }
+                    }
+                    Rule { }
+                    Body { text: root.start-until; font-weight: 600; }
+                    Body { text: root.start-breaks; color: Theme.muted; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Button {
+                        text: "Start block";
+                        primary: true;
+                        clicked => { root.start-now(); }
+                    }
+                    Button {
+                        text: "Test mode";
+                        clicked => { root.start-test(); }
+                    }
+                }
+                Muted { text: "A block cannot be ended early. Test mode runs 5 to 10 minutes and you can cancel it, so you can try a list first."; }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        // ---- Schedules ----
+        if root.tab-index == 5: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                PageTitle { text: "Schedules"; }
+                Muted { text: "Blocks that start by themselves. Times are IST."; }
+                Card {
+                    pad: 0px;
+                    Rectangle {
+                        height: 36px;
+                        background: Theme.page;
+                        border-radius: 10px;
+                        SchedCell { text: "List"; x: 12px; width: parent.width * 0.22 - 16px; font-weight: 600; }
+                        SchedCell { text: "Starts"; x: parent.width * 0.22 + 6px; width: parent.width * 0.22 - 12px; font-weight: 600; }
+                        SchedCell { text: "Ends"; x: parent.width * 0.44 + 6px; width: parent.width * 0.22 - 12px; font-weight: 600; }
+                        SchedCell { text: "Repeats"; x: parent.width * 0.66 + 6px; width: parent.width * 0.22 - 12px; font-weight: 600; }
+                        SchedCell { text: "State"; x: parent.width * 0.88 + 6px; width: parent.width * 0.12 - 12px; font-weight: 600; }
+                    }
+                    if root.sched-model.length == 0: Rectangle {
+                        height: 40px;
+                        Text { x: 12px; text: "No schedule yet."; font-size: 14px; color: Theme.muted; vertical-alignment: center; }
+                    }
+                    for s in root.sched-model: VerticalLayout {
+                        Rule { }
+                        Rectangle {
+                            height: 36px;
+                            SchedCell { text: s.list; x: 12px; width: parent.width * 0.22 - 16px; }
+                            SchedCell { text: s.starts; x: parent.width * 0.22 + 6px; width: parent.width * 0.22 - 12px; color: Theme.muted; }
+                            SchedCell { text: s.ends; x: parent.width * 0.44 + 6px; width: parent.width * 0.22 - 12px; color: Theme.muted; }
+                            SchedCell { text: s.repeats; x: parent.width * 0.66 + 6px; width: parent.width * 0.22 - 12px; color: Theme.muted; }
+                            SchedCell { text: s.state; x: parent.width * 0.88 + 6px; width: parent.width * 0.12 - 12px; }
+                        }
+                    }
+                }
+                Card {
+                    Heading { text: "New schedule"; }
+                    FieldRow {
+                        label: "List";
+                        ComboBox {
+                            model: root.list-names;
+                            current-index <=> root.schedule-list-index;
+                        }
+                        Rectangle { }
+                    }
+                    FieldRow {
+                        label: "Starts";
+                        LineEdit {
+                            text <=> root.sched-date;
+                            width: 130px;
+                            placeholder-text: "YYYY-MM-DD";
+                            edited => { root.sched-date-changed(self.text); }
+                        }
+                        Button { text: "Pick…"; clicked => { root.open-date("sched-start"); } }
+                        LineEdit {
+                            text <=> root.sched-time;
+                            width: 90px;
+                            placeholder-text: "HH:MM";
+                            edited => { root.sched-time-changed(self.text); }
+                        }
+                        Rectangle { }
+                    }
+                    FieldRow {
+                        label: "Ends";
+                        ComboBox {
+                            model: [ "After a length", "At a date and time", "At the next restart" ];
+                            current-index <=> root.sched-end-kind;
+                            selected => { root.sched-end-changed(self.current-index); }
+                        }
+                        Rectangle { }
+                    }
+                    if root.sched-end-kind == 0: FieldRow {
+                        label: "Lasts";
+                        LineEdit {
+                            text <=> root.sched-lasts-h;
+                            width: 80px;
+                            placeholder-text: "hours";
+                            edited => { root.sched-lasts-h-changed(self.text); }
+                        }
+                        Text { text: "hours"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
+                        LineEdit {
+                            text <=> root.sched-lasts-m;
+                            width: 80px;
+                            placeholder-text: "minutes";
+                            edited => { root.sched-lasts-m-changed(self.text); }
+                        }
+                        Text { text: "minutes"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
+                        Rectangle { }
+                    }
+                    if root.sched-end-kind == 1: FieldRow {
+                        label: "Ends at";
+                        LineEdit {
+                            text <=> root.sched-end-date;
+                            width: 130px;
+                            placeholder-text: "YYYY-MM-DD";
+                            edited => { root.sched-end-date-changed(self.text); }
+                        }
+                        Button { text: "Pick…"; clicked => { root.open-date("sched-end"); } }
+                        LineEdit {
+                            text <=> root.sched-end-time;
+                            width: 90px;
+                            placeholder-text: "HH:MM";
+                            edited => { root.sched-end-time-changed(self.text); }
+                        }
+                        Rectangle { }
+                    }
+                    FieldRow {
+                        label: "Repeats";
+                        ComboBox {
+                            model: [ "No repeat", "Every day", "On some weekdays" ];
+                            current-index <=> root.repeat-kind;
+                            selected => { root.repeat-kind-changed(self.current-index); }
+                        }
+                        Rectangle { }
+                    }
+                    if root.repeat-kind >= 1: FieldRow {
+                        label: "Last date";
+                        LineEdit {
+                            text <=> root.repeat-until;
+                            width: 130px;
+                            placeholder-text: "YYYY-MM-DD";
+                            edited => { root.repeat-until-changed(self.text); }
+                        }
+                        Button { text: "Pick…"; clicked => { root.open-date("repeat-until"); } }
+                        Rectangle { }
+                    }
+                    if root.repeat-kind == 2: HorizontalLayout {
+                        spacing: 4px;
+                        min-height: 32px;
+                        for d[i] in root.day-model: CheckBox {
+                            text: d.label;
+                            checked: d.checked;
+                            toggled => { root.day-toggled(i, self.checked); }
+                        }
+                    }
+                    Muted { text: "Breaks and allowance come from the Breaks page."; }
+                    Rule { }
+                    Body { text: root.schedule-summary; }
+                    HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            text: "Save schedule";
+                            primary: true;
+                            clicked => { root.do-new-schedule(); }
+                        }
+                    }
+                    Muted { text: "A saved schedule is fixed: it cannot be undone, and one repeat lasts at most 24 hours."; }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        // ---- Status ----
+        if root.tab-index == 6: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                PageTitle { text: "Status"; }
+                if root.status-row.tampered: Banner {
+                    text: root.status-row.tampered-text;
+                    tint: Theme.danger-soft;
+                }
+                if root.status-row.locked: Banner {
+                    text: root.status-row.locked-text;
+                    tint: Theme.accent-soft;
+                }
+                Card {
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            width: 10px;
+                            height: 10px;
+                            y: 5px;
+                            border-radius: 5px;
+                            background: root.status-row.time-ok ? Theme.ok : Theme.muted;
+                        }
+                        Body { text: root.status-row.time-label + " · " + root.status-row.trusted + " IST"; }
+                    }
+                }
+                Card {
+                    Heading { text: "Active now"; }
+                    if root.block-rows.length == 0: Muted { text: "Nothing is blocked now."; }
+                    for row in root.block-rows: HorizontalLayout {
+                        spacing: 8px;
+                        min-height: 32px;
+                        Text { text: row.name; font-size: 14px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+                        if row.in-break: Rectangle {
+                            width: 70px;
+                            height: 22px;
+                            y: 5px;
+                            border-radius: 11px;
+                            background: Theme.accent-soft;
+                            Text { text: "On break"; font-size: 12px; color: Theme.accent-strong; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        Rectangle { }
+                        Text { text: row.ends == "" ? "" : "until " + row.ends; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                        Text { text: row.left; width: 120px; font-size: 14px; color: Theme.text; horizontal-alignment: right; vertical-alignment: center; }
+                    }
+                }
+                if root.allow-rows.length > 0: Card {
+                    Heading { text: "Allowance"; }
+                    for a[i] in root.allow-rows: HorizontalLayout {
+                        spacing: 8px;
+                        min-height: 36px;
+                        Text { text: a.name; font-size: 14px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+                        Text { text: a.running ? "free now · " + a.left : a.left; font-size: 14px; color: a.running ? Theme.ok : Theme.muted; vertical-alignment: center; }
+                        Rectangle { }
+                        if !a.running: Button {
+                            text: "Use allowance";
+                            primary: true;
+                            enabled: a.can-start;
+                            clicked => { root.start-allowance(i); }
+                        }
+                        if a.running: Button {
+                            text: "End allowance";
+                            clicked => { root.stop-allowance(i); }
+                        }
+                    }
+                }
+                Card {
+                    Heading { text: "Scheduled"; }
+                    if root.scheduled-next.length == 0: Muted { text: "Nothing is scheduled."; }
+                    for line in root.scheduled-next: Body { text: line; }
+                }
+                Card {
+                    Heading { text: "Recently blocked"; }
+                    if root.blocked-rows.length == 0: Muted { text: "Lockdown has not blocked an app since it started."; }
+                    for b in root.blocked-rows: HorizontalLayout {
+                        spacing: 8px;
+                        min-height: 32px;
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: b.name; font-size: 14px; color: Theme.text; }
+                            Text { text: b.path; font-size: 12px; color: Theme.muted; overflow: elide; }
+                        }
+                        Rectangle { }
+                        Text { text: b.at; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                    }
+                }
+                if root.enforcing-apps.length > 0: Card {
+                    Heading { text: "Restart a frozen app"; }
+                    Muted { text: "If an allowed app stops answering, restart it here."; }
+                    for a[i] in root.enforcing-apps: HorizontalLayout {
+                        spacing: 8px;
+                        min-height: 32px;
+                        Text { text: a; font-size: 14px; color: Theme.text; vertical-alignment: center; }
+                        Rectangle { }
+                        Button { text: "Restart"; clicked => { root.restart-app(i); } }
+                    }
+                }
+                Card {
+                    Heading { text: "Notices"; }
+                    if root.notice-text != "": Body { text: root.notice-text; color: Theme.muted; }
+                    if root.notice-text == "": Muted { text: "No notices yet."; }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        // The one-line message: the answer of the last action.
+        if root.message != "": Rectangle {
+            vertical-stretch: 0;
+            background: Theme.card;
+            border-color: Theme.line;
+            border-width: 1px;
+            min-height: msg.preferred-height + 16px;
+            msg := Text {
+                x: 20px;
+                width: parent.width - 40px;
+                text: root.message;
+                color: Theme.text;
+                font-size: 14px;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+        }
+
+        // The wizard footer on Lists, Duration, Breaks and Start.
+        if root.tab-index >= 1 && root.tab-index <= 4: Rectangle {
+            vertical-stretch: 0;
+            background: Theme.header;
+            height: 56px;
+            Rule { y: 0; width: parent.width; }
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                spacing: 8px;
+                if root.tab-index >= 2: Button {
+                    text: root.tab-index == 2 ? "‹ Change list" : (root.tab-index == 3 ? "‹ Change duration" : "‹ Change breaks");
+                    clicked => { root.tab-index = root.tab-index - 1; root.tab-picked(root.tab-index); }
+                }
+                Rectangle { }
+                if root.tab-index <= 3: Button {
+                    text: root.tab-index == 1 ? "Continue to duration ›" : (root.tab-index == 2 ? "Continue to breaks ›" : "Continue to start ›");
+                    primary: true;
+                    clicked => { root.tab-index = root.tab-index + 1; root.tab-picked(root.tab-index); }
+                }
+            }
+        }
+    }
+
+    date-popup := DatePickerPopup {
+        title: "Pick a date";
+        accepted(d) => {
+            root.date-picked(root.date-target, d.year, d.month, d.day);
+            date-popup.close();
+        }
+        canceled => { date-popup.close(); }
     }
 
     if root.confirm-shown: Rectangle {
         width: root.width;
         height: root.height;
-        background: Palette.foreground.with-alpha(0.35);
+        background: #000000.with-alpha(0.45);
+        TouchArea { }
         Rectangle {
-            width: 360px;
-            height: 150px;
-            background: Palette.alternate-background;
-            border-radius: 8px;
-            Text {
-                text: root.confirm-text;
-                color: Palette.foreground;
-                font-size: 16px;
-                font-weight: 600;
-                y: 20px;
-                x: 16px;
-                width: parent.width - 32px;
-            }
-            HorizontalLayout {
-                y: parent.height - 56px;
-                x: 24px;
-                spacing: 16px;
-                width: parent.width - 48px;
-                Button {
-                    text: "Yes, lock it";
-                    clicked => { root.confirm(); }
+            width: 400px;
+            height: 170px;
+            background: Theme.card;
+            border-radius: 12px;
+            border-color: Theme.line;
+            border-width: 1px;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                Text {
+                    text: root.confirm-text;
+                    color: Theme.text;
+                    font-size: 18px;
+                    font-weight: 700;
                 }
-                Button {
-                    text: "Cancel";
-                    clicked => { root.cancel(); }
+                Body { text: "Lockdown holds the block until it ends. Nothing on this computer can end it early."; color: Theme.muted; }
+                Rectangle { }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    Button {
+                        text: "Cancel";
+                        clicked => { root.cancel(); }
+                    }
+                    Button {
+                        text: "Yes, lock it";
+                        primary: true;
+                        clicked => { root.confirm(); }
+                    }
                 }
             }
         }
