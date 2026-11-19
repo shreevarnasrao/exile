@@ -669,7 +669,7 @@ fn store(app: &App, ui: &LockdownUI) {
             if let Some(ns) = next_start(sc, now) {
                 scheduled.push(
                     format!(
-                        "{} — starts {}",
+                        "{}, starts {}",
                         crate::notices::label(&st.state, &sc.id),
                         friendly(ns, now, use_24h)
                     )
