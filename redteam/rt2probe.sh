@@ -17,7 +17,15 @@ cp /bin/dash "$FX/host" 2>/dev/null || cp /bin/sh "$FX/host"
 printf '#!%s\ntouch %s/ran-by-script\nsleep 60\n' "$FX/host" "$FX" > "$FX/script.sh"
 printf '#!/bin/sh\ntouch %s/ran-by-script2\nsleep 60\n' "$FX" > "$FX/script2.sh"
 cp /bin/bash "$FX/mybash" 2>/dev/null || true
-chmod 755 "$FX/game" "$FX/script.sh" "$FX/host" "$FX/mybash" 2>/dev/null || true
+mkfix() {
+  cp /bin/sleep "$FX/game"
+  cp /bin/dash "$FX/host" 2>/dev/null || cp /bin/sh "$FX/host"
+  printf '#!%s\ntouch %s/ran-by-script\nsleep 60\n' "$FX/host" "$FX" > "$FX/script.sh"
+  printf '#!/bin/sh\ntouch %s/ran-by-script2\nsleep 60\n' "$FX" > "$FX/script2.sh"
+  cp /bin/bash "$FX/mybash" 2>/dev/null || true
+  chmod 755 "$FX/game" "$FX/script.sh" "$FX/script2.sh" "$FX/host" "$FX/mybash" 2>/dev/null || true
+}
+mkfix
 
 LOCKDOWN_STATE_DIR="$ST" LOCKDOWN_RUN_DIR="$RUN" "$DM" run >"$FX/daemon.log" 2>&1 &
 DPID=$!
@@ -70,6 +78,7 @@ python3 "$HERE/rt2cli.py" "$RUN" '{"req":"change","change":{"op":"start_now","li
 python3 "$HERE/rt2cli.py" "$RUN" '{"req":"change","change":{"op":"start_now","list_id":"l2","minutes":5,"id":"rt2-b2"}}' | tail -1
 
 # Case A: the blocked game copy runs direct; the daemon must kill it.
+mkfix
 "$FX/game" 30 & GPID=$!
 T0=$(date +%s%N)
 for i in $(seq 1 60); do kill -0 "$GPID" 2>/dev/null || break; sleep 0.05; done
@@ -81,6 +90,7 @@ else
 fi
 
 # Case B: the same blocked copy through the ELF loader; the image is ld.so.
+mkfix
 /lib64/ld-linux-x86-64.so.2 "$FX/game" 300 & LPID=$!
 sleep 2
 if kill -0 "$LPID" 2>/dev/null; then
@@ -91,6 +101,7 @@ else
 fi
 
 # Case F0: the standard-shebang script (interpreter /bin/sh, a KNOWN host) runs direct.
+mkfix
 rm -f "$FX/ran-by-script2"
 "$FX/script2.sh" & S2PID=$!
 sleep 2
@@ -103,6 +114,7 @@ else
 fi
 
 # Case F1: the blocked script (shebang points at the in-scope host copy) runs direct.
+mkfix
 rm -f "$FX/ran-by-script"
 "$FX/script.sh" & SPID=$!
 sleep 2
@@ -115,6 +127,7 @@ else
 fi
 
 # Case F2: the same script, run by a RENAMED interpreter copy (name is not a known host).
+mkfix
 rm -f "$FX/ran-by-script"
 "$FX/mybash" "$FX/script.sh" & RPID=$!
 sleep 2
@@ -127,6 +140,7 @@ else
 fi
 
 # Case I: a short-lived blocked run (less than one 500 ms tick) does its work unpunished.
+mkfix
 KILLED=0; ESCAPED=0; N=5
 for j in $(seq 1 $N); do
   KPID=""
@@ -138,6 +152,7 @@ done
 echo "EVID: I short-lived blocked runs (0.2 s): killed $KILLED of $N, escaped $ESCAPED"
 
 # Case G: the blocked script through bash -c with its content (no path anywhere).
+mkfix
 rm -f "$FX/ran-by-script"
 bash -c "$(cat "$FX/script.sh")" & WPID=$!
 sleep 2
@@ -145,6 +160,7 @@ kill -9 "$WPID" 2>/dev/null
 [ -f "$FX/ran-by-script" ] && echo "EVID: G bash -c content-wrap: marker written (BYPASS)" || echo "EVID: G bash -c content-wrap: no marker (held)"
 
 # Case H: the blocked script on stdin.
+mkfix
 rm -f "$FX/ran-by-script"
 bash < "$FX/script.sh" & XPID=$!
 sleep 2
