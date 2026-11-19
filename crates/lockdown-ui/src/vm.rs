@@ -2546,8 +2546,9 @@ mod tests {
         assert!(note.starts_with("Cannot read that file: "), "got {note}");
     }
 
-    /// The trusted time a fresh fake answers, for the tests that need a status.
-    fn vm_with_time(state: State) -> AppVM {
+    /// A fake that answers a trusted now, for the tests that need one.
+    fn vm_with_time(mut state: State) -> AppVM {
+        state.last_trusted = Some(ist::from_ist(2026, 11, 19, 15, 0));
         let mut vm = AppVM::new(
             Box::new(FakeBackend {
                 time_ok: true,
