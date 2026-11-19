@@ -67,12 +67,25 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW,
 };
 
-/// RTF5: how many arguments after argv[0] are read for named files.
-const MAX_ARG_ARGS: usize = 16;
-/// RTF5: how many arg files one process reports at most.
-const MAX_ARG_FILES: usize = 8;
+/// RTF5: how many arguments after argv[0] are read for named files. A scan bound, not
+/// a positional window (RT4W-02): filler words cannot push a named file out of the read.
+const MAX_ARG_ARGS: usize = 1024;
+/// RTF5: how many arg files one process reports at most (RT4W-02: 64, and the cap is
+/// reached only by files that exist, so it costs nothing on a hostile command line).
+const MAX_ARG_FILES: usize = 64;
 /// RTF5: only a file of at most 32 MiB is hashed; a bigger one keeps `sha256: None`.
 const MAX_ARG_HASH_BYTES: u64 = 32 * 1024 * 1024;
+/// RT4W-01: the shell characters that cut one compound argument into path pieces.
+const ARG_SPLIT_CHARS: &[char] = &['\'', '"', ';', '&', '|', '(', ')', '<', '>', ',', '`'];
+/// RT4W-01: how many candidates one process's scan reads in total, whole-argument
+/// values and split pieces together; after this the scan of the process stops.
+const MAX_ARG_CANDIDATES: usize = 4096;
+/// L1 (RTF7 part 2): how many failed (empty) reads of one (pid, creation time) are
+/// tried before the empty line is cached — the first read plus the next two snapshots.
+const CMDLINE_FAIL_TRIES: u32 = 3;
+/// RTF7 part 2: a process's resolved arg-file paths are reused for this many
+/// milliseconds; an older list is resolved again by the next snapshot.
+const ARG_PATHS_TTL_MS: i64 = 5_000;
 
 /// PE names and SHA-256 for one file, from a blizzard of version-resource reads, plus
 /// the `file_user_writable` answer computed for the process that this entry served (R43).
@@ -105,6 +118,9 @@ pub struct WinPlatform {
     /// R2: the read command line per (pid, creation time), so each process is
     /// read once.
     cmdline_cache: HashMap<(u32, u64), Vec<String>>,
+    /// L1 (RTF7 part 2): failed (empty) cmdline reads so far per (pid, creation
+    /// time); the 3rd failed read caches the empty line (see [`Self::cached_cmdline`]).
+    cmdline_fails: HashMap<(u32, u64), u32>,
     /// RTF5: the process cwd per (pid, creation time), read from its PEB when the
     /// command line names a relative path; `None` when Windows does not answer.
     cwd_cache: HashMap<(u32, u64), Option<String>>,
@@ -113,6 +129,11 @@ pub struct WinPlatform {
     /// file rewritten in place to the same size with its time set back keeps its
     /// old hash; its path and name are still checked.
     arg_sha_cache: HashMap<(String, u64, u64), Option<String>>,
+    /// RTF7 part 2: the resolved arg-file paths per (pid, creation time), with the
+    /// mono time in ms they were resolved. The command line and cwd of a process
+    /// never change; files named on it are re-checked every 5 s so one created
+    /// after start is still found within 5 s.
+    arg_paths_cache: HashMap<(u32, u64), (Vec<String>, i64)>,
     /// RTF5: arg files are computed only while a block can act; `true` so a platform
     /// built directly and snapshotted (the unit tests) still reports arg files.
     arg_files_on: bool,
@@ -131,8 +152,10 @@ impl WinPlatform {
             write_cache: HashMap::new(),
             ancestor_cache: HashMap::new(),
             cmdline_cache: HashMap::new(),
+            cmdline_fails: HashMap::new(),
             cwd_cache: HashMap::new(),
             arg_sha_cache: HashMap::new(),
+            arg_paths_cache: HashMap::new(),
             arg_files_on: true,
         }
     }
@@ -259,16 +282,29 @@ impl WinPlatform {
 
     /// The command line of `pid`, read once per (pid, creation time): the cache key
     /// names the process instance, so a reused pid cannot inherit a stale line (R2).
-    /// Any failure leaves the row's cmdline empty on later ticks too, because a
-    /// failed read is never cached.
+    /// A successful (non-empty) read is cached at once (L1). A failed (empty) read
+    /// is retried on the next two snapshots only — a line a process is not giving
+    /// yet can appear a moment later — and after the 3rd failed read the empty line
+    /// is cached like a success, so a protected or system process costs three
+    /// OpenProcess attempts in total, not one per snapshot for as long as it lives.
     fn cached_cmdline(&mut self, pid: u32) -> Vec<String> {
         let key = (pid, process_creation(pid));
         if let Some(line) = self.cmdline_cache.get(&key) {
             return line.clone();
         }
         let line = process_open_cmdline(pid);
+        if line.is_empty() {
+            let fails = self.cmdline_fails.entry(key).or_insert(0);
+            *fails += 1;
+            if *fails < CMDLINE_FAIL_TRIES {
+                return line;
+            }
+        } else {
+            self.cmdline_fails.remove(&key);
+        }
         if self.cmdline_cache.len() >= 20_000 {
             self.cmdline_cache.clear();
+            self.cmdline_fails.clear();
         }
         self.cmdline_cache.insert(key, line.clone());
         line
@@ -312,59 +348,25 @@ impl WinPlatform {
     }
 
     /// RTF5: the existing regular files the command line names, resolved to absolute
-    /// paths. Each argument after argv[0], up to the first [`MAX_ARG_ARGS`], is one
-    /// candidate; an `--name=value` or `-X=value` option hands over its value, quotes
-    /// come off, and a relative path resolves against the PEB cwd read above; when
-    /// that read fails, the relative arguments of that process are skipped. A
-    /// candidate stays only when it exists and is a regular file; the process's own
-    /// exe is skipped. The hash comes from the arg-file hash cache (block side
-    /// only; see [`Self::arg_file_sha256`]), and only for files of at most 32 MiB;
-    /// bigger files keep their path with no hash.
-    /// Paths dedupe (case-insensitive on Windows); at most [`MAX_ARG_FILES`] files
-    /// per process.
+    /// paths, plus their SHA-256. The first [`MAX_ARG_ARGS`] arguments after argv[0]
+    /// are read — a scan bound, not a positional window (RT4W-02) — and only a
+    /// candidate that exists and is a regular file stays; the process's own exe is
+    /// skipped. At most [`MAX_ARG_FILES`] files per process.
+    ///
+    /// RTF7 part 2: the resolving half is cached per (pid, creation time) for
+    /// [`ARG_PATHS_TTL_MS`] (see [`Self::resolved_arg_paths`]); every snapshot then
+    /// only stats each cached path for its size and time and answers the hash from
+    /// [`Self::arg_file_sha256`], so a changed file is still re-hashed.
     fn arg_files_from_cmdline(
         &mut self,
         pid: u32,
         cmdline: &[String],
         own_exe: &str,
     ) -> Vec<ArgFile> {
+        let paths = self.resolved_arg_paths(pid, cmdline, own_exe);
         let mut out: Vec<ArgFile> = Vec::new();
-        let mut seen: Vec<String> = Vec::new();
-        // The PEB cwd is read lazily, once, and only when a relative argument needs it.
-        let mut cwd: Option<String> = None;
-        for arg in cmdline.iter().skip(1).take(MAX_ARG_ARGS) {
-            let mut candidate = arg_value_of(arg);
-            if candidate.is_empty() {
-                continue;
-            }
-            // RTF5: a word an argument parser eats is never a file. An option
-            // ("-k", "/c") or a bare word ("netsvcs", or the value of
-            // "--type=renderer") cannot name a file a user would run: a real
-            // path carries a separator or an extension. Skip it before the cwd
-            // read or the metadata call below, which made the first snapshot
-            // of the service read the cwd of hundreds of option words.
-            if candidate.starts_with('-')
-                || candidate.starts_with('/')
-                || !candidate.contains(['\\', '/', '.'])
-            {
-                continue;
-            }
-            if !is_absolute_windows(&candidate) {
-                if cwd.is_none() {
-                    cwd = self.process_cwd(pid);
-                }
-                // A relative argument with no readable cwd is skipped, not guessed.
-                let Some(base) = &cwd else { continue };
-                candidate = format!("{}\\{}", base.trim_end_matches('\\'), candidate);
-            }
-            if paths_equal_windows(&candidate, own_exe) {
-                continue; // the process's own exe is not its argument file
-            }
-            let dedupe = candidate.to_lowercase();
-            if seen.contains(&dedupe) {
-                continue;
-            }
-            let Ok(meta) = fs::metadata(&candidate) else {
+        for path in paths {
+            let Ok(meta) = fs::metadata(&path) else {
                 continue;
             };
             if !meta.is_file() {
@@ -372,15 +374,102 @@ impl WinPlatform {
             }
             // RTF5: only a file of at most 32 MiB is hashed, from the plain arg-file
             // hash cache, not from [`Self::file_names`]: an arg file needs no PE
-            // names and no per-process writable walk.
-            let sha256 = self.arg_file_sha256(&candidate, meta.len(), meta_mtime_ns(&meta));
-            seen.push(dedupe);
-            out.push(ArgFile {
-                path: candidate,
-                sha256,
-            });
-            if out.len() >= MAX_ARG_FILES {
-                break;
+            // names and no per-process writable walk; bigger files keep their path
+            // with no hash.
+            let sha256 = self.arg_file_sha256(&path, meta.len(), meta_mtime_ns(&meta));
+            out.push(ArgFile { path, sha256 });
+        }
+        out
+    }
+
+    /// RTF7 part 2: the resolved arg-file paths of one process, from the candidate
+    /// scan of [`Self::scan_arg_paths`], cached per (pid, creation time) with the
+    /// mono time in ms of the scan; a list younger than [`ARG_PATHS_TTL_MS`] is
+    /// reused as it stands, an older one is resolved again.
+    fn resolved_arg_paths(&mut self, pid: u32, cmdline: &[String], own_exe: &str) -> Vec<String> {
+        let key = (pid, process_creation(pid));
+        let now = self.mono_ms();
+        if let Some((paths, at)) = self.arg_paths_cache.get(&key) {
+            if now - *at < ARG_PATHS_TTL_MS {
+                return paths.clone();
+            }
+        }
+        let paths = self.scan_arg_paths(pid, cmdline, own_exe);
+        if self.arg_paths_cache.len() >= 20_000 {
+            self.arg_paths_cache.clear();
+        }
+        self.arg_paths_cache.insert(key, (paths.clone(), now));
+        paths
+    }
+
+    /// The resolving half of the arg-file scan (RTF5, RT4W-01): the first
+    /// [`MAX_ARG_ARGS`] arguments after argv[0] are read — a scan bound, not a
+    /// positional window (RT4W-02). Each argument hands over the candidates of
+    /// [`arg_candidates`] (RT4W-01: the argument's own value first, then the pieces
+    /// of a compound or quoted argument); an `--name=value` or `-X=value` option
+    /// hands over its value, quotes come off, and a relative path resolves against
+    /// the PEB cwd read above; when that read fails, the relative arguments of that
+    /// process are skipped. A candidate stays only when it exists and is a regular
+    /// file; the process's own exe is skipped. The scan stops after
+    /// [`MAX_ARG_CANDIDATES`] candidates in total. Paths dedupe (case-insensitive
+    /// on Windows); at most [`MAX_ARG_FILES`] files per process. No hashing here:
+    /// [`Self::arg_files_from_cmdline`] answers it from the hash cache.
+    fn scan_arg_paths(&mut self, pid: u32, cmdline: &[String], own_exe: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        // The PEB cwd is read lazily, once, and only when a relative candidate needs it.
+        let mut cwd: Option<String> = None;
+        let mut read = 0usize;
+        'args: for arg in cmdline.iter().skip(1).take(MAX_ARG_ARGS) {
+            for mut candidate in arg_candidates(arg) {
+                if candidate.is_empty() {
+                    continue;
+                }
+                // RT4W-01: after MAX_ARG_CANDIDATES candidates in total, the scan of
+                // this process stops.
+                if read >= MAX_ARG_CANDIDATES {
+                    break 'args;
+                }
+                read += 1;
+                // RTF5: a word an argument parser eats is never a file. An option
+                // ("-k", "/c") or a bare word ("netsvcs", or the value of
+                // "--type=renderer") cannot name a file a user would run: a real
+                // path carries a separator or an extension. Skip it before the cwd
+                // read or the metadata call below, which made the first snapshot
+                // of the service read the cwd of hundreds of option words. RT4W-01:
+                // every candidate (whole argument or split piece) passes this gate.
+                if candidate.starts_with('-')
+                    || candidate.starts_with('/')
+                    || !candidate.contains(['\\', '/', '.'])
+                {
+                    continue;
+                }
+                if !is_absolute_windows(&candidate) {
+                    if cwd.is_none() {
+                        cwd = self.process_cwd(pid);
+                    }
+                    // A relative candidate with no readable cwd is skipped, not guessed.
+                    let Some(base) = &cwd else { continue };
+                    candidate = format!("{}\\{}", base.trim_end_matches('\\'), candidate);
+                }
+                if paths_equal_windows(&candidate, own_exe) {
+                    continue; // the process's own exe is not its argument file
+                }
+                let dedupe = candidate.to_lowercase();
+                if seen.contains(&dedupe) {
+                    continue;
+                }
+                let Ok(meta) = fs::metadata(&candidate) else {
+                    continue;
+                };
+                if !meta.is_file() {
+                    continue;
+                }
+                seen.push(dedupe);
+                out.push(candidate);
+                if out.len() >= MAX_ARG_FILES {
+                    break 'args;
+                }
             }
         }
         out
@@ -1116,6 +1205,33 @@ fn arg_value_of(arg: &str) -> String {
     }
 }
 
+/// RT4W-01: the candidate files one argument may name. The argument's own value, read
+/// today by [`arg_value_of`], goes first. When the argument carries whitespace or one
+/// of the shell characters in [`ARG_SPLIT_CHARS`], the pieces of the split on all of
+/// those are candidates too, each passed through [`arg_value_of`] and trimmed: a
+/// PowerShell `-Command` call string (`& 'C:\x\game.ps1'`) and a `cmd /c` compound
+/// (`C:\x\game.bat & rem`) hold the script path inside one argument. The pieces keep
+/// every form the loop's own option-word and bare-word skip judges, as whole
+/// arguments do. Empty candidates drop.
+fn arg_candidates(arg: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    out.push(arg_value_of(arg));
+    if !arg
+        .chars()
+        .any(|c| c.is_whitespace() || ARG_SPLIT_CHARS.contains(&c))
+    {
+        return out;
+    }
+    for piece in arg.split(|c: char| c.is_whitespace() || ARG_SPLIT_CHARS.contains(&c)) {
+        let through = arg_value_of(piece);
+        let piece = through.trim();
+        if !piece.is_empty() {
+            out.push(piece.to_string());
+        }
+    }
+    out
+}
+
 /// Path compare, case-insensitive on Windows and exact on Linux.
 fn paths_equal_windows(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
@@ -1445,6 +1561,103 @@ mod tests {
             Some(a) => a,
             None => panic!(
                 "the relative arg did not resolve: arg_files={:?} cmdline={:?}",
+                row.arg_files, row.cmdline
+            ),
+        };
+        assert_eq!(
+            arg.sha256.as_deref(),
+            Some(expected.as_str()),
+            "the arg file's sha comes from the same file cache"
+        );
+    }
+
+    /// RTF7 (RT4W-01): the candidate pieces one argument yields.
+    #[test]
+    fn rtf7_arg_candidates_split_a_compound_argument() {
+        // A PowerShell -Command call operator holds its script inside one argument.
+        let got = arg_candidates("& 'C:\\x\\game.ps1'");
+        assert!(
+            got.iter().any(|c| c == "C:\\x\\game.ps1"),
+            "the quoted path is a candidate: {got:?}"
+        );
+        // A cmd /c compound keeps its path in one argument with a tail command.
+        let got = arg_candidates("C:\\x\\game.bat & rem");
+        assert!(
+            got.iter().any(|c| c == "C:\\x\\game.bat"),
+            "the compound's path is a candidate: {got:?}"
+        );
+        // A semicolon lists the next statement (same split characters hold here).
+        let got = arg_candidates("./game.sh; echo");
+        assert!(
+            got.iter().any(|c| c == "./game.sh"),
+            "the statement's path is a candidate: {got:?}"
+        );
+        // A plain path stays one candidate, whole and alone.
+        assert_eq!(
+            arg_candidates("C:\\x\\only.exe"),
+            vec!["C:\\x\\only.exe".to_string()]
+        );
+    }
+
+    /// RTF7 (RT4W-01): a blocked file named inside ONE compound `/c` argument — a
+    /// quoted command string — lands in arg_files with its sha through its split
+    /// piece, as `cmd /c "<bogus.cmd> & rem <file>"` runs the script and the rest.
+    /// Modelled on [`rtf5_arg_file_resolves_from_peb_cwd`]: the 300-count ping keeps
+    /// the host alive for the snapshot; the tree dies with taskkill /T /F.
+    #[test]
+    fn rtf7_arg_file_found_inside_one_compound_argument() {
+        let dir = std::env::temp_dir().join(format!("lockdown-rtf7-w{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp folder is creatable");
+        let script = dir.join("blocked-arg.txt");
+        std::fs::write(&script, b"data\n").expect("the temp file writes");
+        let expected =
+            file_sha256(&script.to_string_lossy()).expect("the temp file of 5 bytes hashes");
+        let bogus = dir.join("bogus.cmd");
+        // The first snapshot hashes every exe on a cold cache and can take over 30 s, so
+        // the host stays alive for 300 s and is killed right after the snapshot.
+        std::fs::write(&bogus, "@echo off\r\nping -n 300 127.0.0.1 > nul\r\n")
+            .expect("the busy script writes");
+        // The body of `/c` is ONE argument: the runs-first script and the blocked
+        // file behind a `rem`, exactly the pass-4 attack shape (RT4W-01).
+        let compound = format!(
+            "{} & rem {}",
+            bogus.to_str().unwrap(),
+            script.to_str().unwrap()
+        );
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/c", compound.as_str()])
+            .current_dir(&dir)
+            .spawn()
+            .expect("can start cmd.exe");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let pid = child.id();
+        let mut platform = WinPlatform::new();
+        let snap = platform.snapshot();
+        let row = snap.iter().find(|p| p.pid == pid).unwrap_or_else(|| {
+            let pids: Vec<u32> = snap.iter().map(|p| p.pid).take(20).collect();
+            panic!(
+                "cmd.exe child {pid} not in snapshot ({} rows): first pids {:?}",
+                snap.len(),
+                pids
+            )
+        });
+        // Kill the whole tree: the ping under cmd.exe would outlive a plain kill.
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .output();
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let arg = row
+            .arg_files
+            .iter()
+            .find(|a| a.path.eq_ignore_ascii_case(&script.to_string_lossy()));
+        let arg = match arg {
+            Some(a) => a,
+            None => panic!(
+                "the path inside the compound argument did not resolve: arg_files={:?} cmdline={:?}",
                 row.arg_files, row.cmdline
             ),
         };
