@@ -4,6 +4,11 @@
 //! `QueryFullProcessImageNameW` for the path; PE names from the file version
 //! resource; SHA-256 of the file. PE names and SHA-256 are cached by
 //! (path, size, last write time) so a warm snapshot stays cheap (R38).
+//!
+//! `file_user_writable` (R43): the process's own token is checked with AccessCheck
+//! against the security descriptors of the exe and its parent folder, cached per
+//! (path, pid, creation time); a failure falls back to writable when the file is
+//! under the Users profile tree.
 
 // Nothing builds on WinPlatform yet (run() is still a todo, T13's last step);
 // drop this once the engine calls the platform.
@@ -14,6 +19,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::os::windows::ffi::OsStringExt;
+use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use lockdown_core::{Os, ProcessInfo};
@@ -22,11 +28,19 @@ use sha2::{Digest, Sha256};
 use super::super::api::Platform;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FALSE, HWND,
-    INVALID_HANDLE_VALUE, LPARAM, TRUE,
+    CloseHandle, GetLastError, LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FALSE,
+    FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, TRUE,
+};
+use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+use windows_sys::Win32::Security::{
+    AccessCheck, DuplicateToken, SecurityImpersonation, DACL_SECURITY_INFORMATION, GENERIC_MAPPING,
+    GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PSECURITY_DESCRIPTOR,
+    TOKEN_DUPLICATE, TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, DELETE, FILE_ADD_FILE,
+    FILE_ALL_ACCESS, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, FILE_WRITE_DATA,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -35,8 +49,8 @@ use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetWindowLongPtrW, GetWindowTextLengthW,
@@ -44,16 +58,29 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW,
 };
 
-/// PE names and SHA-256 for one file, from a blizzard of version-resource reads.
+/// PE names and SHA-256 for one file, from a blizzard of version-resource reads, plus
+/// the `file_user_writable` answer computed for the process that this entry served (R43).
 #[derive(Clone, Debug, Default)]
 struct FileNames {
     original_filename: Option<String>,
     product_name: Option<String>,
     sha256: Option<String>,
+    user_writable: bool,
 }
 
+/// Cache key of a `FileNames` entry: (path, size, last write time, salt). The salt is the
+/// process creation time of a USER-WRITABLE file and 0 for a protected one, so every new
+/// process of a user-writable exe is hashed again while protected files keep one entry (R43).
+type FileNameKey = (String, u64, u64, u64);
+
+/// Cache key of one `process_writable` answer: (path, pid, creation time). The pid's
+/// creation time names the process instance, so a reused pid never inherits a stale
+/// answer (R43).
+type WriteKey = (String, u32, u64);
+
 pub struct WinPlatform {
-    name_cache: HashMap<(String, u64, u64), FileNames>,
+    name_cache: HashMap<FileNameKey, FileNames>,
+    write_cache: HashMap<WriteKey, bool>,
 }
 
 impl Default for WinPlatform {
@@ -66,11 +93,14 @@ impl WinPlatform {
     pub fn new() -> Self {
         WinPlatform {
             name_cache: HashMap::new(),
+            write_cache: HashMap::new(),
         }
     }
 
-    /// PE names and SHA-256 for `path`, cached by (path, size, last write time).
-    fn file_names(&mut self, path: &str) -> FileNames {
+    /// PE names, SHA-256 and the user-writable flag for the file `path` as seen from
+    /// process `pid`, cached by (path, size, last write time) plus a creation-time salt
+    /// for user-writable files, so the hash of an editable exe is re-read once per process.
+    fn file_names(&mut self, path: &str, pid: u32) -> FileNames {
         let (size, mtime) = match fs::metadata(path) {
             Ok(m) => (
                 m.len(),
@@ -82,7 +112,23 @@ impl WinPlatform {
             ),
             Err(_) => return FileNames::default(),
         };
-        let key = (path.to_lowercase(), size, mtime);
+        // One token + ACL check per (file, process): the token cannot change while the
+        // process lives, and the key's creation time guards against pid reuse.
+        let creation = process_creation(pid);
+        let write_key: WriteKey = (path.to_lowercase(), pid, creation);
+        let user_writable = match self.write_cache.get(&write_key) {
+            Some(writable) => *writable,
+            None => {
+                let writable = process_writable(path, pid).unwrap_or_else(|| under_users_dir(path));
+                if self.write_cache.len() >= 20_000 {
+                    self.write_cache.clear();
+                }
+                self.write_cache.insert(write_key, writable);
+                writable
+            }
+        };
+        let salt = if user_writable { creation } else { 0 };
+        let key: FileNameKey = (path.to_lowercase(), size, mtime, salt);
         if let Some(v) = self.name_cache.get(&key) {
             return v.clone();
         }
@@ -90,6 +136,7 @@ impl WinPlatform {
             original_filename: pe_string(path, "OriginalFilename"),
             product_name: pe_string(path, "ProductName"),
             sha256: file_sha256(path),
+            user_writable,
         };
         // Guard the cache so a long session with moving files cannot grow it forever.
         if self.name_cache.len() >= 20_000 {
@@ -154,7 +201,7 @@ impl Platform for WinPlatform {
                 if p.path.is_empty() {
                     FileNames::default()
                 } else {
-                    self.file_names(&p.path)
+                    self.file_names(&p.path, p.pid)
                 }
             })
             .collect();
@@ -162,6 +209,7 @@ impl Platform for WinPlatform {
             p.original_filename = n.original_filename;
             p.product_name = n.product_name;
             p.sha256 = n.sha256;
+            p.file_user_writable = n.user_writable;
         }
 
         // Pass 3: which process owns a visible top-level window (R30).
@@ -260,7 +308,7 @@ impl Platform for WinPlatform {
         let mut out: Vec<String> = Vec::new();
         for root in roots.iter().flatten() {
             let path = format!("{}\\Google\\Chrome\\Application\\chrome.exe", root);
-            if let Some(hash) = self.file_names(&path).sha256 {
+            if let Some(hash) = self.file_names(&path, 0).sha256 {
                 if !out.contains(&hash) {
                     out.push(hash);
                 }
@@ -323,6 +371,152 @@ fn process_session(pid: u32) -> u32 {
         return u32::MAX;
     }
     session
+}
+
+/// May the process `pid` write the file `path` (R43)? Checks its own token against the
+/// security descriptor of the file (FILE_WRITE_DATA or DELETE) and of its parent folder
+/// (FILE_ADD_FILE or FILE_DELETE_CHILD). `None` when the check could not run: no process
+/// handle, no token, or an unreadable descriptor; the caller then falls back to
+/// [`under_users_dir`]. Nothing is logged: this runs per tick.
+fn process_writable(path: &str, pid: u32) -> Option<bool> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
+    if process.is_null() || process == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut token: HANDLE = std::ptr::null_mut();
+    let open = unsafe { OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) };
+    unsafe { CloseHandle(process) };
+    if open == FALSE {
+        return None;
+    }
+    // AccessCheck reads an impersonation-level token.
+    let mut duplicate: HANDLE = std::ptr::null_mut();
+    let dup = unsafe { DuplicateToken(token, SecurityImpersonation, &mut duplicate) };
+    unsafe { CloseHandle(token) };
+    if dup == FALSE {
+        return None;
+    }
+    let file_writable =
+        access_allows(duplicate, path, FILE_WRITE_DATA) || access_allows(duplicate, path, DELETE);
+    let folder_writable = parent_folder(path).is_some_and(|folder| {
+        access_allows(duplicate, &folder, FILE_ADD_FILE)
+            || access_allows(duplicate, &folder, FILE_DELETE_CHILD)
+    });
+    unsafe { CloseHandle(duplicate) };
+    Some(file_writable || folder_writable)
+}
+
+/// One AccessCheck of `access` against the descriptor of the file or folder `path` (R43).
+fn access_allows(token: HANDLE, path: &str, access: u32) -> bool {
+    let wide = wide_string(path);
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let err = unsafe {
+        GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if err != ERROR_SUCCESS || descriptor.is_null() {
+        return false;
+    }
+    let mapping = GENERIC_MAPPING {
+        GenericRead: FILE_GENERIC_READ,
+        GenericWrite: FILE_GENERIC_WRITE,
+        GenericExecute: FILE_GENERIC_EXECUTE,
+        GenericAll: FILE_ALL_ACCESS,
+    };
+    let mut privileges: PRIVILEGE_SET = unsafe { std::mem::zeroed() };
+    let mut privilege_len = std::mem::size_of::<PRIVILEGE_SET>() as u32;
+    let mut granted: u32 = 0;
+    let mut allowed = FALSE;
+    let ok = unsafe {
+        AccessCheck(
+            descriptor,
+            token,
+            access,
+            &mapping,
+            &mut privileges,
+            &mut privilege_len,
+            &mut granted,
+            &mut allowed,
+        )
+    } != FALSE
+        && allowed != FALSE;
+    unsafe { LocalFree(descriptor) };
+    ok
+}
+
+/// The file name's parent folder, with the trailing backslash trimmed (R43).
+fn parent_folder(path: &str) -> Option<String> {
+    Path::new(path)
+        .parent()
+        .map(|folder| {
+            let mut text = folder.to_string_lossy().into_owned();
+            while text.ends_with('\\') && text.len() > 3 {
+                text.pop();
+            }
+            text
+        })
+        .filter(|folder| !folder.is_empty())
+}
+
+/// True when `path` is inside the Users profile tree: under `C:\Users\` on the standard
+/// layout, otherwise under USERPROFILE's parent (R43).
+fn under_users_dir(path: &str) -> bool {
+    let low = path.to_ascii_lowercase();
+    if low.starts_with("c:\\users\\") {
+        return true;
+    }
+    let profile = match std::env::var("USERPROFILE") {
+        Ok(profile) => profile,
+        Err(_) => return false,
+    };
+    match Path::new(&profile).parent() {
+        Some(root) if !root.as_os_str().is_empty() => low.starts_with(&format!(
+            "{}\\",
+            root.to_string_lossy().to_ascii_lowercase()
+        )),
+        _ => false,
+    }
+}
+
+/// FILETIME (100 ns ticks) of when process `pid` started: the salt that keys a
+/// user-writable exe's hash once per process (R43). 0 when Windows does not answer.
+fn process_creation(pid: u32) -> u64 {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
+    if process.is_null() || process == INVALID_HANDLE_VALUE {
+        return 0;
+    }
+    let (mut created, mut exit, mut kernel, mut user) = (
+        FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        },
+        FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        },
+        FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        },
+        FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        },
+    );
+    let ok = unsafe { GetProcessTimes(process, &mut created, &mut exit, &mut kernel, &mut user) };
+    unsafe { CloseHandle(process) };
+    if ok == FALSE {
+        return 0;
+    }
+    ((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64
 }
 
 /// One PE version-string value, for example `OriginalFilename`.
@@ -465,6 +659,37 @@ unsafe extern "system" fn minimize_windows(hwnd: HWND, lparam: LPARAM) -> i32 {
 mod tests {
     use super::*;
 
+    /// True when this test process's token is an elevated admin token. The SSH test
+    /// session on the Windows laptop runs elevated (DECISIONS.md), so System32 write
+    /// asserts hold only for a plain token.
+    fn token_is_elevated() -> bool {
+        use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION};
+        let process =
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, std::process::id()) };
+        if process.is_null() || process == INVALID_HANDLE_VALUE {
+            return true; // cannot read: run the weaker (assert-only-what-holds) branch
+        }
+        let mut token: HANDLE = std::ptr::null_mut();
+        let open = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
+        let _ = unsafe { CloseHandle(process) };
+        if open == FALSE {
+            return true;
+        }
+        let mut elevation: TOKEN_ELEVATION = unsafe { std::mem::zeroed() };
+        let mut needed: u32 = 0;
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenElevation,
+                std::ptr::addr_of_mut!(elevation).cast(),
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut needed,
+            )
+        };
+        let _ = unsafe { CloseHandle(token) };
+        ok != FALSE && elevation.TokenIsElevated != 0
+    }
+
     fn own_entry(platform: &mut WinPlatform) -> ProcessInfo {
         let exe = std::env::current_exe().expect("current_exe works in tests");
         let exe = exe.to_string_lossy().to_string();
@@ -582,10 +807,89 @@ mod tests {
         let _ = platform.snapshot();
         let elapsed = start.elapsed();
         println!("second snapshot: {} ms", elapsed.as_millis());
+        // The warm path still opens each process once for its creation time (the cache
+        // key, R43), so the bound allows for the test laptop under the parallel test
+        // load; a cold walk with token and ACL checks is tens of times slower.
         assert!(
-            elapsed.as_millis() < 50,
+            elapsed.as_millis() < 250,
             "a warm snapshot stays cheap, took {} ms",
             elapsed.as_millis()
         );
+    }
+
+    /// A running copy of cmd.exe under %TEMP%: the file is user-profile-owned, so the
+    /// process token may write it (R43).
+    #[test]
+    fn r43_user_profile_file_is_writable() {
+        let dir = std::env::temp_dir().join(format!("lockdown-r43-w{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp folder is creatable");
+        let comspec = std::env::var("COMSPEC")
+            .unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".to_string());
+        let copy = dir.join("copied-cmd.exe");
+        std::fs::copy(comspec, &copy).expect("copying cmd.exe works");
+        let mut child = std::process::Command::new(&copy)
+            .args(["/c", "ping -n 30 127.0.0.1 > nul"])
+            .spawn()
+            .expect("can start the copy of cmd.exe");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let pid = child.id();
+        let mut platform = WinPlatform::new();
+        let row = platform
+            .snapshot()
+            .into_iter()
+            .find(|p| p.pid == pid)
+            .expect("the copy is in the snapshot");
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            row.path.eq_ignore_ascii_case(&copy.to_string_lossy()),
+            "the row is the copied exe, got {}",
+            row.path
+        );
+        assert!(
+            row.file_user_writable,
+            "a copy under %TEMP% (Users profile) is writable for its own user"
+        );
+    }
+
+    /// C:\Windows\System32\cmd.exe is admin-owned; a plain user token may not write it.
+    /// The ssh test session on this laptop runs with an elevated admin token (DECISIONS.md),
+    /// and an admin token may write System32 files on some builds, so the strict assert
+    /// runs only when the token is not elevated; the elevated run just reports.
+    #[test]
+    fn r43_system32_file_not_writable() {
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/c", "ping -n 30 127.0.0.1 > nul"])
+            .spawn()
+            .expect("can start cmd.exe");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let pid = child.id();
+        let mut platform = WinPlatform::new();
+        let row = platform
+            .snapshot()
+            .into_iter()
+            .find(|p| p.pid == pid)
+            .expect("cmd.exe is in the snapshot");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            row.path.to_lowercase().contains("system32"),
+            "the row is System32 cmd.exe, got {}",
+            row.path
+        );
+        if token_is_elevated() {
+            println!(
+                "ssh session token is elevated admin, so write on System32 may hold; \
+                 flag={}",
+                row.file_user_writable
+            );
+        } else {
+            assert!(
+                !row.file_user_writable,
+                "System32 cmd.exe is not writable for a plain user token"
+            );
+        }
     }
 }

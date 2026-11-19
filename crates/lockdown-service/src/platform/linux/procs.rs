@@ -21,8 +21,10 @@ const PROC_DIR: &str = "/proc";
 const CHROME_BIN: &str = "/opt/google/chrome/chrome";
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
-/// Cache key of a SHA-256: (path, size, mtime seconds, mtime nanoseconds) (R38).
-type ShaKey = (String, u64, i64, i64);
+/// Cache key of a SHA-256: (path, size, mtime seconds, mtime nanoseconds, ctime seconds,
+/// ctime nanoseconds, inode) (R38, R43). A user can fake mtime, but not ctime or the inode,
+/// so an edited file changes one of them and the cache re-hashes.
+type ShaKey = (String, u64, i64, i64, i64, i64, u64);
 
 /// Linux side of the `Platform` trait. Production runs as root, so every uid's exe link is
 /// readable; a test user sees only its own processes.
@@ -34,8 +36,8 @@ pub struct LinuxPlatform {
 }
 
 impl LinuxPlatform {
-    /// SHA-256 of the file at `path`, cached by (path, size, mtime) so the second snapshot
-    /// does not read bytes again (R38).
+    /// SHA-256 of the file at `path`, cached by (path, size, mtime, ctime, inode) so the
+    /// second snapshot does not read bytes again while an edited file re-hashes (R38, R43).
     fn cached_sha256(&mut self, path: &Path) -> Option<String> {
         let meta = fs::metadata(path).ok()?;
         let key: ShaKey = (
@@ -43,6 +45,9 @@ impl LinuxPlatform {
             meta.size(),
             meta.mtime(),
             meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+            meta.ino(),
         );
         if let Some(hash) = self.sha_cache.get(&key) {
             return Some(hash.clone());
@@ -55,12 +60,20 @@ impl LinuxPlatform {
     /// One process row. None when /proc/<pid>/exe cannot be read: kernel threads have no exe,
     /// and without root the kernel hides other users' exe links (R39).
     fn one_process(&mut self, pid: u32) -> Option<ProcessInfo> {
-        let exe = fs::read_link(status_path(pid, "exe")).ok()?;
-        let path = exe.to_string_lossy().into_owned();
-        let name = exe
+        let exe_link = fs::read_link(status_path(pid, "exe")).ok()?;
+        // The kernel ends the exe link with " (deleted)" once the file is gone (RT1-06).
+        // Strip the suffix so path and name still match the entry, and read the SHA from
+        // the /proc link itself, which still serves the bytes of the deleted file.
+        let exe_target = exe_link.to_string_lossy().into_owned();
+        let deleted = exe_target.ends_with(" (deleted)");
+        let path = exe_target
+            .strip_suffix(" (deleted)")
+            .unwrap_or(&exe_target)
+            .to_owned();
+        let name = Path::new(&path)
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let (ppid, uid) = read_status(pid);
+        let (ppid, uid, gid) = read_status(pid);
         let cmdline: Vec<String> = fs::read(status_path(pid, "cmdline"))
             .map(|raw| {
                 raw.split(|&byte| byte == 0)
@@ -70,10 +83,34 @@ impl LinuxPlatform {
             })
             .unwrap_or_default();
         let file_stat = fs::metadata(&path).ok();
-        let file_user_writable = file_stat.as_ref().is_some_and(|meta| {
-            (meta.uid() == uid && meta.mode() & 0o200 != 0) || meta.mode() & 0o022 != 0
-        });
-        let sha256 = self.cached_sha256(&exe);
+        let file_user_writable = if deleted {
+            // A deleted exe is fully in the hands of whoever unlinked it: count it
+            // user-writable so an allowlist match still needs the sha (RT1-06).
+            true
+        } else {
+            file_stat.as_ref().is_some_and(|meta| {
+                let mode = meta.mode();
+                // The file itself: owner write bit for the real uid, the group or other
+                // write bit, or the group write bit when the process's gid matches.
+                (meta.uid() == uid && mode & 0o200 != 0)
+                    || mode & 0o022 != 0
+                    || (meta.gid() == gid && mode & 0o020 != 0)
+                    // Plus: the real uid may write the parent folder (R43).
+                    || Path::new(&path)
+                        .parent()
+                        .and_then(|folder| fs::metadata(folder).ok())
+                        .is_some_and(|folder| uid_may_write(&folder, uid, gid))
+            })
+        };
+        let sha256 = if deleted {
+            // The file is gone, but /proc/<pid>/exe still serves its bytes (RT1-06). Key
+            // the cache by the /proc path (unique for this process instance): the unlinked
+            // inode's size, mtime, ctime and inode cannot change, so the hash is read and
+            // computed once, not on every tick.
+            self.cached_sha256(status_path(pid, "exe").as_path())
+        } else {
+            self.cached_sha256(Path::new(&path))
+        };
         Some(ProcessInfo {
             pid,
             ppid,
@@ -90,14 +127,15 @@ impl LinuxPlatform {
     }
 }
 
-/// (PPid, real Uid) from /proc/<pid>/status. 0 for a field the file does not give.
-fn read_status(pid: u32) -> (u32, u32) {
+/// (PPid, real Uid, real Gid) from /proc/<pid>/status. 0 for a field the file does not give.
+fn read_status(pid: u32) -> (u32, u32, u32) {
     let text = match fs::read_to_string(status_path(pid, "status")) {
         Ok(text) => text,
-        Err(_) => return (0, 0),
+        Err(_) => return (0, 0, 0),
     };
     let mut ppid = 0;
     let mut uid = 0;
+    let mut gid = 0;
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("PPid:") {
             ppid = rest.trim().parse().unwrap_or(0);
@@ -107,9 +145,24 @@ fn read_status(pid: u32) -> (u32, u32) {
                 .next()
                 .and_then(|field| field.parse().ok())
                 .unwrap_or(0);
+        } else if let Some(rest) = line.strip_prefix("Gid:") {
+            gid = rest
+                .split_whitespace()
+                .next()
+                .and_then(|field| field.parse().ok())
+                .unwrap_or(0);
         }
     }
-    (ppid, uid)
+    (ppid, uid, gid)
+}
+
+/// POSIX "may this process write this": owner with the write bit for the real uid, the
+/// group write bit when the real gid matches, or the write bit for the others (R43).
+fn uid_may_write(meta: &fs::Metadata, uid: u32, gid: u32) -> bool {
+    let mode = meta.mode();
+    (meta.uid() == uid && mode & 0o200 != 0)
+        || (meta.gid() == gid && mode & 0o020 != 0)
+        || mode & 0o002 != 0
 }
 
 /// SHA-256 of the file in 128 KiB blocks; Chrome is about 200 MB, so it never sits in RAM (R38).
@@ -209,6 +262,8 @@ fn status_path(pid: u32, leaf: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::parent_id;
     use std::os::unix::process::ExitStatusExt;
     use std::process::{Child, Command, Stdio};
@@ -320,6 +375,144 @@ mod tests {
     }
 
     #[test]
+    fn r43_parent_dir_writable_counts() {
+        // R43: a file without write bits still counts as user-writable when the process's
+        // real uid may write the parent folder. The control notes the reverse: no write
+        // bit on the file or its folder means not user-writable.
+        let work = std::env::temp_dir().join(format!("lockdown-rtf2-dw-{}", std::process::id()));
+        fs::create_dir_all(&work).expect("the temp folder is creatable");
+        let bin = work.join("game");
+        fs::copy(sleep_bin(), &bin).expect("copying sleep works");
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o555)).expect("chmod works");
+        let mut child = Command::new(&bin)
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawning the copy works");
+        let mut platform = LinuxPlatform::default();
+        let row = find_process(&mut platform, child.id())
+            .expect("the owned copy must appear in the snapshot");
+        let _ = platform.kill(child.id());
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&work);
+        assert!(
+            row.file_user_writable,
+            "an executable in a folder the user may write counts as user-writable"
+        );
+
+        // Control: the same file, but in a folder with no write bit for anyone.
+        let work = std::env::temp_dir().join(format!("lockdown-rtf2-dn-{}", std::process::id()));
+        fs::create_dir_all(&work).expect("the temp folder is creatable");
+        let bin = work.join("game");
+        fs::copy(sleep_bin(), &bin).expect("copying sleep works");
+        // Sub-folder the uid may not write; the file inside gets no write bit either.
+        let sealed = work.join("sealed");
+        fs::create_dir_all(&sealed).expect("the sealed folder is creatable");
+        let sealed_bin = sealed.join("game-sealed");
+        fs::copy(sleep_bin(), &sealed_bin).expect("copying sleep works");
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o555)).expect("chmod works");
+        fs::set_permissions(&sealed_bin, fs::Permissions::from_mode(0o555)).expect("chmod works");
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o555)).expect("chmod works");
+        let mut child2 = Command::new(&sealed_bin)
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spinning the sealed copy works");
+        let row2 = find_process(&mut platform, child2.id())
+            .expect("the sealed copy must appear in the snapshot");
+        let _ = platform.kill(child2.id());
+        let _ = child2.wait();
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o755))
+            .expect("restoring the folder for cleanup");
+        let _ = fs::remove_dir_all(&work);
+        assert!(
+            !row2.file_user_writable,
+            "no write bit on the file or its folder means not user-writable"
+        );
+    }
+
+    /// Restore atime and mtime with utimensat, the way a user would hide an edit (RT1-04).
+    fn restore_file_times(path: &Path, atime: (i64, i64), mtime: (i64, i64)) {
+        let times = [
+            libc::timespec {
+                tv_sec: atime.0 as _,
+                tv_nsec: atime.1 as _,
+            },
+            libc::timespec {
+                tv_sec: mtime.0 as _,
+                tv_nsec: mtime.1 as _,
+            },
+        ];
+        let cpath = std::ffi::CString::new(path.to_string_lossy().into_owned())
+            .expect("a temp path turns into a C string");
+        // SAFETY: utimensat reads only the C path and the two timespecs on our stack.
+        let rc = unsafe { libc::utimensat(libc::AT_FDCWD, cpath.as_ptr(), times.as_ptr(), 0) };
+        assert_eq!(rc, 0, "utimensat restores the old file times");
+    }
+
+    #[test]
+    fn r43_cache_rehashes_after_ctime_change() {
+        // RT1-04: patch a temp copy in place and restore the mtime. A user can restore
+        // mtime, not ctime, so the (path, size, mtime, ctime, inode) key misses and the
+        // cache re-hashes instead of serving the old bytes' hash.
+        let work = std::env::temp_dir().join(format!("lockdown-rtf2-ct-{}", std::process::id()));
+        fs::create_dir_all(&work).expect("the temp folder is creatable");
+        let bin = work.join("game");
+        fs::copy(sleep_bin(), &bin).expect("copying sleep works");
+        let before_stat = fs::metadata(&bin).expect("the copy has metadata");
+        let atime = (before_stat.atime(), before_stat.atime_nsec());
+        let mtime = (before_stat.mtime(), before_stat.mtime_nsec());
+        let size = before_stat.len();
+
+        let mut platform = LinuxPlatform::default();
+        let before = platform.cached_sha256(&bin).expect("the first hash");
+        assert_eq!(
+            before,
+            sha256_file(&bin).expect("hashing works"),
+            "the first call hashes the current bytes"
+        );
+
+        // Edit one byte in place, then restore mtime and atime; ctime moves anyway.
+        let bytes = fs::read(&bin).expect("reading the copy works");
+        assert!(!bytes.is_empty(), "the copy has bytes to patch");
+        let flipped = [bytes[bytes.len() - 1] ^ 0xFF];
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .open(&bin)
+            .expect("opening the copy for write");
+        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(size - 1))
+            .expect("seeking to the last byte works");
+        file.write_all(&flipped).expect("the in-place edit writes");
+        drop(file);
+        restore_file_times(&bin, atime, mtime);
+
+        let after_stat = fs::metadata(&bin).expect("the edited copy has metadata");
+        assert_eq!(after_stat.size(), size, "an in-place edit keeps the size");
+        assert_eq!(
+            (after_stat.mtime(), after_stat.mtime_nsec()),
+            mtime,
+            "the mtime is restored to the nanosecond"
+        );
+        let after = platform
+            .cached_sha256(&bin)
+            .expect("the cache answers again");
+        assert_ne!(
+            after, before,
+            "an in-place edit re-hashes: ctime moved, mtime did not"
+        );
+        assert_eq!(
+            after,
+            sha256_file(&bin).expect("hashing the edited bytes"),
+            "the new hash matches the new bytes"
+        );
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
     fn r43_file_user_writable_flags() {
         let bin = sleep_bin();
         let work = std::env::temp_dir().join(format!("lockdown-t14-w{}", std::process::id()));
@@ -376,5 +569,57 @@ mod tests {
         assert!(!platform.kill(1));
         assert!(!platform.kill(u32::MAX));
         assert!(!platform.kill(i32::MAX as u32 + 1));
+    }
+
+    /// A copy of `sleep_bin` in its own temp folder, running, plus the folder path.
+    fn spawn_sleep_copy(tag: &str, name: &str) -> (PathBuf, Child, PathBuf) {
+        let work = std::env::temp_dir().join(format!("lockdown-{tag}-{}", std::process::id()));
+        fs::create_dir_all(&work).expect("the temp folder is creatable");
+        let bin = work.join(name);
+        fs::copy(sleep_bin(), &bin).expect("copying sleep works");
+        let child = Command::new(&bin)
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawning the copy works");
+        (work, child, bin)
+    }
+
+    #[test]
+    fn r02_deleted_exe_still_matched() {
+        // RT1-06: a running app whose exe is unlinked keeps the original path and name
+        // (strip the kernel's " (deleted)" suffix) and still reports the sha of its
+        // (deleted) bytes, so entry matching keeps working.
+        let (work, mut child, bin) = spawn_sleep_copy("rtf2-del", "game");
+        let expected_sha = sha256_file(&bin).expect("hashing works");
+        let mut platform = LinuxPlatform::default();
+        let live = find_process(&mut platform, child.id())
+            .expect("the spawned copy must appear in the snapshot");
+        assert_eq!(live.path, bin.to_string_lossy());
+        assert_eq!(live.name, "game");
+        assert_eq!(live.sha256, Some(expected_sha.clone()));
+
+        fs::remove_file(&bin).expect("unlinking the running exe works");
+        let gone = find_process(&mut platform, child.id())
+            .expect("the deleted-exe copy must still appear in the snapshot");
+        let _ = platform.kill(child.id());
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&work);
+
+        assert!(!gone.path.ends_with(" (deleted)"));
+        assert_eq!(
+            gone.path,
+            bin.to_string_lossy(),
+            "the path loses the deleted suffix"
+        );
+        assert_eq!(gone.name, "game");
+        assert_eq!(
+            gone.sha256,
+            Some(expected_sha),
+            "the sha comes from the deleted bytes"
+        );
+        assert!(gone.file_user_writable);
     }
 }
