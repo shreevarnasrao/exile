@@ -668,6 +668,7 @@ fn process_cmdline(handle: HANDLE) -> Vec<String> {
         )
     };
     if size == 0 {
+        eprintln!("[rtf5-probe] c2: NtQueryInformationProcess(60) size stayed 0");
         return Vec::new();
     }
     let mut buf = vec![0u8; size as usize];
@@ -693,6 +694,11 @@ fn process_cmdline(handle: HANDLE) -> Vec<String> {
         || ((head.Buffer as usize) < base)
         || ((head.Buffer as usize) + (head.Length as usize) > base + buf.len())
     {
+        eprintln!(
+            "[rtf5-probe] c3: words={words} head.Length={} buf={}",
+            head.Length,
+            buf.len()
+        );
         return Vec::new();
     }
     let line: Vec<u16> = unsafe { std::slice::from_raw_parts(head.Buffer, words) }.to_vec();
