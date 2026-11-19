@@ -343,6 +343,13 @@ impl AppVM {
         let allowance_min = last
             .and_then(|s| s.allowance_min)
             .map_or_else(|| "15".to_string(), |m| m.to_string());
+        // Start opens on the list the newest block used, else on the first list.
+        let start_index = state
+            .schedules
+            .iter()
+            .rev()
+            .find_map(|s| state.lists.iter().position(|l| l.id == s.list_id))
+            .unwrap_or(0);
         let now = now_millis();
         let (y, mo, d, _, tod) = ist::ist_parts(now);
         // The "Ends at" fields open 90 minutes after the start's now, so a quick schedule
@@ -355,8 +362,8 @@ impl AppVM {
             status: None,
             recent: Vec::new(),
             recent_index: 0,
-            list_index: 0,
-            start_index: 0,
+            list_index: start_index,
+            start_index,
             schedule_list_index: 0,
             sched_date: format!("{y:04}-{mo:02}-{d:02}"),
             sched_time: format!("{:02}:{:02}", tod / 3_600_000, (tod % 3_600_000) / 60_000),
@@ -1635,8 +1642,19 @@ impl AppVM {
             return Vec::new();
         };
         let now = st.trusted_now.unwrap_or_else(now_millis);
+        // One row per app: the engine keeps a row per process, and one app often starts
+        // several (the newest row is first, so it is the one kept).
+        let mut seen: Vec<&str> = Vec::new();
         st.recent_blocked
             .iter()
+            .filter(|b| {
+                if seen.contains(&b.path.as_str()) {
+                    false
+                } else {
+                    seen.push(&b.path);
+                    true
+                }
+            })
             .map(|b| {
                 let at = if b.at > 0 {
                     friendly(b.at, now, self.state.settings.use_24h)
@@ -2910,6 +2928,59 @@ mod tests {
             vm.message.as_deref(),
             Some("a block is active or scheduled, so this is locked")
         );
+    }
+
+    #[test]
+    fn ux_start_opens_on_the_list_used_last() {
+        let mut state = state_one_list();
+        let mut second = state.lists[0].clone();
+        second.id = "l2".into();
+        second.name = "Games".into();
+        state.lists.push(second);
+        state.schedules.push(Schedule {
+            id: "s9".into(),
+            list_id: "l2".into(),
+            start: 1_000,
+            end: EndRule::At { end: 2_000 },
+            repeat: None,
+            breaks: None,
+            test_mode: false,
+            cancelled: false,
+            allowance_min: None,
+        });
+        let vm = AppVM::new(Box::new(FakeBackend::default()), state);
+        assert_eq!(vm.start_index, 1);
+        assert_eq!(vm.list_index, 1);
+        let vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        assert_eq!(vm.start_index, 0, "no block yet: the first list");
+    }
+
+    #[test]
+    fn ux_recently_blocked_shows_one_row_per_app() {
+        let mut vm = vm_with_time(state_one_list());
+        let row = |name: &str, path: &str, at| lockdown_core::ipc::BlockedApp {
+            name: name.into(),
+            path: path.into(),
+            at,
+        };
+        {
+            let fake = vm
+                .backend
+                .as_any_mut()
+                .downcast_mut::<FakeBackend>()
+                .unwrap();
+            fake.blocked = vec![
+                row("Notepad.exe", "C:/n/Notepad.exe", 3_000),
+                row("Notepad.exe", "C:/n/Notepad.exe", 2_000),
+                row("game.exe", "C:/g/game.exe", 1_500),
+                row("Notepad.exe", "C:/n/Notepad.exe", 1_000),
+            ];
+        }
+        vm.refresh();
+        let rows = vm.blocked_rows();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, "Notepad");
+        assert_eq!(rows[1].0, "Game");
     }
 
     #[test]

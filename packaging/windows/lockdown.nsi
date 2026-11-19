@@ -153,6 +153,8 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Lockdown\Lockdown control (lockdownctl).lnk"
   Delete "$SMPROGRAMS\Lockdown\Uninstall Lockdown.lnk"
   RMDir "$SMPROGRAMS\Lockdown"
+  ; The notification name the window registered for this user.
+  DeleteRegKey HKCU "Software\Classes\AppUserModelId\Lockdown.App"
   Delete "$INSTDIR\uninstall.exe"
   Delete "$INSTDIR\lockdownctl.exe"
   Delete "$INSTDIR\lockdownd.exe"
