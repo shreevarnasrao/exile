@@ -67,6 +67,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW,
 };
 
+/// RTF5: how many arguments after argv[0] are read for named files.
+const MAX_ARG_ARGS: usize = 16;
+/// RTF5: how many arg files one process reports at most.
+const MAX_ARG_FILES: usize = 8;
+/// RTF5: only a file of at most 32 MiB is hashed; a bigger one keeps `sha256: None`.
+const MAX_ARG_HASH_BYTES: u64 = 32 * 1024 * 1024;
+
 /// PE names and SHA-256 for one file, from a blizzard of version-resource reads, plus
 /// the `file_user_writable` answer computed for the process that this entry served (R43).
 #[derive(Clone, Debug, Default)]
@@ -942,9 +949,8 @@ unsafe extern "system" fn minimize_windows(hwnd: HWND, lparam: LPARAM) -> i32 {
 /// PROCESS_QUERY_INFORMATION | PROCESS_VM_READ handle, NtQueryInformationProcess with
 /// ProcessBasicInformation, then ReadProcessMemory of the PEB's ProcessParameters
 /// pointer (x64 offset 0x20) and of the CURDIR's DosPath UNICODE_STRING (x64 offset
-/// 0x38 in RTL_USER_PROCESS_PARAMETERS). Read once per (pid, creation time), like the
-/// cmdline cache; `None` when Windows does not answer.
-fn read_process_cwd(pid: u32, creation: u64) -> Option<String> {
+/// 0x38 in RTL_USER_PROCESS_PARAMETERS). `None` when Windows does not answer.
+fn read_process_cwd(pid: u32) -> Option<String> {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
         if process.is_null() || process == INVALID_HANDLE_VALUE {
@@ -1028,6 +1034,26 @@ struct ProcessBasicInformation_block {
 fn is_absolute_windows(path: &str) -> bool {
     let bytes = path.as_bytes();
     (bytes.len() >= 2 && bytes[1] == b':') || path.starts_with("\\\\") || path.starts_with('\\')
+}
+
+/// The value an option argument carries: for `--name=value` or `-X=value` the part
+/// after the first `=`, otherwise the argument itself. Surrounding quotes come off.
+fn arg_value_of(arg: &str) -> String {
+    let value = match arg.find('=') {
+        // Only an option-looking argument (--name=v, -X=v) hands over its value; a
+        // plain argument keeps its `=` characters.
+        Some(i) if arg.starts_with('-') && i > 0 => arg[i + 1..].to_string(),
+        _ => arg.to_string(),
+    };
+    let trimmed = value.trim();
+    if trimmed.len() >= 2
+        && (trimmed.starts_with('"') && trimmed.ends_with('"')
+            || trimmed.starts_with('\'') && trimmed.ends_with('\''))
+    {
+        trimmed[1..trimmed.len() - 1].to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// Path compare, case-insensitive on Windows and exact on Linux.
