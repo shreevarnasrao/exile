@@ -1373,11 +1373,18 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(500));
         let pid = child.id();
         let mut platform = WinPlatform::new();
-        let row = platform
-            .snapshot()
-            .into_iter()
+        let snap = platform.snapshot();
+        let row = snap
+            .iter()
             .find(|p| p.pid == pid)
-            .expect("cmd.exe child is in the snapshot");
+            .unwrap_or_else(|| {
+                let pids: Vec<u32> = snap.iter().map(|p| p.pid).take(20).collect();
+                panic!(
+                    "cmd.exe child {pid} not in snapshot ({} rows): first pids {:?}",
+                    snap.len(),
+                    pids
+                )
+            });
         let _ = child.kill();
         let _ = child.wait();
         let _ = std::fs::remove_dir_all(&dir);
