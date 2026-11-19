@@ -97,3 +97,9 @@ A blocked script (`.sh`, `.bat`, `.ps1`, `.py` and so on) runs inside its host (
 - A changed copy of a blocked app (one byte patched, renamed) is a different program. A block list cannot catch it on Linux, and on Windows only when it keeps its PE names. Allow lists are the strong mode; the user guide says so.
 - On a computer with several local users, another user can read the status, and while no block is active or scheduled can change settings. While locked, every user can only make things stricter. Lockdown is built for one-person computers.
 - An admin or root user can stop or remove anything (unchanged).
+
+## 19 Nov 2026: known limits after red-team pass 2
+
+- A script whose text is piped into a shell (`bash -c "$(cat game.sh)"`, `bash < game.sh`) has no file name on the command line, so Lockdown cannot see which script runs. To block scripts, put the shell or interpreter itself on the block list, or use an allow list. The user guide says so.
+- Lockdown checks running processes every 500 ms while a block is active. A process that starts and ends inside one check can finish. A desktop app gives no real use in that time; a kernel hook would be needed to close the gap, and a kernel driver is out of scope.
+- Fixed in pass 2: a blocked app started through the Linux program loader (`ld-linux`) and a renamed copy of a shell or interpreter are now caught (RT2-01, RT2-03).

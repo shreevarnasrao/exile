@@ -95,11 +95,9 @@ impl LinuxPlatform {
                 (meta.uid() == uid && mode & 0o200 != 0)
                     || mode & 0o022 != 0
                     || (meta.gid() == gid && mode & 0o020 != 0)
-                    // Plus: the real uid may write the parent folder (R43).
-                    || Path::new(&path)
-                        .parent()
-                        .and_then(|folder| fs::metadata(folder).ok())
-                        .is_some_and(|folder| uid_may_write(&folder, uid, gid))
+                    // Plus: the real uid may write the exe's folder, or rename
+                    // one higher up the chain into a new home for the exe (R43).
+                    || ancestor_writable(Path::new(&path), uid, gid)
             })
         };
         let sha256 = if deleted {
@@ -163,6 +161,32 @@ fn uid_may_write(meta: &fs::Metadata, uid: u32, gid: u32) -> bool {
     (meta.uid() == uid && mode & 0o200 != 0)
         || (meta.gid() == gid && mode & 0o020 != 0)
         || mode & 0o002 != 0
+}
+
+/// R43: may the process user write or replace any folder in the chain above `path`?
+/// Each ancestor answers by the same owner/group/other w-bit rule as the parent check;
+/// a sticky ancestor counts only when the user also owns the child folder below it,
+/// because the sticky bit takes the rename of other people's children away (R43).
+fn ancestor_writable(path: &Path, uid: u32, gid: u32) -> bool {
+    let mut child = path;
+    for folder in path.ancestors().skip(1) {
+        let meta = match fs::metadata(folder) {
+            Ok(meta) => meta,
+            Err(_) => {
+                child = folder;
+                continue;
+            }
+        };
+        // A sticky folder such as /tmp hands rename power only over entries the
+        // user owns, so it counts only when the user also owns the folder entry
+        // below it (R43).
+        let owned_below = fs::metadata(child).is_ok_and(|child| child.uid() == uid);
+        if uid_may_write(&meta, uid, gid) && (meta.mode() & 0o1000 == 0 || owned_below) {
+            return true;
+        }
+        child = folder;
+    }
+    false
 }
 
 /// SHA-256 of the file in 128 KiB blocks; Chrome is about 200 MB, so it never sits in RAM (R38).
@@ -277,14 +301,26 @@ mod tests {
         }
     }
 
+    /// Runs `bin 30`. Another test thread may fork while a fresh copy is still open
+    /// for writing; that child holds the fd until it execs, so exec of the copy gets
+    /// ETXTBSY for a moment. Retry that error only.
     fn spawn_sleep(bin: &Path) -> Child {
-        Command::new(bin)
-            .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawning sleep works on the test machine")
+        let mut tries = 0;
+        loop {
+            match Command::new(bin)
+                .arg("30")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 100 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                other => return other.expect("spawning sleep works on the test machine"),
+            }
+        }
     }
 
     fn find_process(platform: &mut LinuxPlatform, pid: u32) -> Option<ProcessInfo> {
@@ -384,13 +420,7 @@ mod tests {
         let bin = work.join("game");
         fs::copy(sleep_bin(), &bin).expect("copying sleep works");
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o555)).expect("chmod works");
-        let mut child = Command::new(&bin)
-            .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawning the copy works");
+        let mut child = spawn_sleep(&bin);
         let mut platform = LinuxPlatform::default();
         let row = find_process(&mut platform, child.id())
             .expect("the owned copy must appear in the snapshot");
@@ -402,19 +432,23 @@ mod tests {
             "an executable in a folder the user may write counts as user-writable"
         );
 
-        // Control: the same file, but in a folder with no write bit for anyone.
+        // Control: the same file, but in a chain with no write bit for the user
+        // anywhere above it. The folders are made root-owned with sudo, because a
+        // user-created temp folder is itself a user-owned ancestor; in a sticky
+        // folder such as /tmp the walk counts only entries the user owns (R43).
         let work = std::env::temp_dir().join(format!("lockdown-rtf2-dn-{}", std::process::id()));
-        fs::create_dir_all(&work).expect("the temp folder is creatable");
-        let bin = work.join("game");
-        fs::copy(sleep_bin(), &bin).expect("copying sleep works");
+        run_sudo(&["mkdir", "-p", &work.to_string_lossy()]);
         // Sub-folder the uid may not write; the file inside gets no write bit either.
         let sealed = work.join("sealed");
-        fs::create_dir_all(&sealed).expect("the sealed folder is creatable");
+        run_sudo(&["mkdir", "-p", &sealed.to_string_lossy()]);
         let sealed_bin = sealed.join("game-sealed");
-        fs::copy(sleep_bin(), &sealed_bin).expect("copying sleep works");
-        fs::set_permissions(&bin, fs::Permissions::from_mode(0o555)).expect("chmod works");
-        fs::set_permissions(&sealed_bin, fs::Permissions::from_mode(0o555)).expect("chmod works");
-        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o555)).expect("chmod works");
+        run_sudo(&[
+            "cp",
+            &sleep_bin().to_string_lossy(),
+            &sealed_bin.to_string_lossy(),
+        ]);
+        run_sudo(&["chmod", "555", &sealed_bin.to_string_lossy()]);
+        run_sudo(&["chmod", "555", &sealed.to_string_lossy()]);
         let mut child2 = Command::new(&sealed_bin)
             .arg("30")
             .stdin(Stdio::null())
@@ -426,12 +460,10 @@ mod tests {
             .expect("the sealed copy must appear in the snapshot");
         let _ = platform.kill(child2.id());
         let _ = child2.wait();
-        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o755))
-            .expect("restoring the folder for cleanup");
-        let _ = fs::remove_dir_all(&work);
+        run_sudo(&["rm", "-rf", &work.to_string_lossy()]);
         assert!(
             !row2.file_user_writable,
-            "no write bit on the file or its folder means not user-writable"
+            "no writable bit on the file, its folder, or any ancestor means not user-writable"
         );
     }
 
@@ -577,13 +609,7 @@ mod tests {
         fs::create_dir_all(&work).expect("the temp folder is creatable");
         let bin = work.join(name);
         fs::copy(sleep_bin(), &bin).expect("copying sleep works");
-        let child = Command::new(&bin)
-            .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawning the copy works");
+        let child = spawn_sleep(&bin);
         (work, child, bin)
     }
 
@@ -621,5 +647,80 @@ mod tests {
             "the sha comes from the deleted bytes"
         );
         assert!(gone.file_user_writable);
+    }
+
+    /// R43: an exe in a root-owned folder inside a user-owned temp folder counts
+    /// as user-writable, because the user can rename a folder they own above it
+    /// and put a new one in its place; the control in a fully root-owned chain
+    /// has no user-owned ancestor and does not count.
+    #[test]
+    fn r43_writable_ancestor_counts() {
+        let work = std::env::temp_dir().join(format!("lockdown-rtf3-up-{}", std::process::id()));
+        fs::create_dir_all(&work).expect("the temp folder is creatable");
+        let locked = work.join("locked");
+        run_sudo(&["mkdir", "-p", &locked.to_string_lossy()]);
+        run_sudo(&[
+            "cp",
+            &sleep_bin().to_string_lossy(),
+            &locked.join("game").to_string_lossy(),
+        ]);
+        run_sudo(&["chmod", "555", &locked.join("game").to_string_lossy()]);
+        std::thread::sleep(Duration::from_millis(300));
+        let mut child = Command::new(locked.join("game"))
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawning the moved copy works");
+        let row = find_process(&mut LinuxPlatform::default(), child.id())
+            .expect("the moved copy must appear in the snapshot");
+        assert!(
+            row.file_user_writable,
+            "an exe under a user-owned temp folder counts as user-writable (R43)"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+
+        let sealed =
+            Path::new("/usr/local").join(format!("lockdown-rtf3-seal-{}", std::process::id()));
+        run_sudo(&["mkdir", "-p", &sealed.to_string_lossy()]);
+        run_sudo(&[
+            "cp",
+            &sleep_bin().to_string_lossy(),
+            &sealed.join("game").to_string_lossy(),
+        ]);
+        run_sudo(&["chmod", "555", &sealed.join("game").to_string_lossy()]);
+        let mut child2 = Command::new(sealed.join("game"))
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawning the sealed copy works");
+        let row2 = find_process(&mut LinuxPlatform::default(), child2.id())
+            .expect("the sealed copy must appear in the snapshot");
+        assert!(
+            !row2.file_user_writable,
+            "an exe in a chain that is root-owned to the top is not user-writable (R43)"
+        );
+        let _ = child2.kill();
+        let _ = child2.wait();
+        run_sudo(&[
+            "rm",
+            "-rf",
+            &work.to_string_lossy(),
+            &sealed.to_string_lossy(),
+        ]);
+    }
+
+    /// A sudo runner for fixture setup; fails the test loudly when sudo cannot run.
+    fn run_sudo(args: &[&str]) {
+        let status = Command::new("sudo")
+            .arg("-n")
+            .args(args)
+            .status()
+            .expect("sudo runs on the test machine");
+        assert!(status.success(), "sudo -n {} failed", args.join(" "));
     }
 }
