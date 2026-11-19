@@ -628,16 +628,34 @@ mod tests {
         let other = r"C:\Program Files\LockdownOther";
         // The UI exe counts when it is inside the folder, in any letter case; a forward
         // slash is the same separator.
-        assert!(path_in_folder(r"C:\Program Files\Lockdown\lockdown.exe", folder));
-        assert!(path_in_folder(r"c:/program files/LOCKDOWN/lockdown.exe", folder));
+        assert!(path_in_folder(
+            r"C:\Program Files\Lockdown\lockdown.exe",
+            folder
+        ));
+        assert!(path_in_folder(
+            r"c:/program files/LOCKDOWN/lockdown.exe",
+            folder
+        ));
         // A path that only starts with the folder text, with no separator after it,
         // never counts (RT5W-04).
-        assert!(!path_in_folder(r"C:\Program Files\Lockdown-Evil\lockdown.exe", folder));
-        assert!(!path_in_folder(r"C:\Program Files\LockdownX\lockdown.exe", folder));
+        assert!(!path_in_folder(
+            r"C:\Program Files\Lockdown-Evil\lockdown.exe",
+            folder
+        ));
+        assert!(!path_in_folder(
+            r"C:\Program Files\LockdownX\lockdown.exe",
+            folder
+        ));
         assert!(!path_in_folder(folder, folder));
         // Another folder keeps its own exe to itself.
-        assert!(path_in_folder(r"C:\Program Files\LockdownOther\lockdown.exe", other));
-        assert!(!path_in_folder(r"C:\Program Files\Lockdown\lockdown.exe", other));
+        assert!(path_in_folder(
+            r"C:\Program Files\LockdownOther\lockdown.exe",
+            other
+        ));
+        assert!(!path_in_folder(
+            r"C:\Program Files\Lockdown\lockdown.exe",
+            other
+        ));
     }
 
     #[test]

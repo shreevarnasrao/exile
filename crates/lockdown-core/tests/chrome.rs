@@ -182,7 +182,11 @@ fn rt5w06_chrome_allowed_needs_sha_when_user_writable() {
     let mut linux_running = proc(linux_path, "chrome");
     linux_running.file_user_writable = true;
     linux_running.sha256 = Some("c".repeat(64));
-    assert!(!chrome_is_allowed(&linux_running, &linux_allowed, Os::Linux));
+    assert!(!chrome_is_allowed(
+        &linux_running,
+        &linux_allowed,
+        Os::Linux
+    ));
     linux_running.sha256 = Some(SHA_UPPER.to_lowercase());
     assert!(chrome_is_allowed(&linux_running, &linux_allowed, Os::Linux));
 
