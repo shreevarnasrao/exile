@@ -15,9 +15,15 @@ fn read(rel: &str) -> String {
 #[test]
 fn r48_ci_scripts() {
     let linux = read("scripts/ci-linux-inner.sh");
-    assert!(linux.contains("PASS $tests_passed tests"), "Linux CI prints PASS <n> tests");
+    assert!(
+        linux.contains("PASS $tests_passed tests"),
+        "Linux CI prints PASS <n> tests"
+    );
     assert!(linux.contains("FAIL "), "Linux CI prints FAIL <step>");
-    assert!(read("scripts/ci-linux.sh").contains("vm-run.sh"), "Linux CI runs on a test VM");
+    assert!(
+        read("scripts/ci-linux.sh").contains("vm-run.sh"),
+        "Linux CI runs on a test VM"
+    );
     let windows = read("scripts/ci-windows.ps1");
     assert!(windows.contains("PASS $tests_passed tests"));
     assert!(windows.contains("FAIL $r"));
