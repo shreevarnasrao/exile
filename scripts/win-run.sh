@@ -28,7 +28,7 @@ if (-not (Test-Path .git)) { git init -q . }
 git fetch -q -f 'C:\\lockdown-ci\\bundles\\$safe.bundle' '+refs/heads/*:refs/remotes/b/*'; if (\$LASTEXITCODE) { exit 70 }
 \$ref = (git for-each-ref --format='%(refname)' refs/remotes/b | Select-Object -First 1)
 git checkout -q -f --detach \$ref; git clean -qfdx -e target
-\$env:CARGO_TARGET_DIR=\"\$d\\target\"; \$env:CARGO_TERM_COLOR='never'; \$env:CARGO_BUILD_JOBS='8'
+\$env:CARGO_TARGET_DIR=\"\$d\\target\"; \$env:CARGO_TERM_COLOR='never'; \$env:CARGO_BUILD_JOBS='11'
 & { $cmd }
 exit \$LASTEXITCODE"
 b64=$(printf '%s' "$ps" | iconv -t UTF-16LE | base64 -w0)

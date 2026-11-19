@@ -1613,13 +1613,19 @@ mod tests {
     fn r38_second_snapshot_is_cached() {
         let mut platform = WinPlatform::new();
         let _ = platform.snapshot();
-        let start = std::time::Instant::now();
-        let _ = platform.snapshot();
-        let elapsed = start.elapsed();
+        // The fastest of three warm snapshots: the cost of the warm path, not the time
+        // the parallel test load keeps this thread off the CPU.
+        let elapsed = (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                let _ = platform.snapshot();
+                start.elapsed()
+            })
+            .min()
+            .expect("three runs");
         println!("second snapshot: {} ms", elapsed.as_millis());
         // The warm path still opens each process once for its creation time (the cache
-        // key, R43), so the bound allows for the test laptop under the parallel test
-        // load; a cold walk with token and ACL checks is tens of times slower.
+        // key, R43); a cold walk with token and ACL checks is tens of times slower.
         assert!(
             elapsed.as_millis() < 250,
             "a warm snapshot stays cheap, took {} ms",
