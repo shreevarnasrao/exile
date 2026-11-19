@@ -1550,8 +1550,7 @@ mod tests {
             println!("not elevated: SeDebugPrivilege is not in the token; enable assert skipped");
             return;
         }
-        enable_privilege("SeDebugPrivilege")
-            .expect("an elevated token enables SeDebugPrivilege");
+        enable_privilege("SeDebugPrivilege").expect("an elevated token enables SeDebugPrivilege");
     }
 
     #[test]

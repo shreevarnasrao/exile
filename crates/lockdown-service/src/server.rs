@@ -7,9 +7,9 @@
 
 use lockdown_core::ipc::{Request, Response, PROTOCOL};
 use lockdown_core::lock::{self, Change};
+use lockdown_core::matching::path_eq;
 #[cfg(feature = "dev-escape")]
 use lockdown_core::model::Millis;
-use lockdown_core::matching::path_eq;
 use lockdown_core::model::{AppEntry, EndRule, ListKind, Os, ProcessInfo};
 use lockdown_core::policy::{decide, Verdict};
 
@@ -626,7 +626,11 @@ mod tests {
             Response::Ok
         );
         let stored = &e.state.lists[0].apps[0];
-        assert_eq!(stored.path, file.display().to_string(), "the given path stays");
+        assert_eq!(
+            stored.path,
+            file.display().to_string(),
+            "the given path stays"
+        );
         assert_eq!(stored.name, "kg.exe", "the given name stays");
         assert_eq!(stored.sha256.as_deref(), Some(sha_of(&file).as_str()));
         assert_eq!(
@@ -664,7 +668,10 @@ mod tests {
         let friend = tmp.path().join("friend.exe");
         std::fs::write(&friend, b"friend bytes").expect("written");
         let mut updated = block_list("lb", &[]);
-        updated.apps = vec![entry_for(&game, "game.exe"), entry_for(&friend, "friend.exe")];
+        updated.apps = vec![
+            entry_for(&game, "game.exe"),
+            entry_for(&friend, "friend.exe"),
+        ];
 
         // Before the fix the hash-less carried entry failed the whole-entry stricter check
         // (Locked); keeping the stored entry at its path is what lets a real edit through.
@@ -683,7 +690,10 @@ mod tests {
             .iter()
             .find(|l| l.id == "lb")
             .expect("the list is stored");
-        assert_eq!(now_stored.apps[0], stored, "the stored entry stays unchanged");
+        assert_eq!(
+            now_stored.apps[0], stored,
+            "the stored entry stays unchanged"
+        );
         assert_eq!(
             now_stored.apps[1].sha256.as_deref(),
             Some(sha_of(&friend).as_str()),
