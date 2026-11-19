@@ -858,3 +858,42 @@ fn r30_multiprocess_and_no_window() {
         allow_entry_matches(&e, &bash_no_window, LIN)
     );
 }
+
+/// RT6W-04: a blocklist entry groups the helpers in its private folder, like the allow
+/// side groups them (R30) — but in the safe direction: any process under the entry's
+/// folder is blocked, including one whose file the user can write.
+#[test]
+fn rt6w_04_block_side_groups_folder() {
+    // A helper in the entry's folder or under it is blocked with the app.
+    let e = entry("C:\\Games\\X\\game.exe");
+    assert!(block_entry_matches(
+        &e,
+        &proc("C:\\Games\\X\\bin\\shipping.exe"),
+        WIN,
+        &[]
+    ));
+    assert!(block_entry_matches(&e, &proc("C:\\Games\\X\\helper.exe"), WIN, &[]));
+    // Unlike the allow side, the block side does not skip user-writable helpers.
+    assert!(block_entry_matches(
+        &e,
+        &writable(proc("C:\\Games\\X\\helper.exe")),
+        WIN,
+        &[]
+    ));
+    // An app in another tree is untouched.
+    assert!(!block_entry_matches(&e, &proc("C:\\Windows\\notepad.exe"), WIN, &[]));
+    // The entry's own path still matches (rule a) with or without the new rule.
+    assert!(block_entry_matches(&e, &proc("C:\\Games\\X\\game.exe"), WIN, &[]));
+
+    // A shared folder does not group, so Downloads stays per-exact-exe.
+    let dl = entry("C:\\Users\\me\\Downloads\\game.exe");
+    assert!(!block_entry_matches(&dl, &proc("C:\\Users\\me\\Downloads\\other.exe"), WIN, &[]));
+
+    // Linux: /opt/game groups a helper under it (/, /opt itself stay shared).
+    let lin = entry("/opt/game/game");
+    assert!(block_entry_matches(&lin, &proc("/opt/game/bin/helper"), LIN, &[]));
+    assert!(!block_entry_matches(&lin, &proc("/opt/other/game"), LIN, &[]));
+    // /usr/bin is shared: foo does not block bar.
+    let usr = entry("/usr/bin/foo");
+    assert!(!block_entry_matches(&usr, &proc("/usr/bin/bar"), LIN, &[]));
+}
