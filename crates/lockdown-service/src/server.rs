@@ -106,7 +106,9 @@ fn restart_app<P: Platform>(e: &Engine<P>, entry: AppEntry) -> Response {
     }
 }
 
-/// R35: on a tampered state only changes that add blocking pass.
+/// R35: on a tampered state only changes that add blocking pass. RT7L-03 (R31): ending a
+/// test-mode block is not a loosening — a test block ends by itself at its 10-minute
+/// deadline, and the lock still refuses a CancelTest for anything that is not a test.
 fn allowed_while_tampered(change: &Change) -> bool {
     matches!(
         change,
@@ -114,6 +116,7 @@ fn allowed_while_tampered(change: &Change) -> bool {
             | Change::AddSchedule { .. }
             | Change::StartNow { .. }
             | Change::StartTest { .. }
+            | Change::CancelTest { .. }
     )
 }
 
