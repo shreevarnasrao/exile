@@ -113,3 +113,10 @@ A blocked script (`.sh`, `.bat`, `.ps1`, `.py` and so on) runs inside its host (
 - Files named on a command line are read only while a block can act, and option words are skipped, so an idle computer pays nothing for this rule.
 - Known limit: on Windows the hash of a named file is cached by path, size and change time. A user who rewrites a file in place to the same size and sets its time back keeps the old hash; the path and name checks still apply.
 - Still a known limit: script text piped into a shell (pass 2).
+
+## 19 Nov 2026: red-team passes 4 and 5, and the limit for hidden scripts
+
+- Passes 4 and 5 beat the pass 3 rule in new ways: a copy of a blocked script over 32 MiB (RT4L-01), and an interpreter pointed at the blocked file through an environment variable such as `BASH_ENV` or `PYTHONSTARTUP` (RT4L-02). Pass 4 on Windows also found three ways to hide the file from the argument scan (RTF7 fixed them).
+- Fix (RTF8): a block entry now records its file size. A named file is hashed when its size equals the size of a blocked entry, with no size cap. An entry added before RTF8 has no size, so named files up to 32 MiB are hashed for it, as before. The service also reads these environment variables of each process as extra arguments: BASH_ENV, ENV, PYTHONSTARTUP, PYTHONPATH, NODE_OPTIONS, PERL5OPT, PERL5LIB, RUBYOPT and RUBYLIB.
+- Decision: hiding a script from an allowed interpreter in another way is a known limit. Examples are a file descriptor, standard input, text passed to `eval`, an import by module name, or the interpreter's own config file. Each new trick would need one more special case, and there is no end to them.
+- How to block scripts for certain: put the interpreter itself on the block list, or use an allow list. The user guide says so.
