@@ -8,6 +8,7 @@ ST=/var/lib/lockdown-test/rt2p-state
 RUN=/var/lib/lockdown-test/rt2p-run
 HERE=$(cd "$(dirname "$0")" && pwd)
 
+sudo install -d -o "$USER" /var/lib/lockdown-test 2>/dev/null || true
 rm -rf "$FX" "$ST" "$RUN"; mkdir -p "$FX"
 cp /bin/sleep "$FX/game"
 printf '#!/bin/sh\ntouch %s/ran-by-script\n' "$FX" > "$FX/script.sh"
