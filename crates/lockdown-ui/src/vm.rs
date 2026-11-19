@@ -51,6 +51,15 @@ pub const TABS: [(Tab, &str); 7] = [
     (Tab::Status, "Status"),
 ];
 
+/// One line of the Status tab's notices (R14): its words, when it last came, and how many
+/// times in a row it came.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub at: Millis,
+    pub text: String,
+    pub count: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Settings,
@@ -298,7 +307,7 @@ pub struct AppVM {
     /// The last date of the repeat as YYYY-MM-DD (R46). The default is 4 weeks from today.
     pub repeat_until: String,
     /// The notice lines of this session (R14), oldest first; the Status tab shows them.
-    pub notice_lines: Vec<String>,
+    pub notice_lines: Vec<Notice>,
     /// True when the last backend call failed (R37): the window keeps working and shows it.
     pub service_down: bool,
     /// The apps of the enforcing allow lists (R32): label and entry, in status order.
@@ -626,13 +635,49 @@ impl AppVM {
     /// One notice line (R14): an OS notification and a line in the Status tab. The tab keeps
     /// the last lines, oldest first.
     pub fn push_notice(&mut self, line: String) {
+        let at = now_millis();
+        // The same line again (an app that keeps starting) counts up on its row; the OS shows
+        // it again only after a quiet minute, so a relaunch loop is not a flood.
+        if let Some(last) = self.notice_lines.last_mut() {
+            if last.text == line {
+                let quiet = at - last.at >= 60_000;
+                last.count += 1;
+                last.at = at;
+                if self.os_notices && quiet {
+                    crate::notices::show_os_notice(&line);
+                }
+                return;
+            }
+        }
         if self.os_notices {
             crate::notices::show_os_notice(&line);
         }
-        self.notice_lines.push(line);
+        self.notice_lines.push(Notice {
+            at,
+            text: line,
+            count: 1,
+        });
         if self.notice_lines.len() > 8 {
             self.notice_lines.remove(0);
         }
+    }
+
+    /// The Status tab's notice rows, newest first: the words (with the repeat count) and the
+    /// clock time of the newest one.
+    pub fn notice_rows(&self) -> Vec<(String, String)> {
+        let use_24h = self.state.settings.use_24h;
+        self.notice_lines
+            .iter()
+            .rev()
+            .map(|n| {
+                let text = if n.count > 1 {
+                    format!("{} ({} times)", n.text, n.count)
+                } else {
+                    n.text.clone()
+                };
+                (text, crate::backend::ist_clock_words(n.at, use_24h))
+            })
+            .collect()
     }
 
     // ---- Settings (R10 to R14): the switches ride one UpdateSettings, sent from the window ----
@@ -3038,6 +3083,20 @@ mod tests {
         assert_eq!(app_label("SystemSettings.exe"), "Windows Settings");
         assert_eq!(app_label("taskmgr.exe"), "Task Manager");
         assert_eq!(app_label("notepad.exe"), "Notepad");
+    }
+
+    #[test]
+    fn ux_repeated_notices_count_up_on_one_row() {
+        let mut vm = vm_with_time(state_one_list());
+        vm.push_notice("Blocked Notepad".into());
+        vm.push_notice("Blocked Notepad".into());
+        vm.push_notice("Blocked Notepad".into());
+        vm.push_notice("Block ended: Coding".into());
+        let rows = vm.notice_rows();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, "Block ended: Coding", "newest first");
+        assert_eq!(rows[1].0, "Blocked Notepad (3 times)");
+        assert!(!rows[1].1.is_empty(), "each row has its time");
     }
 
     #[test]

@@ -576,7 +576,16 @@ fn store(app: &App, ui: &LockdownUI) {
     ))));
 
     // Status tab: the banners (R35, R22), the active blocks as rows, the trusted time (R14).
-    ui.set_notice_text(vm.notice_lines.join("\n").into());
+    ui.set_notice_rows(ModelRc::from(Rc::new(VecModel::from(
+        vm.notice_rows()
+            .into_iter()
+            .map(|(text, at)| BlockedRow {
+                name: text.into(),
+                path: SharedString::new(),
+                at: at.into(),
+            })
+            .collect::<Vec<BlockedRow>>(),
+    ))));
     // The apps the enforcing allow lists froze, each with a Restart button (R32).
     ui.set_enforcing_apps(ModelRc::from(Rc::new(VecModel::from(
         vm.enforcing_apps

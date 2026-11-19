@@ -549,7 +549,7 @@ export component LockdownUI inherits Window {
     in-out property <StatusRow> status-row;
     in-out property <[BlockRow]> block-rows;
     in-out property <[string]> scheduled-next;
-    in-out property <string> notice-text;
+    in-out property <[BlockedRow]> notice-rows;
     in-out property <[string]> enforcing-apps;
     in-out property <[AllowRow]> allow-rows;
     in-out property <[BlockedRow]> blocked-rows;
@@ -753,6 +753,8 @@ export component LockdownUI inherits Window {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: 20px;
+                // A readable column: a wide window keeps the page at most 900 px wide.
+                padding-right: max(20px, root.width - 213px - 900px);
                 spacing: 12px;
                 PageTitle { text: "Settings"; }
                 if root.service-locked: Banner {
@@ -1051,7 +1053,7 @@ export component LockdownUI inherits Window {
                     }
                     if !root.new-list-open && root.lists.length > 0: Card {
                         Heading { text: "Share the list"; }
-                        Muted { text: "Save the list as a file, or load a list from a file."; }
+                        Muted { text: "Save this list to a file, or load one."; }
                         if !root.has-dialogs: LineEdit {
                             text <=> root.io-path;
                             placeholder-text: "path to the list file";
@@ -1083,9 +1085,11 @@ export component LockdownUI inherits Window {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: 20px;
+                // A readable column: a wide window keeps the page at most 900 px wide.
+                padding-right: max(20px, root.width - 213px - 900px);
                 spacing: 12px;
                 PageTitle { text: "Duration"; }
-                Muted { text: "How long the block lasts when you press Start. Times are IST."; }
+                Muted { text: "How long the block lasts. Times are IST."; }
                 HorizontalLayout {
                     spacing: 10px;
                     ChoiceCard {
@@ -1180,9 +1184,11 @@ export component LockdownUI inherits Window {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: 20px;
+                // A readable column: a wide window keeps the page at most 900 px wide.
+                padding-right: max(20px, root.width - 213px - 900px);
                 spacing: 12px;
                 PageTitle { text: "Breaks"; }
-                Muted { text: "Free time inside the block. A break never moves the end of the block."; }
+                Muted { text: "Free time inside a block. Breaks never move the end."; }
                 HorizontalLayout {
                     spacing: 10px;
                     ChoiceCard {
@@ -1236,7 +1242,7 @@ export component LockdownUI inherits Window {
                         Text { text: "minutes in each block"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
                         Rectangle { }
                     }
-                    Muted { text: "During the block, open the Status page and press Use allowance. The free time counts down until you press End allowance or it is used up. A repeat gets new minutes each time."; }
+                    Muted { text: "Spend it from the Status page: Use allowance starts the clock, End allowance stops it."; }
                 }
                 Rectangle { vertical-stretch: 1; }
             }
@@ -1247,6 +1253,8 @@ export component LockdownUI inherits Window {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: 20px;
+                // A readable column: a wide window keeps the page at most 900 px wide.
+                padding-right: max(20px, root.width - 213px - 900px);
                 spacing: 12px;
                 PageTitle { text: "Start"; }
                 FieldRow {
@@ -1305,7 +1313,7 @@ export component LockdownUI inherits Window {
                         clicked => { root.start-test(); }
                     }
                 }
-                Muted { text: "A block cannot be ended early. Test mode blocks the list for 5 to 10 minutes, with no breaks or allowance, and you can end it, so you can try a list first."; }
+                Muted { text: "A block cannot be ended early. Test mode runs 5 to 10 minutes and you can end it."; }
                 Rectangle { vertical-stretch: 1; }
             }
         }
@@ -1315,6 +1323,8 @@ export component LockdownUI inherits Window {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: 20px;
+                // A readable column: a wide window keeps the page at most 900 px wide.
+                padding-right: max(20px, root.width - 213px - 900px);
                 spacing: 12px;
                 PageTitle { text: "Schedules"; }
                 Muted { text: "Blocks that start by themselves. Times are IST."; }
@@ -1467,6 +1477,8 @@ export component LockdownUI inherits Window {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: 20px;
+                // A readable column: a wide window keeps the page at most 900 px wide.
+                padding-right: max(20px, root.width - 213px - 900px);
                 spacing: 12px;
                 PageTitle { text: "Status"; }
                 if root.status-row.tampered: Banner {
@@ -1548,17 +1560,22 @@ export component LockdownUI inherits Window {
                 }
                 Section {
                     Heading { text: "Recently blocked"; }
-                    if root.blocked-rows.length == 0: Muted { text: "Lockdown has not blocked an app since it started."; }
-                    for b in root.blocked-rows: HorizontalLayout {
-                        spacing: 8px;
-                        min-height: 32px;
-                        VerticalLayout {
-                            alignment: center;
-                            Text { text: b.name; font-size: 14px; color: Theme.text; }
-                            Text { text: b.path; font-size: 12px; color: Theme.muted; overflow: elide; }
+                    if root.blocked-rows.length == 0: Muted { text: "Nothing blocked yet."; }
+                    // The app's name and time; its full path shows while the pointer rests on
+                    // the row, so a long Windows path does not fill the page.
+                    for b in root.blocked-rows: Rectangle {
+                        min-height: 28px;
+                        row-hover := TouchArea { }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                Text { text: b.name; font-size: 14px; color: Theme.text; }
+                                if row-hover.has-hover: Text { text: b.path; font-size: 12px; color: Theme.muted; overflow: elide; }
+                            }
+                            Rectangle { }
+                            Text { text: b.at; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
                         }
-                        Rectangle { }
-                        Text { text: b.at; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
                     }
                 }
                 if root.enforcing-apps.length > 0: Section {
@@ -1574,8 +1591,14 @@ export component LockdownUI inherits Window {
                 }
                 Section {
                     Heading { text: "Notices"; }
-                    if root.notice-text != "": Body { text: root.notice-text; color: Theme.muted; }
-                    if root.notice-text == "": Muted { text: "No notices yet."; }
+                    if root.notice-rows.length == 0: Muted { text: "No notices yet."; }
+                    for n in root.notice-rows: HorizontalLayout {
+                        spacing: 12px;
+                        min-height: 24px;
+                        Text { text: n.name; font-size: 14px; color: Theme.text; vertical-alignment: center; overflow: elide; }
+                        Rectangle { }
+                        Text { text: n.at; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                    }
                 }
                 Rectangle { vertical-stretch: 1; }
             }
@@ -1607,7 +1630,8 @@ export component LockdownUI inherits Window {
             Rule { y: 0; width: parent.width; }
             HorizontalLayout {
                 padding-left: 20px;
-                padding-right: 20px;
+                // In line with the page column above (Lists keeps the full width).
+                padding-right: root.tab-index == 1 ? 20px : max(20px, root.width - 213px - 900px);
                 padding-top: 12px;
                 padding-bottom: 12px;
                 spacing: 8px;
