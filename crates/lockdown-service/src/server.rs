@@ -1,6 +1,6 @@
 //! The pipe protocol handlers (R34, R32): the hello gate and one request -> one response.
 //!
-//! The transport (T20, T21) checks the caller's user and calls `check_hello` before `handle`;
+//! The transport (T20, T21) logs the caller (it does not refuse by user) and calls `check_hello` before `handle`;
 //! `handle` itself is OS-neutral so its tests run anywhere.
 
 #![allow(dead_code)] // used by the transport and the runner loop (T20, T23)

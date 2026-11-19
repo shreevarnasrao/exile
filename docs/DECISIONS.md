@@ -120,3 +120,14 @@ A blocked script (`.sh`, `.bat`, `.ps1`, `.py` and so on) runs inside its host (
 - Fix (RTF8): a block entry now records its file size. A named file is hashed when its size equals the size of a blocked entry, with no size cap. An entry added before RTF8 has no size, so named files up to 32 MiB are hashed for it, as before. The service also reads these environment variables of each process as extra arguments: BASH_ENV, ENV, PYTHONSTARTUP, PYTHONPATH, NODE_OPTIONS, PERL5OPT, PERL5LIB, RUBYOPT and RUBYLIB.
 - Decision: hiding a script from an allowed interpreter in another way is a known limit. Examples are a file descriptor, standard input, text passed to `eval`, an import by module name, or the interpreter's own config file. Each new trick would need one more special case, and there is no end to them.
 - How to block scripts for certain: put the interpreter itself on the block list, or use an allow list. The user guide says so.
+
+## 19 Nov 2026: low findings kept as known limits after passes 4 and 5
+
+None of these lets a normal user end or skip a block.
+
+- RT5W-03: the pipe does not refuse a caller because of its user; the per-boot token is the check. ARCHITECTURE.md said otherwise and now matches the code.
+- RT5W-05: a normal user can run `lockdownd uninstall` while no block is active or scheduled. The service stops, but the user cannot remove the tasks, the service or the data, and the SYSTEM task starts the service again within a minute. While locked, uninstall is refused.
+- RT5W-07: on Windows the service looks for installed Chrome files only in the SYSTEM profile and Program Files, not in each user's profile. A Chrome installed "for me only" is still caught by name and by its file details; only a renamed copy with its details removed is missed, which is the known limit for patched copies (RT1-03).
+- RT5W-08: Lockdown's own install folder is exempt as a whole. The installer puts it under Program Files, which a normal user cannot write. Do not install Lockdown in a folder a normal user can write.
+- RT4W L2: the Windows service reads process details at 64-bit offsets. The build now fails for any target that is not 64-bit (RTF8), so a wrong build cannot ship.
+- RT4W L3: Lockdown needs Windows 10 or later. On older Windows the service cannot read command lines, so script and file rules do not work.
