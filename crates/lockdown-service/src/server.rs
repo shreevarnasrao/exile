@@ -64,7 +64,12 @@ fn apply_change<P: Platform>(e: &mut Engine<P>, change: Change) -> Response {
     let boot_id = e.platform.boot_id();
     let now = e.trusted_now();
     let change = fill_boot_id(change, &boot_id);
-    let change = backfill_change(e, change);
+    let change = match backfill_change(e, change) {
+        Ok(change) => change,
+        Err(message) => {
+            return Response::Error { message };
+        }
+    };
     match lock::apply(&mut e.state, change, now, &boot_id) {
         Ok(()) => {
             if e.store.save(&e.state).is_err() {
@@ -148,10 +153,11 @@ fn fill_boot_id(change: Change, boot_id: &str) -> Change {
 /// size, and an allowed user-writable Chrome is then never allowed. Before the lock applies
 /// the change, every entry of a Block list that is created or replaced, and every Chrome
 /// entry, whose path is an existing regular file takes the sha256, size and PE names from
-/// lockdown_client::app_entry (the given path and name stay). A nonexistent file stays as
-/// given. On UpdateList an entry at a stored path keeps the STORED entry whole, so the
-/// stricter-only check on an active list still sees full entries (R20).
-fn backfill_change<P: Platform>(e: &Engine<P>, change: Change) -> Change {
+/// lockdown_client::app_entry (the given path and name stay). A NEW block entry that still
+/// has no sha256 or no size after the backfill — its file is missing or cannot be read —
+/// refuses the change (fail closed, RT8W-02, RT8L-01); entries already stored at the same
+/// path stay as they are. Allow-list entries are not affected.
+fn backfill_change<P: Platform>(e: &Engine<P>, change: Change) -> Result<Change, String> {
     let os = e.platform.os();
     match change {
         Change::CreateList { mut list } => {
@@ -160,9 +166,9 @@ fn backfill_change<P: Platform>(e: &Engine<P>, change: Change) -> Change {
                     .apps
                     .into_iter()
                     .map(|a| backfilled_entry(a, os, &[]))
-                    .collect();
+                    .collect::<Result<Vec<_>, _>>()?;
             }
-            Change::CreateList { list }
+            Ok(Change::CreateList { list })
         }
         Change::UpdateList { mut list } => {
             if list.kind == ListKind::Block {
@@ -177,34 +183,40 @@ fn backfill_change<P: Platform>(e: &Engine<P>, change: Change) -> Change {
                     .apps
                     .into_iter()
                     .map(|a| backfilled_entry(a, os, stored))
-                    .collect();
+                    .collect::<Result<Vec<_>, _>>()?;
             }
-            Change::UpdateList { list }
+            Ok(Change::UpdateList { list })
         }
-        Change::AllowChrome { entry } => Change::AllowChrome {
-            entry: backfilled_entry(entry, os, &[]),
-        },
-        other => other,
+        Change::AllowChrome { entry } => Ok(Change::AllowChrome {
+            entry: backfilled_entry(entry, os, &[])?,
+        }),
+        other => Ok(other),
     }
 }
 
+fn cannot_read(path: &str) -> String {
+    format!("Lockdown cannot read {path}. Add the app when its file is there.")
+}
+
 /// One entry of the backfill: the stored entry at the same path wins, then the file's own
-/// identity when the file exists and can be read.
-fn backfilled_entry(entry: AppEntry, os: Os, stored: &[AppEntry]) -> AppEntry {
+/// identity when the file exists and can be read. `Err(path)` when a new block entry cannot
+/// be identified (its file is missing or unreadable).
+fn backfilled_entry(entry: AppEntry, os: Os, stored: &[AppEntry]) -> Result<AppEntry, String> {
     if let Some(kept) = stored.iter().find(|s| path_eq(&s.path, &entry.path, os)) {
-        return kept.clone();
+        return Ok(kept.clone());
     }
     if !std::path::Path::new(&entry.path).is_file() {
-        return entry;
+        return Err(entry.path);
     }
     match lockdown_client::app_entry(&entry.path) {
-        Ok(read) => AppEntry {
+        Ok(read) => Ok(AppEntry {
             path: entry.path,
             name: entry.name,
             ..read
-        },
-        // The file exists but cannot be read: the entry stays as it was given.
-        Err(_) => entry,
+        }),
+        // The file exists but cannot be read: the entry stays as it was given — and the
+        // caller refuses the change.
+        Err(_) => Err(entry.path),
     }
 }
 
@@ -743,6 +755,250 @@ mod tests {
             stored.size,
             Some(std::fs::metadata(&chrome).expect("exists").len())
         );
+    }
+
+    // ---- RT8W-02, RT8L-01: a block entry Lockdown cannot identify is refused ----
+
+    fn cannot_read_message(path: &std::path::Path) -> Response {
+        Response::Error {
+            message: format!(
+                "Lockdown cannot read {}. Add the app when its file is there.",
+                path.display()
+            ),
+        }
+    }
+
+    /// The file is there but does not open (chmod 000, the red-team case RT8L-01): the whole
+    /// CreateList change is refused, the message names the path, and nothing is stored.
+    /// Skipped on root, which reads every file: the case does not exist for root.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn rt8l_01_create_list_refuses_a_file_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("rt8l_01: root reads every file; the refusal case does not exist, skipping");
+            return;
+        }
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        let file = tmp.path().join("kg.exe");
+        std::fs::write(&file, b"unreadable bytes").expect("written");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000))
+            .expect("the chmod works");
+        // One list is stored before; the refusal must store nothing more.
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("la", &["/home/u/ide"]));
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![]);
+
+        let mut list = block_list("lb", &[]);
+        list.apps = vec![entry_for(&file, "kg.exe")];
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::CreateList { list },
+                },
+            ),
+            cannot_read_message(&file)
+        );
+        assert_eq!(e.state.lists.len(), 1, "only the stored list is left");
+    }
+
+    /// A path that is no file at all: the same refusal (fail closed on any unreadable file,
+    /// RT8L-01), and nothing is stored. Runs on both platforms.
+    #[test]
+    fn rt8l_01_create_list_refuses_a_file_that_is_not_there() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("la", &["/home/u/ide"]));
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![]);
+        let gone = tmp.path().join("gone.exe");
+
+        let mut list = block_list("lb", &[]);
+        list.apps = vec![entry_for(&gone, "gone.exe")];
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::CreateList { list },
+                },
+            ),
+            cannot_read_message(&gone)
+        );
+        assert_eq!(
+            e.state.lists.len(),
+            1,
+            "only the stored list is left, no list was stored"
+        );
+    }
+
+    /// On UpdateList a NEW entry (no stored path) whose file cannot be read refuses the whole
+    /// change; the stored list stays as it is (the stored entry is kept whole).
+    #[test]
+    fn rt8l_01_update_list_refuses_a_new_entry_it_cannot_read() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        let game = tmp.path().join("game.exe");
+        std::fs::write(&game, b"game bytes").expect("written");
+        let stored = {
+            let mut stored = entry_for(&game, "game.exe");
+            stored.sha256 = Some("stored-sha-0123456789abcdef".to_string());
+            stored.size = Some(12345);
+            stored
+        };
+        save_seed(&dir, |st| {
+            let mut l = block_list("lb", &[]);
+            l.apps = vec![stored.clone()];
+            st.lists.push(l);
+            st.schedules
+                .push(at_schedule("s1", "lb", T0, T0 + 10 * MIN));
+            st.last_trusted = Some(T0);
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![]);
+        anchor_now(&mut e, T0);
+        let gone = tmp.path().join("gone.exe");
+
+        let mut updated = block_list("lb", &[]);
+        updated.apps = vec![entry_for(&game, "game.exe"), entry_for(&gone, "gone.exe")];
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::UpdateList { list: updated },
+                },
+            ),
+            cannot_read_message(&gone)
+        );
+        let now_stored = e.state.lists.iter().find(|l| l.id == "lb").expect("the list");
+        assert_eq!(
+            now_stored.apps,
+            vec![stored],
+            "the stored entry stays whole, nothing new is stored"
+        );
+    }
+
+    /// Entries already stored stay as they are: the update carries a stored path whose file
+    /// was deleted, the stored entry wins without any file read, and the change goes through.
+    #[test]
+    fn rt8l_01_update_list_keeps_the_stored_entry_whose_file_is_gone() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        let game = tmp.path().join("game.exe");
+        std::fs::write(&game, b"game bytes").expect("written");
+        let stored = {
+            let mut stored = entry_for(&game, "game.exe");
+            stored.sha256 = Some("stored-sha-0123456789abcdef".to_string());
+            stored.size = Some(12345);
+            stored
+        };
+        save_seed(&dir, |st| {
+            let mut l = block_list("lb", &[]);
+            l.apps = vec![stored.clone()];
+            st.lists.push(l);
+            st.schedules
+                .push(at_schedule("s1", "lb", T0, T0 + 10 * MIN));
+            st.last_trusted = Some(T0);
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![]);
+        anchor_now(&mut e, T0);
+        std::fs::remove_file(&game).expect("the file is gone");
+
+        let mut updated = block_list("lb", &[]);
+        updated.apps = vec![entry_for(&game, "game.exe")];
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::UpdateList { list: updated },
+                },
+            ),
+            Response::Ok
+        );
+        let now_stored = e.state.lists.iter().find(|l| l.id == "lb").expect("the list");
+        assert_eq!(
+            now_stored.apps,
+            vec![stored],
+            "the stored entry is untouched, never re-read from its gone file"
+        );
+    }
+
+    /// AllowChrome with a file that cannot be read (chmod 000): the change is refused, so an
+    /// allowed user-writable Chrome is never stored blind (RT6W-07, RT7W-01).
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn rt8l_01_allow_chrome_refuses_a_file_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("rt8l_01: root reads every file; the refusal case does not exist, skipping");
+            return;
+        }
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        let chrome = tmp.path().join("chrome.exe");
+        std::fs::write(&chrome, b"chrome bytes").expect("written");
+        std::fs::set_permissions(&chrome, std::fs::Permissions::from_mode(0o000))
+            .expect("the chmod works");
+        save_seed(&dir, |_st| {});
+        let mut e = engine_with(&dir, BOOT1, vec![]);
+        anchor_now(&mut e, T0);
+
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::AllowChrome {
+                        entry: entry_for(&chrome, "chrome.exe"),
+                    },
+                },
+            ),
+            cannot_read_message(&chrome)
+        );
+        assert!(
+            e.state.settings.chrome_allowed.is_empty(),
+            "nothing is stored"
+        );
+    }
+
+    /// Allow-list entries are not affected: an unreadable file on an allow list is accepted
+    /// and stored as it was given (the enforcement rules for allow entries are older work).
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn rt8l_01_allow_list_entries_are_not_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("rt8l_01: root reads every file; the case does not exist, skipping");
+            return;
+        }
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        let file = tmp.path().join("ide");
+        std::fs::write(&file, b"ide bytes").expect("written");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000))
+            .expect("the chmod works");
+        save_seed(&dir, |_st| {});
+        let mut e = engine_with(&dir, BOOT1, vec![]);
+        anchor_now(&mut e, T0);
+
+        let given = entry_for(&file, "ide");
+        let want = given.clone();
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::CreateList {
+                        list: allow_list("la", &[]),
+                    },
+                },
+            ),
+            Response::Ok
+        );
+        let list = e.state.lists.iter().find(|l| l.id == "la").expect("the list");
+        // The given entry: name, no sha, as it came (allow entries are never backfilled).
+        assert_eq!(list.apps, vec![want]);
+        assert!(list.apps[0].sha256.is_none());
     }
 
     /// RT7L-03: ending a test-mode block is not a loosening, so a tampered engine accepts
