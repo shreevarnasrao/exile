@@ -30,6 +30,10 @@ png = "0.17"
 
 # The native file dialogs (Add app, Import, Export, Chrome Browse) and the App Paths lookup
 # of an app typed by name. Windows only: Linux keeps the typed path field for now.
+[target.'cfg(target_os = "linux")'.dependencies]
+# The file dialogs through the desktop portal (GNOME, KDE and the others ship it).
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.15", default-features = false }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading"] }

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Draw the Lockdown application icon: packaging/icon.png (256x256 RGBA).
 
-Pure standard library: no PIL. A dark rounded square with an amber padlock.
+Pure standard library: no PIL. An indigo rounded square with a white padlock, the same
+mark as the Windows icon and the window.
 Run from the repository root:
 
     python3 packaging/make-icon.py
@@ -17,12 +18,12 @@ SS = 4  # supersampling factor per axis
 
 # Colours (r, g, b, a).
 TRANSPARENT = (0, 0, 0, 0)
-BG = (30, 38, 59, 255)  # dark slate blue
-BG_EDGE = (24, 30, 47, 255)  # slightly darker inside rounding corner
-BODY = (242, 177, 52, 255)  # amber
-BODY_DARK = (214, 152, 38, 255)  # amber shade at the bottom of the body
-SHACKLE = (205, 214, 234, 255)  # light steel
-KEYHOLE = (30, 38, 59, 255)  # same dark as the background
+BG = (79, 70, 229, 255)  # indigo, the accent #4f46e5
+BG_EDGE = (67, 56, 202, 255)  # slightly darker inside rounding corner
+BODY = (255, 255, 255, 255)  # white
+BODY_DARK = (230, 230, 245, 255)  # light shade at the bottom of the body
+SHACKLE = (255, 255, 255, 255)  # white
+KEYHOLE = (79, 70, 229, 255)  # same indigo as the background
 
 
 def clamp(v, lo, hi):
