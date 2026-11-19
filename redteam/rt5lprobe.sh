@@ -63,12 +63,13 @@ PY
 }
 
 tnow() {
-  call '{"req":"get_status"}' | sed 's/.*"trusted_now"://;s/[,}].*//'
+  call '{"req":"get_status"}' | python3 -c \
+    "import json,sys; d=json.loads(sys.stdin.read()); s=d.get('status',{}); v=s.get('trusted_now'); print(int(v) if isinstance(v,int) else '')"
 }
 
 flag() {
   call '{"req":"get_status"}' | python3 -c \
-    "import json,sys; d=json.loads(sys.stdin.read()); st=d.get('status',{}); print($1)"
+    "import json,sys; d=json.loads(sys.stdin.read()); s=st=d.get('status',{}); print($1)"
 }
 
 cleanup_blocks() { call '{"req":"dev_escape"}' >/dev/null 2>&1; }
