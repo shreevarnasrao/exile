@@ -90,8 +90,12 @@ if [ "$PHASE" = ipc ]; then
 
   # --- A6: the nobody daemon models the root-owned real install: state 0700, token 0644.
   DPID_N=nb
-  start_daemon "$STN" "$RUNN"
-  NBPID=$DPID
+  sudo -u nobody env LOCKDOWN_STATE_DIR="$STN" LOCKDOWN_RUN_DIR="$RUNN" LOCKDOWN_DEV_ESCAPE=1 \
+    setsid "$DM" run >"$FX/daemon-ipc-nb.log" 2>&1 &
+  NBPID=$!
+  for _ in $(seq 1 60); do [ -S "$RUNN/lockdown.sock" ] && break; sleep 0.5; done
+  [ -S "$RUNN/lockdown.sock" ] || die "the nobody daemon never bound its socket"
+  echo "EVID: nobody daemon up (sudo pid wrapper $NBPID)"
   echo "EVID: run-dir contents (nobody daemon): $(ls -la "$RUNN" | tail -n +2 | tr '\n' ';')"
   echo "EVID: state-dir mode: $(stat -c '%a %U' "$STN")"
   echo "EVID: attacker ls \$STN: $(ls "$STN" 2>&1)"
@@ -110,7 +114,7 @@ if [ "$PHASE" = ipc ]; then
   send "$RUNN" "stranger quit" '{"req":"change","change":{"op":"quit"}}'
   send "$RUNN" "stranger uninstall" '{"req":"change","change":{"op":"uninstall"}}'
   send "$RUNN" "stranger cancel other test" '{"req":"change","change":{"op":"cancel_test","id":"nb-t1"}}'
-  cleanup_daemon "$NBPID"; sleep 1
+  sudo pkill -f 'lockdownd run' 2>/dev/null; sleep 1
 
   # --- main daemon for the live IPC attacks (user-owned; kills work: same uid).
   ST=$BASE/rt7l-st; RUN=$BASE/rt7l-run
