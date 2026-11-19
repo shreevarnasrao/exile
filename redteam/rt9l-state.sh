@@ -3,6 +3,7 @@
 # the stranger API battery (every loosening change must fail); rollback semantics;
 # both-copies corruption -> tampered, with CancelTest accepted (RT7L-03).
 set -u
+case "${1:?lockdownd binary}" in /*) ;; *) set -- "$PWD/$1" ;; esac
 cd "$(dirname "$0")" || exit 2
 source ./rt9l-common.sh "$1"
 cd - >/dev/null

@@ -2,6 +2,7 @@
 # RT9L ipc: hello gate, forged and replayed requests, oversized lines, and the
 # socket-slot starvation: the RT7L-02 drip re-test plus a stronger never-read wedge.
 set -u
+case "${1:?lockdownd binary}" in /*) ;; *) set -- "$PWD/$1" ;; esac
 cd "$(dirname "$0")" || exit 2
 source ./rt9l-common.sh "$1"
 cd - >/dev/null

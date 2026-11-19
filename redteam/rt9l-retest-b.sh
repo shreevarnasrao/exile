@@ -2,6 +2,7 @@
 # RT9L retest-b: RT6W-07/RT7W-01 on Linux. AllowChrome must backfill sha/size, so a
 # user-writable allowed chrome actually runs under any active block (R28 + R43).
 set -u
+case "${1:?lockdownd binary}" in /*) ;; *) set -- "$PWD/$1" ;; esac
 cd "$(dirname "$0")" || exit 2
 source ./rt9l-common.sh "$1"
 cd - >/dev/null

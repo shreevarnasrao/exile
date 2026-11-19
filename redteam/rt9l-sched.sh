@@ -3,6 +3,7 @@
 # future-schedule locks (R18/R20/R22), UntilRestart under the dev cap (R40),
 # and the prerm uninstall-check decision table.
 set -u
+case "${1:?lockdownd binary}" in /*) ;; *) set -- "$PWD/$1" ;; esac
 cd "$(dirname "$0")" || exit 2
 source ./rt9l-common.sh "$1"
 cd - >/dev/null

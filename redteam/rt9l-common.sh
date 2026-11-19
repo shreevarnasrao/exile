@@ -11,7 +11,7 @@ RUN=/var/lib/lockdown-test/rt9l-$PHASE-run
 PA=/tmp/rt9lcli.py
 SLEEPBIN=$(command -v sleep || echo /bin/sleep)
 
-install -m 0644 "$(dirname "$0")/rt9lcli.py" "$PA"
+install -m 0644 "$(dirname "${BASH_SOURCE[0]}")/rt9lcli.py" "$PA"
 install -d -m 1777 "$ROOT_FIX" 2>/dev/null || sudo -n install -d -m 1777 "$ROOT_FIX"
 
 stop_daemon() {
