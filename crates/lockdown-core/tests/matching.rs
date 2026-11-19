@@ -885,12 +885,9 @@ fn rtf9_overflow_blocks_and_never_allows() {
             }),
             "1111",
         );
+        assert!(!block_entry_matches(&e, &p, os, &[]), "the control: the entry matches nothing");
         assert!(
-            !block_entry_matches(&e, &p, os),
-            "the control: the entry matches nothing"
-        );
-        assert!(
-            block_entry_matches(&e, &overflow(p.clone()), os),
+            block_entry_matches(&e, &overflow(p.clone()), os, &[]),
             "a locked scan bound hides a named file, so fail closed (RTF9)"
         );
         assert!(
