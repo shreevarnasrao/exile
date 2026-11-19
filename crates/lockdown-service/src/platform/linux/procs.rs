@@ -847,8 +847,8 @@ mod tests {
             .spawn()
             .expect("spawning the shell works");
         let mut platform = LinuxPlatform::default();
-        let row = find_process(&mut platform, child.id())
-            .expect("the child appears in the snapshot");
+        let row =
+            find_process(&mut platform, child.id()).expect("the child appears in the snapshot");
         let _ = platform.kill(child.id());
         let _ = child.wait();
         let _ = fs::remove_dir_all(&work);
@@ -874,7 +874,8 @@ mod tests {
         fs::create_dir_all(&work).expect("the temp folder is creatable");
         let big = work.join("big.bin");
         let file = fs::File::create(&big).expect("the sparse file is creatable");
-        file.set_len(33 * 1024 * 1024).expect("the sparse file grows");
+        file.set_len(33 * 1024 * 1024)
+            .expect("the sparse file grows");
         drop(file);
         let shell = work.join("mysh2");
         fs::copy(dash_bin(), &shell).expect("copying the shell works");
@@ -887,8 +888,8 @@ mod tests {
             .spawn()
             .expect("spawning the wrapper works");
         let mut platform = LinuxPlatform::default();
-        let row = find_process(&mut platform, child.id())
-            .expect("the wrapper appears in the snapshot");
+        let row =
+            find_process(&mut platform, child.id()).expect("the wrapper appears in the snapshot");
         let _ = platform.kill(child.id());
         let _ = child.wait();
         let _ = fs::remove_dir_all(&work);

@@ -1238,7 +1238,15 @@ mod tests {
         let script = dir.join("blocked-arg.txt");
         std::fs::write(&script, b"data\n").expect("the temp file writes");
         let child = std::process::Command::new("cmd.exe")
-            .args(["/c", "ping", "-n", "30", "127.0.0.1", "&&", "blocked-arg.txt"])
+            .args([
+                "/c",
+                "ping",
+                "-n",
+                "30",
+                "127.0.0.1",
+                "&&",
+                "blocked-arg.txt",
+            ])
             .current_dir(&dir)
             .spawn()
             .expect("can start cmd.exe");

@@ -729,10 +729,7 @@ fn r02_arg_files_block_wherever_the_file_is_named() {
 
     // By name only: the entry's file name equals the arg file's file name.
     let e_other = entry("/opt/other/game.sh");
-    let by_name = with_arg_files(
-        proc("/usr/bin/myawk"),
-        &[("/tmp/x/extra/game.sh", None)],
-    );
+    let by_name = with_arg_files(proc("/usr/bin/myawk"), &[("/tmp/x/extra/game.sh", None)]);
     assert!(block_entry_matches(&e_other, &by_name, LIN, &[]));
 
     // The arg file is not the process itself: a hash check against the PROCESS's own
@@ -758,7 +755,10 @@ fn r02_arg_files_block_wherever_the_file_is_named() {
         &[(r"C:\Users\u\deleted\game2.bat", Some("aa11"))],
     );
     assert!(block_entry_matches(&e_win, &renamed_win, WIN, &[]));
-    let decoy_win = with_arg_files(proc("C:\\Windows\\notepad.exe"), &[(r"C:\x\notes.txt", None)]);
+    let decoy_win = with_arg_files(
+        proc("C:\\Windows\\notepad.exe"),
+        &[(r"C:\x\notes.txt", None)],
+    );
     assert!(!block_entry_matches(&e_win, &decoy_win, WIN, &[]));
 }
 
@@ -778,7 +778,10 @@ fn r01_arg_files_never_allow() {
     );
     assert!(!allow_entry_matches(&e, &loader, LIN));
     // An unrelated interpreter naming the allowed path: not allowed by it either.
-    let stranger = with_arg_files(proc("/usr/bin/myawk"), &[("/opt/work/allowed", Some("aa11"))]);
+    let stranger = with_arg_files(
+        proc("/usr/bin/myawk"),
+        &[("/opt/work/allowed", Some("aa11"))],
+    );
     assert!(!allow_entry_matches(&e, &stranger, LIN));
 
     // Windows: an entry naming a folder-mate stays about the exe, not the command line.
