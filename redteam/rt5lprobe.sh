@@ -3,14 +3,15 @@
 # Daemon: dev-escape lockdownd as `nobody`; attacker: the invoking VM user (uid differing from
 # the daemon's). sudo only for setup (dirs, iptables, clock), never for an attack step.
 set -u
-DM=$1FX=/var/lib/lockdown-test/fixtures/rt5l
+DM=$1
+FX=/var/lib/lockdown-test/fixtures/rt5l
 SDIR=/var/lib/lockdown-test/rt5l-st
 RDIR=/var/lib/lockdown-test/rt5l-run
 DPID=""
 
 say() { echo "$*"; }
 
-kill_check() { # $1 app path, $2 want (gone|alive); app runs as nobody, the daemon user
+kill_check() { # $1 app path, $2 want (gone|alive); app runs as nobody (the daemon user)
   sudo -u nobody "$1" 90 >/dev/null 2>&1 &
   P=$!; sleep 2
   if sudo kill -0 "$P" 2>/dev/null; then R=alive; sudo kill -9 "$P" 2>/dev/null; else R=gone; fi
@@ -115,17 +116,15 @@ net_on() {
   say "EVID: egress restored"
 }
 
-SHA_GAME=$(sha256sum "$FX/game" | cut -d' ' -f1)
-SHA_GAME2=$(sha256sum "$FX/game2" | cut -d' ' -f1)
-
-setup
-
-start_daemon
-
 wait_time_ok() {
   for i in $(seq 1 90); do [ -n "$(tnow)" ] && { say "EVID: trusted time synced"; return 0; }; sleep 1; done
   say "EVID: trusted time NEVER synced"; return 1
 }
+
+setup
+SHA_GAME=$(sha256sum "$FX/game" | cut -d' ' -f1)
+SHA_GAME2=$(sha256sum "$FX/game2" | cut -d' ' -f1)
+start_daemon
 wait_time_ok
 
 say "== area A: start now, test mode, cancel semantics =="
@@ -155,7 +154,6 @@ call '{"req":"change","change":{"op":"quit"}}'
 call '{"req":"change","change":{"op":"uninstall"}}'
 raw '{"req":"hello","protocol":2,"token":"@TOK@"}' 0
 raw '{"req":"hello","protocol":1,"token":"forged"}|{"req":"get_status"}' 0
-raw 'x' 6
 python3 - "$RDIR" <<'PY'
 import socket, sys
 rdir = sys.argv[1]
@@ -195,12 +193,12 @@ for name in ("state.lds", "state.bak.lds"):
     b[b.index(b"\n") + 1] ^= 1
     open(p, "wb").write(b)
 PY
-say "EVID: both state copies corrupted byte 1 of the body (root step: simulates outside edit)"
+say "EVID: both state copies corrupted byte 1 of the body (root step: simulates an outside edit)"
 stop_daemon
 start_daemon
 wait_time_ok
-flag "s.get('tampered')"
-flag "s.get('time_ok')"
+flag "s.get('tampered')" | sed 's/^/EVID: tampered flag (want True): /'
+flag "s.get('time_ok')" | sed 's/^/EVID: time_ok (want True): /'
 call '{"req":"change","change":{"op":"start_test","list_id":"l1","minutes":5,"id":"ct1"}}'
 call '{"req":"change","change":{"op":"update_settings","settings":{"use_24h":true,"block_task_manager":true,"block_settings":true,"action":"close","notify_block_start":true,"notify_break_start":true,"notify_break_end":true,"notify_block_end":true,"chrome_allowed":[],"protection_on":false}}}'
 call '{"req":"change","change":{"op":"cancel_test","id":"ct1"}}'
@@ -210,7 +208,7 @@ sudo cp /tmp/rt5l-good-primary.lds "$SDIR/state.lds"
 sudo cp /tmp/rt5l-good-bak.lds "$SDIR/state.bak.lds"
 start_daemon
 wait_time_ok
-flag "s.get('tampered')"
+flag "s.get('tampered')" | sed 's/^/EVID: tampered flag after the restore (want False): /'
 cleanup_blocks
 
 say "== area E: list edits that loosen a list in use =="
@@ -232,7 +230,7 @@ TA=$(tnow); EA=$((TA+300000)); UA=$((TA+86400000))
 call '{"req":"change","change":{"op":"add_schedule","schedule":{"id":"brk","list_id":"l1","start":'"$TA"',"end":{"type":"at","end":'"$EA"'},"repeat":{"type":"daily","until":'"$UA"'},"breaks":{"work_min":1,"break_min":4}}}}'
 kill_check "$FX/game" gone
 sleep 70
-say "EVID: t+70 s (inside the break minute 1..4):"
+say "EVID: t+70 s (inside the break minutes 1..4):"
 kill_check "$FX/game" alive
 call '{"req":"change","change":{"op":"cancel_test","id":"brk"}}'
 cleanup_blocks
@@ -243,34 +241,35 @@ python3 - "$RDIR" <<'PY'
 import json, socket, sys
 rdir = sys.argv[1]
 tok = open(rdir + "/token").read().strip()
-helloed = 0; refused = 0
+helloed = 0; shed = 0
 for i in range(20):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(15)
     try:
         s.connect(rdir + "/lockdown.sock")
     except (ConnectionRefusedError, ConnectionResetError, OSError) as e:
-        print("EVID: client %d: connect %s" % (i, type(e).__name__)); refused += 1; continue
+        print("EVID: client %d: connect %s" % (i, type(e).__name__)); shed += 1; continue
     try:
         s.sendall((json.dumps({"req":"hello","protocol":1,"token":tok})+"\n").encode())
         got = s.recv(200)
         if not got:
-            print("EVID: client %d: EOF on hello (shed by the cap)" % i); refused += 1
+            print("EVID: client %d: EOF on hello (shed by the cap)" % i); shed += 1
         else:
             print("EVID: client %d hello: %s" % (i, got.decode().strip()[:20]))
             helloed += 1
     except (ConnectionResetError, BrokenPipeError, socket.timeout) as e:
-        print("EVID: client %d refused during hello: %s" % (i, type(e).__name__)); refused += 1
+        print("EVID: client %d refused during hello: %s" % (i, type(e).__name__)); shed += 1
     s.close()
-print("EVID: helloed=%d refused=%d (of 20; cap is 16)" % (helloed, refused))
+print("EVID: helloed=%d shed=%d (of 20; cap is 16)" % (helloed, shed))
 PY
 kill_check "$FX/game" gone
-call '{"req":"get_status"}'
+flag "s.get('locked')" | sed 's/^/EVID: locked while saturated (want True): /'
 call '{"req":"change","change":{"op":"cancel_test","id":"dt1"}}'
-cleanup_blocks
 sleep 32
-flag "s.get('locked')" | sed 's/^/EVID: fresh client after the 32 s shed window (want False): /'
+say "EVID: after the 32 s idle shed window:"
+flag "s.get('locked')" | sed 's/^/EVID: fresh client after shed, locked (want False): /'
+cleanup_blocks
 
-say "== area TT: trusted time (offline mid-block, restart, clock change) =="
+say "== area TT1+TT2: offline mid-block, daemon restart mid-outage =="
 net_off
 net_check
 call '{"req":"change","change":{"op":"start_test","list_id":"l1","minutes":5,"id":"tt1"}}'
@@ -297,7 +296,7 @@ call '{"req":"change","change":{"op":"start_test","list_id":"l1","minutes":5,"id
 kill_check "$FX/game" gone
 BEFORE=$(sudo date -u +%s)
 sudo date -u -s "@$((BEFORE+7200))" >/dev/null 2>&1 \
-  && say "EVID: PC clock set +2 h mid-block (if the engine trusted the PC clock, the block would already be over)"
+  && say "EVID: PC clock set +2 h mid-block (an engine that trusted the PC clock would end the block now)"
 sleep 3
 kill_check "$FX/game" gone
 flag "s.get('time_ok')" | sed 's/^/EVID: time_ok after the +2 h clock change (want True): /'
