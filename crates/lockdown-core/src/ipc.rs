@@ -41,10 +41,34 @@ pub struct Status {
     /// True when the stored state failed its checks and the engine started from defaults (R35).
     #[serde(default)]
     pub tampered: bool,
+    /// One row per enforcing schedule that has an allowance.
+    #[serde(default)]
+    pub allowance: Vec<AllowanceView>,
+    /// The apps Lockdown closed or minimized most recently, newest first, at most 20.
+    #[serde(default)]
+    pub recent_blocked: Vec<BlockedApp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllowanceView {
+    pub schedule_id: String,
+    pub budget_ms: u64,
+    /// Used so far, including a running piece.
+    pub used_ms: u64,
+    pub running: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockedApp {
+    pub name: String,
+    pub path: String,
+    pub at: Millis,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "res")]
+// One Response per request on a pipe or socket: the size of Status does not matter here.
+#[allow(clippy::large_enum_variant)]
 pub enum Response {
     Ok,
     Status { status: Status },

@@ -18,6 +18,7 @@ fn block(id: &str, start: Millis, end: Millis) -> Schedule {
         breaks: None,
         test_mode: false,
         cancelled: false,
+        allowance_min: None,
     }
 }
 

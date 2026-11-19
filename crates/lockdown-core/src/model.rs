@@ -69,6 +69,13 @@ pub struct Settings {
     pub chrome_allowed: Vec<AppEntry>,
     /// When false, Lockdown does not enforce. It can only be set false while not locked.
     pub protection_on: bool,
+    /// Show a notice when Lockdown closes or minimizes an app (Micromanager parity).
+    #[serde(default = "default_true")]
+    pub notify_app_blocked: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -84,6 +91,7 @@ impl Default for Settings {
             notify_block_end: true,
             chrome_allowed: Vec::new(),
             protection_on: true,
+            notify_app_blocked: true,
         }
     }
 }
@@ -134,6 +142,23 @@ pub struct Schedule {
     /// Set when a test-mode block is cancelled.
     #[serde(default)]
     pub cancelled: bool,
+    /// Allowance (Micromanager parity): minutes of free time the owner may spend during each
+    /// occurrence, in pieces, by asking for it. Fixed with the schedule (R18). Not with breaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowance_min: Option<u32>,
+}
+
+/// The allowance spent in one occurrence of a schedule with `allowance_min`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllowanceUse {
+    pub schedule_id: String,
+    /// Start of the occurrence this use belongs to; a new occurrence starts at 0 again.
+    pub occurrence_start: Millis,
+    /// Allowance already used, in ms, not counting a running piece.
+    pub used_ms: u64,
+    /// Trusted time when the running piece started, or None when no piece runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_since: Option<Millis>,
 }
 
 /// An existing regular file named on a process's command line, resolved to an absolute
@@ -160,6 +185,9 @@ pub struct State {
     pub recent: Vec<AppEntry>,
     /// Last trusted instant seen, so a reboot never moves time back (R27).
     pub last_trusted: Option<Millis>,
+    /// Allowance spent per schedule occurrence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowance_use: Vec<AllowanceUse>,
 }
 
 /// One running process, as the platform layer reports it.

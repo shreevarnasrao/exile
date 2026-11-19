@@ -178,6 +178,7 @@ impl FakeBackend {
                     breaks: None,
                     test_mode: false,
                     cancelled: false,
+                    allowance_min: None,
                 });
             }
             Change::StartTest {
@@ -197,8 +198,10 @@ impl FakeBackend {
                     breaks: None,
                     test_mode: true,
                     cancelled: false,
+                    allowance_min: None,
                 });
             }
+            Change::StartAllowance { .. } | Change::StopAllowance { .. } => {}
             Change::CancelTest { id } => {
                 for s in &mut self.state.schedules {
                     if s.id == id {
@@ -264,6 +267,8 @@ impl Backend for FakeBackend {
                             .collect(),
                         time_ok: self.time_ok,
                         tampered: self.tampered,
+                        allowance: Vec::new(),
+                        recent_blocked: Vec::new(),
                     },
                 }
             }

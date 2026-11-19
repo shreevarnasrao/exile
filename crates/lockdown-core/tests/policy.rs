@@ -116,6 +116,7 @@ fn sched(id: &str, list_id: &str, start: Millis, end: Millis) -> Schedule {
         breaks: None,
         test_mode: false,
         cancelled: false,
+        allowance_min: None,
     }
 }
 
@@ -127,6 +128,7 @@ fn state() -> State {
         schedules: Vec::new(),
         recent: Vec::new(),
         last_trusted: None,
+        allowance_use: Vec::new(),
     }
 }
 

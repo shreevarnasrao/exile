@@ -1184,6 +1184,7 @@ impl AppVM {
                 breaks: self.breaks_now(),
                 test_mode: false,
                 cancelled: false,
+                allowance_min: None,
             },
         });
     }
@@ -1267,6 +1268,7 @@ impl AppVM {
                 breaks: Some(breaks),
                 test_mode: false,
                 cancelled: false,
+                allowance_min: None,
             },
         });
     }
@@ -1650,6 +1652,8 @@ mod tests {
                         in_break_ids: Vec::new(),
                         time_ok: false,
                         tampered: false,
+                        allowance: Vec::new(),
+                        recent_blocked: Vec::new(),
                     },
                 }),
                 _ => Ok(Response::Ok),
@@ -1834,6 +1838,7 @@ mod tests {
         let (_, mo, d, wd, _) = ist::ist_parts(1_770_000_000_000);
         let st = State {
             last_trusted: Some(1_770_000_000_000),
+            allowance_use: Vec::new(),
             ..State::default()
         };
         let mut shown = AppVM::new(
@@ -1911,6 +1916,7 @@ mod tests {
                 apps: Vec::new(),
             }],
             last_trusted: Some(now),
+            allowance_use: Vec::new(),
             ..State::default()
         }
     }

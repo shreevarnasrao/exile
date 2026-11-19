@@ -49,6 +49,8 @@ pub enum Event {
     BlockEnded { id: String },
     BreakStarted { id: String },
     BreakEnded { id: String },
+    AllowanceStarted { id: String },
+    AllowanceEnded { id: String },
     TimeSynced,
     Tampered,
 }
@@ -75,6 +77,7 @@ pub struct Engine<P: Platform> {
     prev_enforcing: BTreeSet<String>,
     /// Schedule ids that were in a break at the last tick.
     prev_break: BTreeSet<String>,
+    prev_allowance: BTreeSet<String>,
     /// Monotonic time of the last periodic save of `last_trusted`.
     last_saved_trusted: i64,
     /// R38: the boot id, read once in `new`. A boot id cannot change while the process lives
@@ -119,6 +122,7 @@ impl<P: Platform> Engine<P> {
             resync_due: false,
             prev_enforcing: BTreeSet::new(),
             prev_break: BTreeSet::new(),
+            prev_allowance: BTreeSet::new(),
             last_saved_trusted: 0,
             boot_id,
             last_snapshot_mono: -1,
@@ -138,6 +142,7 @@ impl<P: Platform> Engine<P> {
             resync_due: false,
             prev_enforcing: BTreeSet::new(),
             prev_break: BTreeSet::new(),
+            prev_allowance: BTreeSet::new(),
             last_saved_trusted: 0,
             boot_id,
             last_snapshot_mono: -1,
@@ -228,6 +233,10 @@ impl<P: Platform> Engine<P> {
         let boot_id = self.boot_id.clone();
         let now = self.trusted_now();
 
+        // Allowance: close used-up pieces and drop rows of ended occurrences before the plan,
+        // so a used-up allowance enforces in this very tick.
+        self.allowance_housekeeping(now, &boot_id);
+
         // R38: while idle (nothing enforcing or in a break, and none starting within the
         // start lookahead) the process snapshot waits until 5 s have passed; the recent-apps
         // list (R3) follows. An enforcing or about-to-enforce tick snapshots every time
@@ -291,8 +300,16 @@ impl<P: Platform> Engine<P> {
         for id in self.prev_break.difference(&in_break) {
             events.push(Event::BreakEnded { id: id.clone() });
         }
+        let allowance = self.allowance_ids(now, &boot_id);
+        for id in allowance.difference(&self.prev_allowance) {
+            events.push(Event::AllowanceStarted { id: id.clone() });
+        }
+        for id in self.prev_allowance.difference(&allowance) {
+            events.push(Event::AllowanceEnded { id: id.clone() });
+        }
         self.prev_enforcing = active;
         self.prev_break = in_break;
+        self.prev_allowance = allowance;
 
         self.periodic_save(mono, now);
         events
@@ -310,6 +327,92 @@ impl<P: Platform> Engine<P> {
             in_break_ids: self.break_ids(now).into_iter().collect(),
             time_ok: now.is_some(),
             tampered: self.tampered,
+            allowance: self.allowance_views(now),
+            recent_blocked: Vec::new(),
+        }
+    }
+
+    /// Schedule ids whose allowance piece runs now (no trusted time: none, fail closed).
+    fn allowance_ids(&self, now: Option<Millis>, boot_id: &str) -> BTreeSet<String> {
+        let Some(t) = now else {
+            return BTreeSet::new();
+        };
+        self.state
+            .schedules
+            .iter()
+            .filter(|s| schedule::allowance_running(s, &self.state.allowance_use, t, boot_id))
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    /// One row per schedule in an occurrence now that has an allowance (R34 status).
+    fn allowance_views(&self, now: Option<Millis>) -> Vec<ipc::AllowanceView> {
+        let Some(t) = now else {
+            return Vec::new();
+        };
+        self.state
+            .schedules
+            .iter()
+            .filter(|s| {
+                !s.cancelled && schedule::current_occurrence_start(s, t, &self.boot_id).is_some()
+            })
+            .filter_map(|s| {
+                let min = s.allowance_min?;
+                let budget = schedule::allowance_budget_ms(min);
+                let used =
+                    schedule::current_allowance(s, &self.state.allowance_use, t, &self.boot_id)
+                        .map(|u| schedule::allowance_used_at(u, t).min(budget))
+                        .unwrap_or(0);
+                Some(ipc::AllowanceView {
+                    schedule_id: s.id.clone(),
+                    budget_ms: budget,
+                    used_ms: used,
+                    running: schedule::allowance_running(
+                        s,
+                        &self.state.allowance_use,
+                        t,
+                        &self.boot_id,
+                    ),
+                })
+            })
+            .collect()
+    }
+
+    /// Close allowance pieces whose budget is used up, and drop rows whose schedule is gone
+    /// or whose occurrence has ended. Saves when anything changed. Needs trusted time.
+    fn allowance_housekeeping(&mut self, now: Option<Millis>, boot_id: &str) {
+        let Some(t) = now else {
+            return;
+        };
+        if self.state.allowance_use.is_empty() {
+            return;
+        }
+        let before = self.state.allowance_use.clone();
+        let schedules = &self.state.schedules;
+        self.state.allowance_use.retain(|u| {
+            schedules.iter().any(|s| {
+                s.id == u.schedule_id
+                    && schedule::current_occurrence_start(s, t, boot_id) == Some(u.occurrence_start)
+            })
+        });
+        for u in self.state.allowance_use.iter_mut() {
+            let Some(rs) = u.running_since else {
+                continue;
+            };
+            let budget = schedules
+                .iter()
+                .find(|s| s.id == u.schedule_id)
+                .and_then(|s| s.allowance_min)
+                .map(schedule::allowance_budget_ms)
+                .unwrap_or(0);
+            if rs > t || schedule::allowance_used_at(u, t) >= budget {
+                u.used_ms = budget;
+                u.running_since = None;
+            }
+        }
+        if self.state.allowance_use != before && self.store.save(&self.state).is_err() {
+            // A failed save keeps the in-memory change; the policy already enforces from
+            // memory, and the next change or periodic save writes it.
         }
     }
 
@@ -687,6 +790,7 @@ pub(crate) mod testutil {
             breaks: None,
             test_mode: false,
             cancelled: false,
+            allowance_min: None,
         }
     }
 
@@ -723,6 +827,7 @@ pub(crate) mod testutil {
             breaks: None,
             test_mode: false,
             cancelled: false,
+            allowance_min: None,
         }
     }
 
@@ -1033,6 +1138,74 @@ mod tests {
         assert!(events.contains(&Event::BreakEnded {
             id: "s9".to_string()
         }));
+    }
+
+    /// Allowance: a running piece pauses the block, the engine closes it by itself when the
+    /// budget is used up (and saves that), with AllowanceStarted and AllowanceEnded events and
+    /// a status row. A reloaded engine keeps the used-up budget.
+    #[test]
+    fn allowance_piece_pauses_then_ends_by_itself() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
+            let mut s = at_schedule("sa", "l1", T0, T0 + 30 * MIN);
+            s.allowance_min = Some(2);
+            st.schedules.push(s);
+            st.last_trusted = Some(T0);
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(11, "/opt/games/game")]);
+        anchor_now(&mut e, T0);
+        e.tick();
+        assert_eq!(e.platform.killed, vec![11]);
+
+        let now = e.trusted_now();
+        let boot = e.boot_id.clone();
+        lock::apply(
+            &mut e.state,
+            lock::Change::StartAllowance {
+                schedule_id: "sa".to_string(),
+            },
+            now,
+            &boot,
+        )
+        .expect("start the allowance");
+        e.platform.mono += 1_000;
+        let events = e.tick();
+        assert_eq!(e.platform.killed.len(), 1, "no kill during the piece");
+        assert!(events.contains(&Event::AllowanceStarted {
+            id: "sa".to_string()
+        }));
+        let row = &e.status().allowance[0];
+        assert!(row.running);
+        assert_eq!(row.budget_ms, 120_000);
+        assert!(e.status().locked, "a running piece keeps the lock");
+
+        // 2 minutes later the budget is used up: the engine ends the piece and enforces.
+        e.platform.mono += 120_000;
+        let events = e.tick();
+        assert_eq!(e.platform.killed, vec![11, 11]);
+        assert!(events.contains(&Event::AllowanceEnded {
+            id: "sa".to_string()
+        }));
+        let row = &e.status().allowance[0];
+        assert!(!row.running);
+        assert_eq!(row.used_ms, 120_000);
+
+        // The used-up budget is on disk: a new engine refuses a new piece.
+        let mut b = engine_with(&dir, BOOT1, vec![proc(11, "/opt/games/game")]);
+        anchor_now(&mut b, T0 + 3 * MIN);
+        assert_eq!(b.state.allowance_use[0].used_ms, 120_000);
+        let now = b.trusted_now();
+        assert!(lock::apply(
+            &mut b.state,
+            lock::Change::StartAllowance {
+                schedule_id: "sa".to_string(),
+            },
+            now,
+            BOOT1,
+        )
+        .is_err());
     }
 
     /// R3: windowed non-exempt processes become recent apps, newest first, at most 50; exempt,

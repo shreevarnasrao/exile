@@ -1,7 +1,8 @@
 //! The lock (R18 to R22, R28, R31, R32). Every change to `State` goes through `apply`.
 
 use crate::model::{
-    AppEntry, AppList, BlockAction, EndRule, ListKind, Millis, Schedule, Settings, State,
+    AllowanceUse, AppEntry, AppList, BlockAction, EndRule, ListKind, Millis, Schedule, Settings,
+    State,
 };
 use crate::schedule;
 
@@ -47,6 +48,15 @@ pub enum Change {
     },
     CancelTest {
         id: String,
+    },
+    /// Start spending the allowance of an enforcing schedule (allowed while locked: the
+    /// budget was fixed with the schedule).
+    StartAllowance {
+        schedule_id: String,
+    },
+    /// Stop spending the allowance (always allowed: it only makes the block stricter).
+    StopAllowance {
+        schedule_id: String,
     },
     UpdateSettings {
         settings: Settings,
@@ -247,6 +257,7 @@ pub fn apply(
                 breaks: None,
                 test_mode: false,
                 cancelled: false,
+                allowance_min: None,
             });
         }
         Change::StartTest {
@@ -276,6 +287,7 @@ pub fn apply(
                 breaks: None,
                 test_mode: true,
                 cancelled: false,
+                allowance_min: None,
             });
         }
         Change::CancelTest { id } => {
@@ -286,6 +298,88 @@ pub fn apply(
                 return Err(LockError::NotTestMode);
             }
             s.cancelled = true;
+        }
+        Change::StartAllowance { schedule_id } => {
+            // Allowed while locked: the budget was fixed when the schedule was made (R18).
+            let Some(t) = now else {
+                return Err(LockError::Invalid(
+                    "the allowance needs trusted time; try again in a moment".to_string(),
+                ));
+            };
+            let Some(s) = state.schedules.iter().find(|s| s.id == schedule_id) else {
+                return Err(LockError::NotFound);
+            };
+            let Some(min) = s.allowance_min else {
+                return Err(LockError::Invalid(
+                    "this block has no allowance".to_string(),
+                ));
+            };
+            if !schedule::allowance_bound_ok(min) || s.test_mode || s.breaks.is_some() {
+                return Err(LockError::Invalid(
+                    "this block has no allowance".to_string(),
+                ));
+            }
+            if !schedule::is_enforcing(s, t, boot_id) {
+                return Err(LockError::Invalid(
+                    "this block is not running now".to_string(),
+                ));
+            }
+            let Some(occ) = schedule::current_occurrence_start(s, t, boot_id) else {
+                return Err(LockError::Invalid(
+                    "this block is not running now".to_string(),
+                ));
+            };
+            let budget = schedule::allowance_budget_ms(min);
+            let id = s.id.clone();
+            match state
+                .allowance_use
+                .iter_mut()
+                .find(|u| u.schedule_id == id && u.occurrence_start == occ)
+            {
+                Some(u) => {
+                    if u.running_since.is_some() {
+                        return Err(LockError::Invalid(
+                            "the allowance is already running".to_string(),
+                        ));
+                    }
+                    if u.used_ms >= budget {
+                        return Err(LockError::Invalid(
+                            "the allowance for this block is used up".to_string(),
+                        ));
+                    }
+                    u.running_since = Some(t);
+                }
+                None => state.allowance_use.push(AllowanceUse {
+                    schedule_id: id,
+                    occurrence_start: occ,
+                    used_ms: 0,
+                    running_since: Some(t),
+                }),
+            }
+        }
+        Change::StopAllowance { schedule_id } => {
+            // Always allowed: it only makes the block stricter. With no trusted time the
+            // elapsed time of the piece is unknown, so the whole budget counts as used
+            // (fail closed: time is never given back).
+            let budget = state
+                .schedules
+                .iter()
+                .find(|s| s.id == schedule_id)
+                .and_then(|s| s.allowance_min)
+                .map(schedule::allowance_budget_ms)
+                .unwrap_or(0);
+            for u in state
+                .allowance_use
+                .iter_mut()
+                .filter(|u| u.schedule_id == schedule_id && u.running_since.is_some())
+            {
+                let used = match now {
+                    Some(t) => schedule::allowance_used_at(u, t),
+                    None => budget,
+                };
+                u.used_ms = used.min(budget);
+                u.running_since = None;
+            }
         }
         Change::UpdateSettings { settings } => {
             if is_locked(state, now, boot_id)

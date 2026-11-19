@@ -120,6 +120,7 @@ fn allowed_while_tampered(change: &Change) -> bool {
             | Change::StartNow { .. }
             | Change::StartTest { .. }
             | Change::CancelTest { .. }
+            | Change::StopAllowance { .. }
     )
 }
 
