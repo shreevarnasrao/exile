@@ -103,3 +103,11 @@ A blocked script (`.sh`, `.bat`, `.ps1`, `.py` and so on) runs inside its host (
 - A script whose text is piped into a shell (`bash -c "$(cat game.sh)"`, `bash < game.sh`) has no file name on the command line, so Lockdown cannot see which script runs. To block scripts, put the shell or interpreter itself on the block list, or use an allow list. The user guide says so.
 - Lockdown checks running processes every 500 ms while a block is active. A process that starts and ends inside one check can finish. A desktop app gives no real use in that time; a kernel hook would be needed to close the gap, and a kernel driver is out of scope.
 - Fixed in pass 2: a blocked app started through the Linux program loader (`ld-linux`) and a renamed copy of a shell or interpreter are now caught (RT2-01, RT2-03).
+
+## 19 Nov 2026: red-team pass 3, files named on a command line
+
+- Pass 3 beat the script rule four ways: an option value before the script name, a renamed or hard-linked script, an interpreter that is not on the lists, and a patched interpreter (RT3-01 to RT3-04).
+- Decision: Lockdown stops guessing which argument is the script. For every process, the service resolves the files its command line names (up to 8, using the process's working folder) and hashes the small ones (up to 32 MiB). A block entry matches such a file by path, by name or by SHA-256.
+- Why: it does not depend on knowing the interpreter or its options, and a renamed or linked copy keeps its hash.
+- Cost: a program that only opens a blocked file (an editor, `cat`) is stopped too while the block runs. That is accepted: the command line can only add blocking, never allow (R1). Lockdown's own programs and the system list are exempt, so lists can still be edited.
+- Still a known limit: script text piped into a shell (pass 2).
