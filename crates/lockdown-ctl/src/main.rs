@@ -1,8 +1,9 @@
 //! lockdownctl: the scriptable client of the pipe, for tests and UI automation. Same rules as the UI.
 //!
 //! Every subcommand is turned into a `lock::Change` inside `Request::Change` and the JSON of the
-//! `Response` goes to stdout. Exit 0 on `Ok`/`Status`/`Recent`, 3 on `Error`, 2 on bad usage, 4
-//! when the pipe cannot be opened. Argument parsing uses only std. Ids are random 16 hex
+//! `Response` goes to stdout. Exit 0 on `Ok`/`Status`/`Recent` and on `uninstall-check` when
+//! nothing is locked, 3 on `Error` and on `uninstall-check` while locked, 2 on bad usage, 4
+//! when the pipe cannot be opened (part 5). Argument parsing uses only std. Ids are random 16 hex
 //! characters. IST times use a local parser (the `ist` crate belongs to another worker):
 //! `days_from_civil*86400000 + h*3600000 + m*60000 - 19800000`. `add-app`/`remove-app` read the
 //! saved lists from `Response::Status` first, so the `Change::UpdateList` they send replaces the
@@ -52,6 +53,9 @@ fn run(args: &[String]) -> i32 {
             return 4;
         }
     };
+    if cmd == Command::UninstallCheck {
+        return uninstall_check(client);
+    }
     match ask(cmd, &mut client) {
         Ok(resp) => {
             println!("{}", ipc::encode(&resp).trim_end());
@@ -69,10 +73,10 @@ fn run(args: &[String]) -> i32 {
 
 /// Ask the service one command. `add-app`/`remove-app` first read the saved lists from
 /// `Response::Status`, so the `Change::UpdateList` they send replaces the whole list with one
-/// app added or removed. `uninstall-check` only reads the status, so an uninstall script can
-/// decide: 0 when uninstall may go ahead, 3 while locked (R22).
+/// app added or removed.
 fn ask(cmd: Command, client: &mut Client) -> Result<Response, String> {
     let request = match cmd {
+        // run answers UninstallCheck before ask (the reply decides its line and exit code).
         Command::Status | Command::Lists | Command::UninstallCheck => Request::GetStatus,
         Command::Quit => Request::Change {
             change: Change::Quit,
@@ -499,6 +503,32 @@ fn ist(s: &str, bad: &dyn Fn() -> String) -> Result<i64, String> {
     )
 }
 
+/// The `uninstall-check` outcome for one status: the line an uninstall script prints, and
+/// the exit code: 3 while locked, 0 when not (R22). Pure, so the exact words carry tests.
+fn uninstall_check_reply(locked: bool) -> (i32, &'static str) {
+    if locked {
+        (3, "locked: a block is active or scheduled")
+    } else {
+        (0, "not locked")
+    }
+}
+
+/// `uninstall-check`: one short line on stdout, never the whole status JSON, and its exit
+/// code for the package's prerm: 3 while locked, 0 when not, 4 on any pipe failure (R22).
+fn uninstall_check(mut client: Client) -> i32 {
+    match fetch_status(&mut client) {
+        Ok(status) => {
+            let (code, line) = uninstall_check_reply(status.locked);
+            println!("{line}");
+            code
+        }
+        Err(e) => {
+            eprintln!("lockdownctl: {e}");
+            4
+        }
+    }
+}
+
 /// Turn `key=value` pairs into one full `Settings`: every key of docs/SPEC.md, or bad usage.
 fn saved_settings(pairs: Vec<(String, String)>) -> Result<Settings, String> {
     fn flag(key: &str, value: &str) -> Result<bool, String> {
@@ -536,7 +566,7 @@ fn saved_settings(pairs: Vec<(String, String)>) -> Result<Settings, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, saved_settings, Command};
+    use super::{parse, saved_settings, uninstall_check_reply, Command};
     use lockdown_core::model::{BlockAction, ListKind, Repeat};
 
     fn args(list: &[&str]) -> Vec<String> {
@@ -751,6 +781,17 @@ mod tests {
         let err = saved_settings(pairs).expect_err("bad value");
         assert!(err.contains("use true or false"));
         assert!(parse(&args(&["settings"])).is_err());
+    }
+
+    /// Part 5: `uninstall-check` prints one short line and exits 3 while a block is active
+    /// or scheduled, 0 when not, never the whole status JSON which misled a test.
+    #[test]
+    fn part5_uninstall_check_lines() {
+        assert_eq!(
+            uninstall_check_reply(true),
+            (3, "locked: a block is active or scheduled")
+        );
+        assert_eq!(uninstall_check_reply(false), (0, "not locked"));
     }
 
     #[test]
