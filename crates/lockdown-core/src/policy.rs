@@ -21,6 +21,10 @@ pub struct PolicyInput<'a> {
     pub os: Os,
     pub install_dir: &'a str,
     pub chrome_hashes: &'a [String],
+    /// RT2-03: SHA-256 of this machine's script hosts, hashed once at start. A process whose
+    /// running file matches one is a script host whatever its name, so the block side still
+    /// reads the script it runs from its command line.
+    pub host_hashes: &'a [String],
 }
 
 /// One schedule enforcing under this input.
@@ -96,7 +100,10 @@ pub fn decide(input: &PolicyInput, p: &ProcessInfo) -> Verdict {
     let lists = enforcing_lists(input);
     // 5. Any enforcing blocklist matches: Block (R2, R17).
     if lists.iter().any(|l| {
-        l.kind == ListKind::Block && l.apps.iter().any(|e| block_entry_matches(e, p, input.os))
+        l.kind == ListKind::Block
+            && l.apps
+                .iter()
+                .any(|e| block_entry_matches(e, p, input.os, input.host_hashes))
     }) {
         return Verdict::Block;
     }

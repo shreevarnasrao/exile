@@ -301,6 +301,8 @@ impl<P: Platform> Engine<P> {
             os: self.platform.os(),
             install_dir: &self.install_dir,
             chrome_hashes: &self.chrome_hashes,
+            // The real list is filled in Engine::new (RT2-03); empty until then.
+            host_hashes: &[],
         }
     }
 
