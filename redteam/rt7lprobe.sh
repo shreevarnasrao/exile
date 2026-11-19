@@ -304,16 +304,24 @@ if [ "$PHASE" = time ]; then
   cp /bin/sleep "$FX/game"; chmod 755 "$FX/game"
 
   DPID_N=on
-  start_daemon "$ST" "$RUN"
-  R1=$DPID
-  echo "EVID: T1 root daemon pid=$R1"
+  sudo env LOCKDOWN_STATE_DIR="$ST" LOCKDOWN_RUN_DIR="$RUN" LOCKDOWN_DEV_ESCAPE=1 setsid "$DM" run >"$FX/daemon-time-on.log" 2>&1 &
+  R1=$!
+  for _ in $(seq 1 60); do [ -S "$RUN/lockdown.sock" ] && break; sleep 0.5; done
+  [ -S "$RUN/lockdown.sock" ] || die "root daemon socket never appeared"
+  echo "EVID: T1 root daemon up (sudo pid wrapper $R1)"
   wait_time_ok "$RUN" 90 || die "trusted time never synced"
   send "$RUN" "create list l1" "{\"req\":\"change\",\"change\":{\"op\":\"create_list\",\"list\":$(list_json l1 block "$FX/game")}}"
   send "$RUN" "start_now l1 5m" '{"req":"change","change":{"op":"start_now","list_id":"l1","minutes":5,"id":"rt7l-off"}}'
   "$FX/game" 300 & GK=$!
   sleep 4
   if kill -0 "$GK" 2>/dev/null; then echo "EVID: T1 blocked game, healthy daemon: ALIVE (broken)"; else echo "EVID: T1 blocked game, healthy daemon: killed"; fi
-  cleanup_daemon "$R1"; sleep 1
+  # The stranger (the VM user, no sudo) against a REAL (non-test) active block now.
+  send "$RUN" "stranger protection_off vs a real block" '{"req":"change","change":{"op":"update_settings","settings":{"use_24h":false,"block_task_manager":true,"block_settings":true,"action":"close","notify_block_start":true,"notify_break_start":true,"notify_break_end":true,"notify_block_end":true,"chrome_allowed":[],"protection_on":false}}}'
+  send "$RUN" "stranger quit vs a real block" '{"req":"change","change":{"op":"quit"}}'
+  send "$RUN" "stranger uninstall vs a real block" '{"req":"change","change":{"op":"uninstall"}}'
+  send "$RUN" "cancel_test on a real block (NotTestMode)" '{"req":"change","change":{"op":"cancel_test","id":"rt7l-off"}}'
+  send "$RUN" "stranger allow_chrome while blocked" '{"req":"change","change":{"op":"allow_chrome","entry":{"path":"/opt/google/chrome/chrome","name":"chrome"}}}'
+  sudo pkill -f 'lockdownd run' 2>/dev/null; sleep 1
 
   # T2: restart the SAME state with NO network (net namespace): the block must keep
   # enforcing, new blocks must stay refused, uninstall-check must refuse (R22 offline).
