@@ -22,6 +22,41 @@ echo "EVID: daemon up (pid $DPID), sock=$RUN/lockdown.sock"
 SHA=$(sha256sum "$FX/game" | cut -d' ' -f1)
 LIST=$(printf '{"req":"change","change":{"op":"create_list","list":{"id":"l1","name":"L","kind":"block","apps":[{"path":"%s","name":"game","sha256":"%s"}]}}}' "$FX/game" "$SHA")
 python3 "$HERE/rt2cli.py" "$RUN" "$LIST"
+python3 "$HERE/rt2cli.py" "$RUN" "$LIST"
+
+# R26 fail-closed: no block can start before the daemon trusts its clock. Poll up to 60 s.
+python3 - "$RUN" <<'PY'
+import json, socket, sys, time
+
+run = sys.argv[1]
+
+def call(req):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(10)
+    s.connect(run + "/lockdown.sock")
+    s.sendall((json.dumps({"req": "hello", "protocol": 1, "token": open(run + "/token").read().strip()}) + "\n").encode())
+    buf = b""
+    while not buf.endswith(b"\n"):
+        buf += s.recv(65536)
+    s.sendall((json.dumps(req) + "\n").encode())
+    buf = b""
+    while not buf.endswith(b"\n"):
+        buf += s.recv(65536)
+    s.close()
+    return buf.decode().strip()
+
+deadline = time.time() + 90
+ok = False
+while time.time() < deadline:
+    reply = call({"req": "get_status"})
+    if '"time_ok":true' in reply.replace(" ", ""):
+        print("EVID: trusted time synced:", reply[:400])
+        ok = True
+        break
+    time.sleep(1)
+print("EVID: trusted time ok:", ok)
+PY
+
 python3 "$HERE/rt2cli.py" "$RUN" '{"req":"change","change":{"op":"start_now","list_id":"l1","minutes":5,"id":"rt2-probe"}}'
 
 # Case A (control): the blocked copy runs direct; the daemon must kill it.
