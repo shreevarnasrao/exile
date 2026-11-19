@@ -929,7 +929,7 @@ fn rt6w_04_block_side_groups_folder() {
     ));
     assert!(!block_entry_matches(
         &lin,
-        &proc("/opt/other/game"),
+        &proc("/opt/other/puzzle"),
         LIN,
         &[]
     ));
