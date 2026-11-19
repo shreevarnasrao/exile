@@ -33,8 +33,8 @@ touch "$d"
 # Keep the VM clean by itself: drop branch checkouts unused for 2 days, and their bundles.
 find ~/lockdown -mindepth 1 -maxdepth 1 -type d ! -name bundles ! -name "$safe" -mtime +2 -exec rm -rf {} + 2>/dev/null
 find ~/lockdown/bundles -type f -mtime +2 -delete 2>/dev/null
-# Low disk (under 5 GiB free): drop every other branch checkout too; it is rebuilt on its next run.
-if [ "$(df -Pk ~ | tail -1 | tr -s " " | cut -d " " -f4)" -lt 5242880 ]; then
+# Low disk (under 12 GiB free; one branch build needs about 8 GiB): drop every other branch checkout too; it is rebuilt on its next run.
+if [ "$(df -Pk ~ | tail -1 | tr -s " " | cut -d " " -f4)" -lt 12582912 ]; then
   find ~/lockdown -mindepth 1 -maxdepth 1 -type d ! -name bundles ! -name "$safe" -exec rm -rf {} + 2>/dev/null
 fi
 cd "$d" || exit 70
