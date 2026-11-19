@@ -506,6 +506,9 @@ fn is_shared_folder_linux(dir: &str) -> bool {
     };
     match rest.find('/') {
         None => true, // /home/<u>
-        Some(i) => matches!(&rest[i + 1..], "Downloads" | "Desktop" | "Documents" | ".local/bin"),
+        Some(i) => matches!(
+            &rest[i + 1..],
+            "Downloads" | "Desktop" | "Documents" | ".local/bin"
+        ),
     }
 }

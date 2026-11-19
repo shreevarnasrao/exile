@@ -406,7 +406,11 @@ impl ExeWatch {
     fn new() -> Self {
         let path = std::env::current_exe().ok();
         let stamp = path.as_deref().and_then(Self::stamp_of);
-        Self { path, stamp, next: Instant::now() + Duration::from_secs(10) }
+        Self {
+            path,
+            stamp,
+            next: Instant::now() + Duration::from_secs(10),
+        }
     }
 
     fn stamp_of(path: &Path) -> Option<(u64, std::time::SystemTime)> {

@@ -353,13 +353,16 @@ impl<P: Platform> Engine<P> {
         self.state
             .schedules
             .iter()
-            .filter(|s| !s.cancelled && schedule::current_occurrence_start(s, t, &self.boot_id).is_some())
+            .filter(|s| {
+                !s.cancelled && schedule::current_occurrence_start(s, t, &self.boot_id).is_some()
+            })
             .filter_map(|s| {
                 let min = s.allowance_min?;
                 let budget = schedule::allowance_budget_ms(min);
-                let used = schedule::current_allowance(s, &self.state.allowance_use, t, &self.boot_id)
-                    .map(|u| schedule::allowance_used_at(u, t).min(budget))
-                    .unwrap_or(0);
+                let used =
+                    schedule::current_allowance(s, &self.state.allowance_use, t, &self.boot_id)
+                        .map(|u| schedule::allowance_used_at(u, t).min(budget))
+                        .unwrap_or(0);
                 Some(ipc::AllowanceView {
                     schedule_id: s.id.clone(),
                     budget_ms: budget,

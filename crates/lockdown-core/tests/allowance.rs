@@ -87,7 +87,10 @@ fn enforcing(state: &State, now: Option<Millis>) -> Vec<String> {
         chrome_hashes: &[],
         host_hashes: &[],
     };
-    enforcing_lists(&input).iter().map(|l| l.id.clone()).collect()
+    enforcing_lists(&input)
+        .iter()
+        .map(|l| l.id.clone())
+        .collect()
 }
 
 #[test]
@@ -112,7 +115,11 @@ fn the_budget_splits_into_pieces_and_then_is_used_up() {
     assert!(enforcing(&s, Some(T + 25 * MIN + 59_000)).is_empty());
     assert_eq!(enforcing(&s, Some(T + 26 * MIN)), vec!["games"]);
     stop(&mut s, Some(T + 40 * MIN)).unwrap();
-    assert_eq!(s.allowance_use[0].used_ms, (10 * MIN) as u64, "capped at the budget");
+    assert_eq!(
+        s.allowance_use[0].used_ms,
+        (10 * MIN) as u64,
+        "capped at the budget"
+    );
     assert!(matches!(
         start(&mut s, T + 41 * MIN),
         Err(LockError::Invalid(m)) if m.contains("used up")
@@ -154,7 +161,9 @@ fn start_is_refused_outside_the_block_and_without_time() {
 fn start_twice_is_refused() {
     let mut s = running();
     start(&mut s, T + MIN).unwrap();
-    assert!(matches!(start(&mut s, T + 2 * MIN), Err(LockError::Invalid(m)) if m.contains("already")));
+    assert!(
+        matches!(start(&mut s, T + 2 * MIN), Err(LockError::Invalid(m)) if m.contains("already"))
+    );
 }
 
 #[test]
@@ -218,7 +227,10 @@ fn each_repeat_occurrence_gets_a_fresh_budget() {
     stop(&mut s, Some(T + 11 * MIN)).unwrap();
     assert!(start(&mut s, T + 20 * MIN).is_err(), "day 1 used up");
     start(&mut s, T + DAY + MIN).unwrap();
-    assert!(enforcing(&s, Some(T + DAY + 2 * MIN)).is_empty(), "day 2 has its own budget");
+    assert!(
+        enforcing(&s, Some(T + DAY + 2 * MIN)).is_empty(),
+        "day 2 has its own budget"
+    );
 }
 
 #[test]
@@ -238,13 +250,22 @@ fn validation_rules() {
     assert_eq!(schedule::validate(&ok, true), Ok(()));
 
     let zero = sched("a", "games", T, T + 60 * MIN, Some(0));
-    assert_eq!(schedule::validate(&zero, true), Err(ScheduleError::BadAllowance));
+    assert_eq!(
+        schedule::validate(&zero, true),
+        Err(ScheduleError::BadAllowance)
+    );
 
     let too_long = sched("a", "games", T, T + 60 * MIN, Some(61));
-    assert_eq!(schedule::validate(&too_long, true), Err(ScheduleError::BadAllowance));
+    assert_eq!(
+        schedule::validate(&too_long, true),
+        Err(ScheduleError::BadAllowance)
+    );
 
     let over_day = sched("a", "games", T, T + 2 * DAY, Some(1441));
-    assert_eq!(schedule::validate(&over_day, true), Err(ScheduleError::BadAllowance));
+    assert_eq!(
+        schedule::validate(&over_day, true),
+        Err(ScheduleError::BadAllowance)
+    );
 
     let mut with_breaks = sched("a", "games", T, T + 60 * MIN, Some(10));
     with_breaks.breaks = Some(Breaks {
@@ -258,7 +279,10 @@ fn validation_rules() {
 
     let mut test = sched("a", "games", T, T + 5 * MIN, Some(1));
     test.test_mode = true;
-    assert_eq!(schedule::validate(&test, true), Err(ScheduleError::TestAllowance));
+    assert_eq!(
+        schedule::validate(&test, true),
+        Err(ScheduleError::TestAllowance)
+    );
 
     let restart = Schedule {
         end: EndRule::UntilRestart {

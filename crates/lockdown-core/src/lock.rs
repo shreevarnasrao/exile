@@ -310,16 +310,24 @@ pub fn apply(
                 return Err(LockError::NotFound);
             };
             let Some(min) = s.allowance_min else {
-                return Err(LockError::Invalid("this block has no allowance".to_string()));
+                return Err(LockError::Invalid(
+                    "this block has no allowance".to_string(),
+                ));
             };
             if !schedule::allowance_bound_ok(min) || s.test_mode || s.breaks.is_some() {
-                return Err(LockError::Invalid("this block has no allowance".to_string()));
+                return Err(LockError::Invalid(
+                    "this block has no allowance".to_string(),
+                ));
             }
             if !schedule::is_enforcing(s, t, boot_id) {
-                return Err(LockError::Invalid("this block is not running now".to_string()));
+                return Err(LockError::Invalid(
+                    "this block is not running now".to_string(),
+                ));
             }
             let Some(occ) = schedule::current_occurrence_start(s, t, boot_id) else {
-                return Err(LockError::Invalid("this block is not running now".to_string()));
+                return Err(LockError::Invalid(
+                    "this block is not running now".to_string(),
+                ));
             };
             let budget = schedule::allowance_budget_ms(min);
             let id = s.id.clone();
