@@ -1251,7 +1251,36 @@ mod tests {
             e.platform.boot_reads.get()
         );
     }
+    /// RT7L-04: the lookahead must cover the 5 s idle-snapshot cadence. A block that starts
+    /// 5.5 s out sits inside one idle-snapshot span, so the start still gets a kill on the
+    /// first tick after it (R12), not up to 5 s after the snapshot cadence caught up.
+    #[test]
+    fn rt7l_04_lookahead_covers_idle_cadence() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
+            // The block starts 5.5 s after the anchor: outside the old 2 s lookahead, inside
+            // the 5 s idle-snapshot span the tick could otherwise sleep through.
+            st.schedules
+                .push(at_schedule("s1", "l1", T0 + 5_500, T0 + 30 * MIN));
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(3, "/opt/games/game")]);
+        anchor_now(&mut e, T0);
+        // The tick at +1.0 s is idle, but the start at +5.5 s is within the idle
+        // cadence: its snapshot must already be on every tick from now.
+        e.platform.mono += 500;
+        e.tick();
+        e.platform.mono += 500;
+        e.tick();
+        assert_eq!(e.platform.snapshots, 2);
+        // The block starts at +5.5 s; the kill comes on the first tick it is active.
+        e.platform.mono += 4_500;
+        e.tick();
+        assert_eq!(e.platform.killed, vec![3]);
+    }
 }
+
 
 /// RT2-03: the script hosts of this machine as paths, hashed once at start. Linux lists the
 /// fixed shells and interpreters, every `/usr/bin/python3*` and `/usr/bin/python`, and the
