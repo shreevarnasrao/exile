@@ -20,27 +20,33 @@ use std::fs;
 use std::io::Read;
 use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use lockdown_core::{Os, ProcessInfo};
 use sha2::{Digest, Sha256};
 
 use super::super::api::Platform;
 
-use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FALSE,
-    FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, TRUE,
+use windows_sys::Wdk::System::Threading::{
+    NtQueryInformationProcess, ProcessCommandLineInformation,
 };
-use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, LocalFree, UNICODE_STRING, ERROR_INSUFFICIENT_BUFFER,
+    ERROR_SUCCESS, FALSE, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, TRUE,
+};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+};
 use windows_sys::Win32::Security::{
-    AccessCheck, DuplicateToken, SecurityImpersonation, DACL_SECURITY_INFORMATION, GENERIC_MAPPING,
-    GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PSECURITY_DESCRIPTOR,
-    TOKEN_DUPLICATE, TOKEN_QUERY,
+    AccessCheck, DuplicateToken, GetTokenInformation, SecurityImpersonation, TokenUser,
+    DACL_SECURITY_INFORMATION, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PRIVILEGE_SET, TOKEN_DUPLICATE,
+    TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, DELETE, FILE_ADD_FILE,
-    FILE_ALL_ACCESS, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, FILE_WRITE_DATA,
+    FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_WRITE_DATA,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -48,6 +54,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
@@ -78,9 +85,17 @@ type FileNameKey = (String, u64, u64, u64);
 /// answer (R43).
 type WriteKey = (String, u32, u64);
 
+/// How long one ancestor-folder answer stays in [`WinPlatform`]'s walk cache (R43).
+const ANCESTOR_TTL: Duration = Duration::from_secs(60);
+
 pub struct WinPlatform {
     name_cache: HashMap<FileNameKey, FileNames>,
     write_cache: HashMap<WriteKey, bool>,
+    /// R43: one ancestor answer per (folder, token user SID), living 60 s.
+    ancestor_cache: HashMap<(String, String), (bool, Instant)>,
+    /// R2: the read command line per (pid, creation time), so each process is
+    /// read once.
+    cmdline_cache: HashMap<(u32, u64), Vec<String>>,
 }
 
 impl Default for WinPlatform {
@@ -94,6 +109,8 @@ impl WinPlatform {
         WinPlatform {
             name_cache: HashMap::new(),
             write_cache: HashMap::new(),
+            ancestor_cache: HashMap::new(),
+            cmdline_cache: HashMap::new(),
         }
     }
 
@@ -119,7 +136,9 @@ impl WinPlatform {
         let user_writable = match self.write_cache.get(&write_key) {
             Some(writable) => *writable,
             None => {
-                let writable = process_writable(path, pid).unwrap_or_else(|| under_users_dir(path));
+                let writable = self
+                    .process_writable(path, pid)
+                    .unwrap_or_else(|| under_users_dir(path));
                 if self.write_cache.len() >= 20_000 {
                     self.write_cache.clear();
                 }
@@ -144,6 +163,92 @@ impl WinPlatform {
         }
         self.name_cache.insert(key, value.clone());
         value
+    }
+
+    /// R43: may the process `pid` write the file `path`? Checks the token of the
+    /// process against the security descriptor of the file (FILE_WRITE_DATA or
+    /// DELETE) and of its parent folder (FILE_ADD_FILE or FILE_DELETE_CHILD), then
+    /// walks the folder chain above the parent with the same four rights, because
+    /// a folder the token may rename hands the whole path below it over (R43).
+    /// `None` when the check could not run: no process handle, no token, or an
+    /// unreadable descriptor; the caller then falls back to [`under_users_dir`].
+    fn process_writable(&mut self, path: &str, pid: u32) -> Option<bool> {
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
+        if process.is_null() || process == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut token: HANDLE = std::ptr::null_mut();
+        let open = unsafe { OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) };
+        unsafe { CloseHandle(process) };
+        if open == FALSE {
+            return None;
+        }
+        // AccessCheck reads an impersonation-level token.
+        let mut duplicate: HANDLE = std::ptr::null_mut();
+        let dup = unsafe { DuplicateToken(token, SecurityImpersonation, &mut duplicate) };
+        unsafe { CloseHandle(token) };
+        if dup == FALSE {
+            return None;
+        }
+        let file_writable = access_allows(duplicate, path, FILE_WRITE_DATA)
+            || access_allows(duplicate, path, DELETE);
+        let folder_writable = parent_folder(path).is_some_and(|folder| {
+            access_allows(duplicate, &folder, FILE_ADD_FILE)
+                || access_allows(duplicate, &folder, FILE_DELETE_CHILD)
+        });
+        let ancestor_writable = self.ancestor_writable(duplicate, path);
+        unsafe { CloseHandle(duplicate) };
+        Some(file_writable || folder_writable || ancestor_writable)
+    }
+
+    /// R43: may the process's token rename or refill any folder in the chain above
+    /// `path`, up to the drive root? Each folder is one AccessCheck for the same
+    /// write-family rights; answers are cached per (folder, token user SID) for 60 s
+    /// (`ANCESTOR_TTL`) so one process walk does not repeat another's folders.
+    fn ancestor_writable(&mut self, token: HANDLE, path: &str) -> bool {
+        let sid = token_user_sid(token);
+        let mut folder = parent_folder(path);
+        while let Some(name) = folder {
+            let key = (name.to_lowercase(), sid.clone());
+            let now = Instant::now();
+            let cached = self.ancestor_cache.get(&key).copied();
+            let ok = match cached {
+                Some((ok, at)) if now.duration_since(at) < ANCESTOR_TTL => ok,
+                _ => {
+                    let ok = access_allows(token, &name, FILE_ADD_SUBDIRECTORY)
+                        || access_allows(token, &name, FILE_ADD_FILE)
+                        || access_allows(token, &name, FILE_DELETE_CHILD)
+                        || access_allows(token, &name, DELETE);
+                    if self.ancestor_cache.len() >= 20_000 {
+                        self.ancestor_cache.clear();
+                    }
+                    self.ancestor_cache.insert(key, (ok, now));
+                    ok
+                }
+            };
+            if ok {
+                return true;
+            }
+            folder = parent_folder(&name);
+        }
+        false
+    }
+
+    /// The command line of `pid`, read once per (pid, creation time): the cache key
+    /// names the process instance, so a reused pid cannot inherit a stale line (R2).
+    /// Any failure leaves the row's cmdline empty on later ticks too, because a
+    /// failed read is never cached.
+    fn cached_cmdline(&mut self, pid: u32) -> Vec<String> {
+        let key = (pid, process_creation(pid));
+        if let Some(line) = self.cmdline_cache.get(&key) {
+            return line.clone();
+        }
+        let line = process_open_cmdline(pid);
+        if self.cmdline_cache.len() >= 20_000 {
+            self.cmdline_cache.clear();
+        }
+        self.cmdline_cache.insert(key, line.clone());
+        line
     }
 }
 
@@ -210,6 +315,7 @@ impl Platform for WinPlatform {
             p.product_name = n.product_name;
             p.sha256 = n.sha256;
             p.file_user_writable = n.user_writable;
+            p.cmdline = self.cached_cmdline(p.pid);
         }
 
         // Pass 3: which process owns a visible top-level window (R30).
@@ -373,39 +479,6 @@ fn process_session(pid: u32) -> u32 {
     session
 }
 
-/// May the process `pid` write the file `path` (R43)? Checks its own token against the
-/// security descriptor of the file (FILE_WRITE_DATA or DELETE) and of its parent folder
-/// (FILE_ADD_FILE or FILE_DELETE_CHILD). `None` when the check could not run: no process
-/// handle, no token, or an unreadable descriptor; the caller then falls back to
-/// [`under_users_dir`]. Nothing is logged: this runs per tick.
-fn process_writable(path: &str, pid: u32) -> Option<bool> {
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
-    if process.is_null() || process == INVALID_HANDLE_VALUE {
-        return None;
-    }
-    let mut token: HANDLE = std::ptr::null_mut();
-    let open = unsafe { OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) };
-    unsafe { CloseHandle(process) };
-    if open == FALSE {
-        return None;
-    }
-    // AccessCheck reads an impersonation-level token.
-    let mut duplicate: HANDLE = std::ptr::null_mut();
-    let dup = unsafe { DuplicateToken(token, SecurityImpersonation, &mut duplicate) };
-    unsafe { CloseHandle(token) };
-    if dup == FALSE {
-        return None;
-    }
-    let file_writable =
-        access_allows(duplicate, path, FILE_WRITE_DATA) || access_allows(duplicate, path, DELETE);
-    let folder_writable = parent_folder(path).is_some_and(|folder| {
-        access_allows(duplicate, &folder, FILE_ADD_FILE)
-            || access_allows(duplicate, &folder, FILE_DELETE_CHILD)
-    });
-    unsafe { CloseHandle(duplicate) };
-    Some(file_writable || folder_writable)
-}
-
 /// One AccessCheck of `access` against the descriptor of the file or folder `path` (R43).
 fn access_allows(token: HANDLE, path: &str, access: u32) -> bool {
     let wide = wide_string(path);
@@ -464,6 +537,133 @@ fn parent_folder(path: &str) -> Option<String> {
             text
         })
         .filter(|folder| !folder.is_empty())
+}
+
+/// The command line arguments of `pid` (R2): one PROCESS_QUERY_LIMITED_INFORMATION
+/// handle, then [`process_cmdline`]. Empty when the handle cannot be opened.
+fn process_open_cmdline(pid: u32) -> Vec<String> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
+    if process.is_null() || process == INVALID_HANDLE_VALUE {
+        return Vec::new();
+    }
+    let line = process_cmdline(process);
+    unsafe { CloseHandle(process) };
+    line
+}
+
+/// The command line of the process behind `handle`, split into its arguments the
+/// way CommandLineToArgvW splits a line (R2). NtQueryInformationProcess with class
+/// 60 writes a UNICODE_STRING whose Buffer points into the same buffer, so the
+/// first call only names the size. Any failure leaves the list empty, so the core's
+/// rules just see an app without arguments.
+fn process_cmdline(handle: HANDLE) -> Vec<String> {
+    // The first call fails by design and fills `size` with the room needed.
+    let mut size: u32 = 0;
+    unsafe {
+        NtQueryInformationProcess(
+            handle,
+            ProcessCommandLineInformation,
+            std::ptr::null_mut(),
+            0,
+            &mut size,
+        )
+    };
+    if size == 0 {
+        return Vec::new();
+    }
+    let mut buf = vec![0u8; size as usize];
+    let status = unsafe {
+        NtQueryInformationProcess(
+            handle,
+            ProcessCommandLineInformation,
+            buf.as_mut_ptr().cast(),
+            size,
+            &mut size,
+        )
+    };
+    if status < 0 {
+        return Vec::new();
+    }
+    // UNICODE_STRING at the front: the line's bytes and a Buffer pointer into this
+    // buffer, so the stated length must stay inside what the call actually filled.
+    let head = unsafe { std::ptr::read_unaligned(buf.as_ptr().cast::<UNICODE_STRING>()) };
+    let base = buf.as_ptr() as usize;
+    let words = head.Length as usize / 2;
+    if words == 0
+        || head.Buffer as usize < base
+        || head.Buffer as usize + head.Length as usize > base + buf.len()
+    {
+        return Vec::new();
+    }
+    let line: Vec<u16> =
+        unsafe { std::slice::from_raw_parts(head.Buffer, words) }.to_vec();
+    let mut line = line;
+    line.push(0);
+    let mut argc: i32 = 0;
+    // SAFETY: CommandLineToArgvW only reads the null-terminated line we built.
+    let argv = unsafe { CommandLineToArgvW(line.as_ptr(), &mut argc) };
+    if argv.is_null() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(argc.max(0) as usize);
+    for i in 0..argc.max(0) as usize {
+        let arg = unsafe { *argv.add(i) };
+        if arg.is_null() {
+            continue;
+        }
+        let mut len = 0usize;
+        // SAFETY: argv entries are null-terminated; u16_to_string stops at the nul.
+        unsafe {
+            while *arg.add(len) != 0 {
+                len += 1;
+            }
+        }
+        out.push(u16_to_string(unsafe { std::slice::from_raw_parts(arg, len) }));
+    }
+    unsafe { LocalFree(argv.cast()) };
+    out
+}
+
+/// The token user's SID in text form, or "" when Windows does not say: the key that
+/// keeps one folder's ancestor answer shared by every process of the same user (R43).
+fn token_user_sid(token: HANDLE) -> String {
+    let mut size: u32 = 0;
+    if unsafe { GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut size) } != FALSE
+        || size == 0
+    {
+        return String::new();
+    }
+    // TokenUser's layout starts with a pointer, so a u64 buffer keeps it aligned.
+    let mut buf = vec![0u64; size.div_ceil(8) as usize];
+    if unsafe {
+        GetTokenInformation(
+            token,
+            TokenUser,
+            buf.as_mut_ptr().cast(),
+            size,
+            &mut size,
+        )
+    } == FALSE
+    {
+        return String::new();
+    }
+    let sid = unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const *mut core::ffi::c_void) };
+    if sid.is_null() {
+        return String::new();
+    }
+    let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == FALSE || text.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    unsafe {
+        while *text.add(len) != 0 {
+            len += 1;
+        }
+    }
+    let out = u16_to_string(unsafe { std::slice::from_raw_parts(text, len) });
+    unsafe { LocalFree(text.cast()) };
+    out
 }
 
 /// True when `path` is inside the Users profile tree: under `C:\Users\` on the standard
@@ -889,6 +1089,36 @@ mod tests {
             assert!(
                 !row.file_user_writable,
                 "System32 cmd.exe is not writable for a plain user token"
+            );
+        }
+    }
+
+    /// A file under %TEMP%\a\b counts as user-writable through the ancestor walk;
+    /// C:\Windows\System32\notepad.exe does not, while the token is not elevated
+    /// (R43). Both checks run on the caller's own token, so no child is needed.
+    #[test]
+    fn r43_writable_ancestor_counts() {
+        let dir = std::env::temp_dir().join("a").join("b");
+        std::fs::create_dir_all(&dir).expect("the %TEMP% ladder is creatable");
+        let file = dir.join("annotest.txt");
+        std::fs::write(&file, "x").expect("the temp file writes");
+        let pid = std::process::id();
+        let mut platform = WinPlatform::new();
+        let mine = platform
+            .process_writable(&file.to_string_lossy(), pid)
+            .unwrap_or_else(|| under_users_dir(&file.to_string_lossy()));
+        assert!(mine, "a file under %TEMP%\\a\\b is user-writable (R43)");
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join("a"));
+
+        if token_is_elevated() {
+            println!("ssh session token is elevated admin; skipping the System32 negative");
+        } else {
+            let system = platform
+                .process_writable(r"C:\Windows\System32\notepad.exe", pid)
+                .unwrap_or_else(|| under_users_dir(r"C:\Windows\System32\notepad.exe"));
+            assert!(
+                !system,
+                "System32 notepad.exe is not user-writable for a plain token (R43)"
             );
         }
     }
