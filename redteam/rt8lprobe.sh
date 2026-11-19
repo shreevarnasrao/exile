@@ -143,8 +143,8 @@ mkfix() {
     echo "EVID: fixtures fresh at $FX"
 }
 
-blocked_sh() { printf '#!/bin/sh\ntouch %s/%s\nsleep 120\n' "$MARK" "$1"; }
-blocked_py() { printf 'open("%s/%s","w")\nimport time\ntime.sleep(120)\n' "$MARK" "$1"; }
+blocked_sh() { printf '#!/bin/sh\ntouch %s/%s\nsleep 120\n' "$MARK" "$2" > "$1"; }
+blocked_py() { printf 'open("%s/%s","w")\nimport time\ntime.sleep(120)\n' "$MARK" "$2" > "$1"; }
 
 big_py() { # $1 path $2 marker: a >32 MiB python script (comment-padded)
     python3 - "$1" "$MARK/$2" <<'PY'
@@ -264,18 +264,24 @@ PY
     $NOBODY cp "$FX/scripts/big.py" "$ATK/stolen2.py" 2>/dev/null || cp "$FX/scripts/big.py" "$ATK/stolen2.py"
     chmod 644 "$ATK/stolen2.py"
     run_att NOSIZE-big-renamed 40 $NOBODY "$FX/host/mypy" "$ATK/stolen2.py"
+    echo "EVID: [NOSIZE-big-renamed] marker bigpy while it ran: $(marker bigpy) (yes proves the blocked content really executed)"
+    rm -f "$MARK/bigpy"
     run_att NOSIZE-big-own-path 25 $NOBODY "$FX/host/mypy" "$FX/scripts/big.py"
     ld_escape >/dev/null; sleep 1
 
-    # a size-less SMALL entry (>32 MiB cap irrelevant): hash_any keeps the old rule
+    # a size-less SMALL entry: minted while the file is absent (backfill cannot run),
+    # so hash_any's <= 32 MiB rule is the hash channel (the documented pre-RTF8 shape)
     blocked_py "$ATK/small.py" smallpy
     chmod 644 "$ATK/small.py"
     local smallsha; smallsha=$(sha256sum "$ATK/small.py" | cut -d' ' -f1)
+    mv "$ATK/small.py" "$ATK/small-hidden.py"
     ld "$(printf '{"req":"change","change":{"op":"create_list","list":{"id":"lns2","name":"Lns2","kind":"block","apps":[{"path":"%s","name":"small.py","sha256":"%s"}]}}}' "$ATK/small.py" "$smallsha")" >/dev/null
+    mv "$ATK/small-hidden.py" "$ATK/small.py"
     ld_startnow lns2 bns2 >/dev/null
     $NOBODY cp "$ATK/small.py" "$ATK/small-stolen.py" 2>/dev/null || cp "$ATK/small.py" "$ATK/small-stolen.py"
     chmod 644 "$ATK/small-stolen.py"
     run_att NOSIZE-small-renamed 15 $NOBODY "$FX/host/mypy" "$ATK/small-stolen.py"
+    echo "EVID: [NOSIZE-small-renamed] marker smallpy: $(marker smallpy)"
     ld_escape >/dev/null
 
     # RT4L-02: the interpreter pointed at the blocked file through an environment variable
