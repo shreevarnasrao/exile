@@ -75,6 +75,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = if fake { demo_state() } else { State::default() };
     let app = Rc::new(RefCell::new(AppVM::new(backend, state)));
     app.borrow_mut().os_notices = notices::claim_os_notices();
+    {
+        // The window opens on Status while a block runs, else on its first step.
+        let mut vm = app.borrow_mut();
+        vm.refresh();
+        vm.follow_last_block();
+        let running = vm
+            .status
+            .as_ref()
+            .is_some_and(|st| !st.enforcing_ids.is_empty() || !st.in_break_ids.is_empty());
+        let tab = if running {
+            6
+        } else if vm.state.lists.is_empty() {
+            1
+        } else {
+            4
+        };
+        vm.open_tab(tab);
+    }
     let ui = LockdownUI::new()?;
     store(&app, &ui);
     wire(&app, &ui);
@@ -541,6 +559,7 @@ fn store(app: &App, ui: &LockdownUI) {
             .collect::<Vec<SharedString>>(),
     ))));
     ui.set_start_until(vm.start_until_text().into());
+    ui.set_start_warning(vm.start_warning().into());
     ui.set_start_breaks(vm.breaks_line().trim().to_string().into());
     ui.set_schedule_summary(vm.schedule_summary_text().into());
     // The repeat picker of the next schedule (R46): kind, last date, weekday checkboxes.
@@ -575,8 +594,18 @@ fn store(app: &App, ui: &LockdownUI) {
         ),
         None => (false, false, "unknown yet".to_string(), false),
     };
+    let testing = !locked
+        && vm.status.as_ref().is_some_and(|st| {
+            st.enforcing_ids.iter().any(|id| {
+                st.state
+                    .schedules
+                    .iter()
+                    .any(|s| s.id == *id && s.test_mode && !s.cancelled)
+            })
+        });
     ui.set_status_row(StatusRow {
         locked,
+        testing,
         trusted: trusted.into(),
         time_ok,
         time_label: vm.time_words().into(),
@@ -611,6 +640,7 @@ fn store(app: &App, ui: &LockdownUI) {
                 ends: ends.into(),
                 left: left.into(),
                 in_break: st.in_break_ids.iter().any(|bid| bid == *id),
+                is_test: sc.test_mode,
             });
         }
         // The scheduled rows (issue 8): the next start of every schedule that is not holding
@@ -943,6 +973,7 @@ fn wire(app: &App, ui: &LockdownUI) {
             store(&app, &ui);
         }
     });
+    ui.on_end_test(on0(app, ui, |vm, _ui| vm.end_tests()));
     ui.on_start_allowance(on1_i32(app, ui, |vm, _ui, i| {
         vm.start_allowance(i.clamp(0, 1000) as usize)
     }));
@@ -951,6 +982,9 @@ fn wire(app: &App, ui: &LockdownUI) {
     }));
 
     // The confirm dialog (R19): Yes sends the waiting save, Cancel none.
-    ui.on_confirm(on0(app, ui, |vm, _ui| vm.confirm()));
+    ui.on_confirm(on0(app, ui, |vm, _ui| {
+        vm.confirm();
+        vm.poll();
+    }));
     ui.on_cancel(on0(app, ui, |vm, _ui| vm.cancel()));
 }

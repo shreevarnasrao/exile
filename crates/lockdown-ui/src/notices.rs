@@ -119,7 +119,56 @@ pub fn claim_os_notices() -> bool {
         return true;
     }
     // SAFETY: GetLastError reads this thread's last error, set by CreateMutexW.
-    unsafe { GetLastError() != ERROR_ALREADY_EXISTS }
+    let first = unsafe { GetLastError() != ERROR_ALREADY_EXISTS };
+    if first {
+        register_app_id();
+    }
+    first
+}
+
+/// The app id the notifications carry, so Windows names them "Lockdown" with the padlock
+/// instead of the host that shows them.
+#[cfg(windows)]
+const APP_ID: &str = "Lockdown.App";
+
+/// Register [`APP_ID`] for this user: its display name and its icon, a PNG the window
+/// writes from its own bytes. Best effort: a failure leaves the notices working, only
+/// under a plainer name.
+#[cfg(windows)]
+fn register_app_id() {
+    use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+    let Some(dir) =
+        std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Lockdown"))
+    else {
+        return;
+    };
+    let icon = dir.join("lockdown-notice.png");
+    if std::fs::create_dir_all(&dir).is_err()
+        || std::fs::write(&icon, include_bytes!("../ui/assets/lockdown-icon.png")).is_err()
+    {
+        return;
+    }
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
+    let key = wide(&format!("Software\\Classes\\AppUserModelId\\{APP_ID}"));
+    for (name, value) in [
+        ("DisplayName", "Lockdown".to_string()),
+        ("IconUri", icon.to_string_lossy().into_owned()),
+    ] {
+        let name = wide(name);
+        let data = wide(&value);
+        // SAFETY: every string is NUL-terminated UTF-16 that lives across the call; the
+        // byte count covers the data with its NUL, as REG_SZ wants.
+        unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                REG_SZ,
+                data.as_ptr().cast(),
+                (data.len() * 2) as u32,
+            );
+        }
+    }
 }
 
 /// Elsewhere the one UI process shows the notices.
@@ -134,10 +183,11 @@ pub fn claim_os_notices() -> bool {
 pub fn show_os_notice(body: &str) {
     let body = body.to_string();
     std::thread::spawn(move || {
-        let _ = notify_rust::Notification::new()
-            .summary("Lockdown")
-            .body(&body)
-            .show();
+        let mut n = notify_rust::Notification::new();
+        n.summary("Lockdown").body(&body);
+        #[cfg(windows)]
+        n.app_id(APP_ID);
+        let _ = n.show();
     });
 }
 

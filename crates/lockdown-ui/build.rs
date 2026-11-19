@@ -8,4 +8,12 @@ fn main() {
         slint_build::CompilerConfiguration::new().with_style("fluent".to_string()),
     )
     .expect("ui/lockdown.slint compiles");
+    // The padlock icon of lockdown.exe (Explorer, the Start menu, the taskbar) on Windows.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=lockdown.rc");
+        println!("cargo:rerun-if-changed=../../packaging/windows/lockdown.ico");
+        embed_resource::compile("lockdown.rc", embed_resource::NONE)
+            .manifest_optional()
+            .expect("lockdown.rc compiles");
+    }
 }

@@ -68,6 +68,15 @@ impl Tab {
     }
 }
 
+/// "1 free minute" or "N free minutes".
+fn free_minutes(m: u32) -> String {
+    if m == 1 {
+        "1 free minute".to_string()
+    } else {
+        format!("{m} free minutes")
+    }
+}
+
 /// The tab titles in order (R42). The window holds them in its TabWidget; the test reads
 /// them here.
 #[cfg(test)]
@@ -301,6 +310,33 @@ pub struct AppVM {
 }
 
 impl AppVM {
+    /// The choices the newest block used: its list on Start and Lists, and the newest real
+    /// block's kind of breaks and their minutes. The window calls this after its first status read, since the
+    /// state it opens with is empty until then.
+    pub fn follow_last_block(&mut self) {
+        let Some(last) = self.state.schedules.last() else {
+            return;
+        };
+        if let Some(i) = self.state.lists.iter().position(|l| l.id == last.list_id) {
+            self.start_index = i;
+            self.list_index = i;
+        }
+        // A test block has no breaks of its own: the choice follows the newest real block.
+        let Some(last) = self.state.schedules.iter().rev().find(|s| !s.test_mode) else {
+            return;
+        };
+        if let Some(b) = last.breaks {
+            self.break_mode = 1;
+            self.work_min = b.work_min.to_string();
+            self.break_min = b.break_min.to_string();
+        } else if let Some(m) = last.allowance_min {
+            self.break_mode = 2;
+            self.allowance_min = m.to_string();
+        } else {
+            self.break_mode = 0;
+        }
+    }
+
     /// The bar picks a pane from the index (R42).
     pub fn open_tab(&mut self, i: i32) {
         self.tab = Tab::from_index(i);
@@ -334,6 +370,13 @@ impl AppVM {
         let allowance_min = last
             .and_then(|s| s.allowance_min)
             .map_or_else(|| "15".to_string(), |m| m.to_string());
+        // Start opens on the list the newest block used, else on the first list.
+        let start_index = state
+            .schedules
+            .iter()
+            .rev()
+            .find_map(|s| state.lists.iter().position(|l| l.id == s.list_id))
+            .unwrap_or(0);
         let now = now_millis();
         let (y, mo, d, _, tod) = ist::ist_parts(now);
         // The "Ends at" fields open 90 minutes after the start's now, so a quick schedule
@@ -346,8 +389,8 @@ impl AppVM {
             status: None,
             recent: Vec::new(),
             recent_index: 0,
-            list_index: 0,
-            start_index: 0,
+            list_index: start_index,
+            start_index,
             schedule_list_index: 0,
             sched_date: format!("{y:04}-{mo:02}-{d:02}"),
             sched_time: format!("{:02}:{:02}", tod / 3_600_000, (tod % 3_600_000) / 60_000),
@@ -406,9 +449,25 @@ impl AppVM {
     }
 
     /// The user pressed Yes, lock it: the waiting save goes out now.
+    /// A block that starts now opens the Status tab once the service takes it; a refusal
+    /// shows its words like any other change.
     pub fn confirm(&mut self) {
         if let Some(req) = self.pending.take() {
-            self.call(req);
+            let starts_now = match &req {
+                Request::Change {
+                    change: Change::StartNow { .. },
+                } => true,
+                Request::Change {
+                    change: Change::AddSchedule { schedule },
+                } => schedule.id.starts_with("now-"),
+                _ => false,
+            };
+            // One call only: the window polls right after (main.rs), so the tab fills at once.
+            match self.call(req) {
+                Some(Response::Error { message }) => self.message = Some(message),
+                Some(_) if starts_now => self.tab = Tab::Status,
+                _ => {}
+            }
         }
     }
 
@@ -518,17 +577,21 @@ impl AppVM {
         }
     }
 
-    fn send(&mut self, req: Request) {
+    /// Send one change; true when the service took it.
+    fn send(&mut self, req: Request) -> bool {
         // R22, R28: a change the service refuses shows its error in words. The refresh under
         // it clears the one-line message, so the refusal goes on after the refresh.
-        let refused = match self.call(req) {
-            Some(Response::Error { message }) => Some(message),
-            _ => None,
+        let (taken, refused) = match self.call(req) {
+            Some(Response::Error { message }) => (false, Some(message)),
+            Some(_) => (true, None),
+            None => (false, None),
         };
+        let down = self.message.clone().filter(|_| self.service_down);
         self.refresh();
-        if let Some(m) = refused {
+        if let Some(m) = refused.or(down) {
             self.message = Some(m);
         }
+        taken
     }
 
     /// Pull GetStatus (R34) and Recent (R3) and mirror them.
@@ -939,6 +1002,22 @@ impl AppVM {
         }
     }
 
+    /// A warning over the Start panel when the block would surprise: an allow list with no
+    /// app blocks every app but the system's own.
+    pub fn start_warning(&self) -> String {
+        match self.state.lists.get(self.start_index) {
+            Some(l) if l.kind == ListKind::Allow && l.apps.is_empty() => format!(
+                "{} has no apps. During the block only Windows itself can run: add the apps you need on the Lists page first.",
+                l.name
+            ),
+            Some(l) if l.kind == ListKind::Block && l.apps.is_empty() => format!(
+                "{} has no apps, so the block closes nothing but Chrome. Add apps on the Lists page first.",
+                l.name
+            ),
+            _ => String::new(),
+        }
+    }
+
     /// The Start page's app lines: at most 8 names, then "and N more".
     pub fn start_apps(&self) -> Vec<String> {
         let Some(l) = self.state.lists.get(self.start_index) else {
@@ -1122,7 +1201,10 @@ impl AppVM {
             1 => breaks_words(&self.work_min, &self.break_min),
             2 => match self.allowance_now() {
                 Some(m) => {
-                    format!(" Allowance: {m} free minutes to use in pieces, from the Status tab.")
+                    format!(
+                        " Allowance: {} to use in pieces, from the Status tab.",
+                        free_minutes(m)
+                    )
                 }
                 None => " Allowance: give the free minutes, 1 to 1440.".to_string(),
             },
@@ -1341,13 +1423,15 @@ impl AppVM {
         };
         let minutes = minutes.clamp(5, 10);
         let start = now_millis();
-        self.send(Request::Change {
+        if self.send(Request::Change {
             change: Change::StartTest {
                 list_id: list.id,
                 minutes,
                 id: format!("test-{start}"),
             },
-        });
+        }) {
+            self.tab = Tab::Status;
+        }
     }
 
     // ---- Schedules (R16, R18) ----
@@ -1516,6 +1600,22 @@ impl AppVM {
         }
     }
 
+    /// End test: every running Test-mode block ends now (R31: a test can always be ended).
+    pub fn end_tests(&mut self) {
+        let ids: Vec<String> = self
+            .state
+            .schedules
+            .iter()
+            .filter(|s| s.test_mode && !s.cancelled)
+            .map(|s| s.id.clone())
+            .collect();
+        for id in ids {
+            self.send(Request::Change {
+                change: Change::CancelTest { id },
+            });
+        }
+    }
+
     // ---- allowance (Status tab) ----
 
     /// One row per enforcing block with an allowance: the list's name, the minutes left and
@@ -1569,8 +1669,19 @@ impl AppVM {
             return Vec::new();
         };
         let now = st.trusted_now.unwrap_or_else(now_millis);
+        // One row per app: the engine keeps a row per process, and one app often starts
+        // several (the newest row is first, so it is the one kept).
+        let mut seen: Vec<&str> = Vec::new();
         st.recent_blocked
             .iter()
+            .filter(|b| {
+                if seen.contains(&b.path.as_str()) {
+                    false
+                } else {
+                    seen.push(&b.path);
+                    true
+                }
+            })
             .map(|b| {
                 let at = if b.at > 0 {
                     friendly(b.at, now, self.state.settings.use_24h)
@@ -1612,6 +1723,17 @@ pub fn app_label(name: &str) -> String {
         .strip_suffix(".exe")
         .or_else(|| name.strip_suffix(".EXE"))
         .unwrap_or(name);
+    // The Windows tools Lockdown closes to protect a block, by the names people know.
+    for (exe, label) in [
+        ("SystemSettings", "Windows Settings"),
+        ("Taskmgr", "Task Manager"),
+        ("regedit", "Registry Editor"),
+        ("mmc", "Management Console"),
+    ] {
+        if base.eq_ignore_ascii_case(exe) {
+            return label.to_string();
+        }
+    }
     let mut c = base.chars();
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
@@ -2786,5 +2908,171 @@ mod tests {
             vm.status.as_ref().unwrap().enforcing_ids,
             vec!["s1".to_string()]
         );
+    }
+
+    #[test]
+    fn ux_a_start_opens_the_status_tab() {
+        // Test mode: no confirm, the Status tab opens once the service takes it.
+        let mut vm = vm_with_time(state_one_list());
+        vm.tab = Tab::Start;
+        vm.start_test(5);
+        assert_eq!(vm.tab, Tab::Status);
+
+        // A real block: the tab stays until the confirm, then Status opens.
+        let mut vm = vm_with_time(state_one_list());
+        vm.tab = Tab::Start;
+        vm.set_preset(5);
+        vm.start_now();
+        assert_eq!(vm.tab, Tab::Start, "nothing moves before the confirm");
+        vm.confirm();
+        assert_eq!(vm.tab, Tab::Status);
+
+        // With an allowance the start is a schedule from now; it opens Status too.
+        let mut vm = vm_with_time(state_one_list());
+        vm.tab = Tab::Start;
+        vm.set_preset(5);
+        vm.set_allowance_min("1".into());
+        vm.start_now();
+        vm.confirm();
+        assert_eq!(vm.tab, Tab::Status);
+        vm.refresh();
+        assert_eq!(vm.state.schedules[0].allowance_min, Some(1));
+
+        // A cancelled confirm sends nothing and stays.
+        let mut vm = vm_with_time(state_one_list());
+        vm.tab = Tab::Start;
+        vm.start_now();
+        vm.cancel();
+        assert_eq!(vm.tab, Tab::Start);
+    }
+
+    #[test]
+    fn ux_a_refused_start_stays_and_says_why() {
+        let mut vm = vm_with_time(state_one_list());
+        vm.tab = Tab::Start;
+        {
+            let fake = vm
+                .backend
+                .as_any_mut()
+                .downcast_mut::<FakeBackend>()
+                .unwrap();
+            fake.refuse_changes = true;
+        }
+        vm.set_preset(5);
+        vm.start_now();
+        vm.confirm();
+        assert_eq!(vm.tab, Tab::Start, "a refused start does not open Status");
+        assert_eq!(
+            vm.message.as_deref(),
+            Some("a block is active or scheduled, so this is locked")
+        );
+    }
+
+    #[test]
+    fn ux_start_opens_on_the_list_used_last() {
+        let mut state = state_one_list();
+        let mut second = state.lists[0].clone();
+        second.id = "l2".into();
+        second.name = "Games".into();
+        state.lists.push(second);
+        state.schedules.push(Schedule {
+            id: "s9".into(),
+            list_id: "l2".into(),
+            start: 1_000,
+            end: EndRule::At { end: 2_000 },
+            repeat: None,
+            breaks: None,
+            test_mode: false,
+            cancelled: false,
+            allowance_min: None,
+        });
+        let vm = AppVM::new(Box::new(FakeBackend::default()), state.clone());
+        assert_eq!(vm.start_index, 1);
+        assert_eq!(vm.list_index, 1);
+        // The window opens with an empty state and reads the real one after.
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), State::default());
+        vm.backend
+            .as_any_mut()
+            .downcast_mut::<FakeBackend>()
+            .unwrap()
+            .state = state;
+        vm.refresh();
+        assert_eq!(vm.start_index, 0, "nothing known before the first read");
+        vm.follow_last_block();
+        assert_eq!(vm.start_index, 1);
+        assert_eq!(vm.break_mode, 0);
+        let vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        assert_eq!(vm.start_index, 0, "no block yet: the first list");
+    }
+
+    #[test]
+    fn ux_recently_blocked_shows_one_row_per_app() {
+        let mut vm = vm_with_time(state_one_list());
+        let row = |name: &str, path: &str, at| lockdown_core::ipc::BlockedApp {
+            name: name.into(),
+            path: path.into(),
+            at,
+        };
+        {
+            let fake = vm
+                .backend
+                .as_any_mut()
+                .downcast_mut::<FakeBackend>()
+                .unwrap();
+            fake.blocked = vec![
+                row("Notepad.exe", "C:/n/Notepad.exe", 3_000),
+                row("Notepad.exe", "C:/n/Notepad.exe", 2_000),
+                row("game.exe", "C:/g/game.exe", 1_500),
+                row("Notepad.exe", "C:/n/Notepad.exe", 1_000),
+            ];
+        }
+        vm.refresh();
+        let rows = vm.blocked_rows();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, "Notepad");
+        assert_eq!(rows[1].0, "Game");
+    }
+
+    #[test]
+    fn ux_windows_tools_read_by_their_known_names() {
+        assert_eq!(app_label("SystemSettings.exe"), "Windows Settings");
+        assert_eq!(app_label("taskmgr.exe"), "Task Manager");
+        assert_eq!(app_label("notepad.exe"), "Notepad");
+    }
+
+    #[test]
+    fn ux_one_free_minute_reads_singular() {
+        let mut vm = vm_with_time(state_one_list());
+        vm.set_allowance_min("1".into());
+        assert!(vm.breaks_line().contains("1 free minute to use"));
+        vm.set_allowance_min("15".into());
+        assert!(vm.breaks_line().contains("15 free minutes to use"));
+    }
+
+    #[test]
+    fn ux_end_test_cancels_running_tests_only() {
+        let mut vm = vm_with_time(state_one_list());
+        vm.start_test(5);
+        assert_eq!(vm.state.schedules.len(), 1);
+        assert!(vm.state.schedules[0].test_mode);
+        vm.end_tests();
+        assert!(vm.state.schedules[0].cancelled, "the test block ended");
+        let cancels = vm
+            .backend
+            .as_any_mut()
+            .downcast_ref::<FakeBackend>()
+            .unwrap()
+            .sent
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r,
+                    Request::Change {
+                        change: Change::CancelTest { .. }
+                    }
+                )
+            })
+            .count();
+        assert_eq!(cancels, 1);
     }
 }

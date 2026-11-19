@@ -37,6 +37,7 @@ export struct BlockRow {
     ends: string,
     left: string,
     in-break: bool,
+    is-test: bool,
 }
 
 // One allowance row of the Status tab: the block, the time left, whether a piece runs now,
@@ -57,6 +58,8 @@ export struct BlockedRow {
 
 export struct StatusRow {
     locked: bool,
+    // A test block runs and nothing else locks.
+    testing: bool,
     trusted: string,
     time-ok: bool,
     time-label: string,
@@ -199,9 +202,6 @@ component SideItem inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    touch := TouchArea {
-        clicked => { root.clicked(); }
-    }
     focus := FocusScope {
         key-pressed(e) => {
             if (e.text == " " || e.text == "\n") {
@@ -210,6 +210,9 @@ component SideItem inherits Rectangle {
             }
             return reject;
         }
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
     }
 }
 
@@ -275,9 +278,6 @@ component ChoiceCard inherits Rectangle {
             }
         }
     }
-    TouchArea {
-        clicked => { root.picked(); }
-    }
     fs := FocusScope {
         key-pressed(e) => {
             if (e.text == " " || e.text == "\n") {
@@ -286,6 +286,9 @@ component ChoiceCard inherits Rectangle {
             }
             return reject;
         }
+    }
+    TouchArea {
+        clicked => { root.picked(); }
     }
 }
 
@@ -311,9 +314,6 @@ component Pill inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    ta := TouchArea {
-        clicked => { root.clicked(); }
-    }
     pf := FocusScope {
         key-pressed(e) => {
             if (e.text == " " || e.text == "\n") {
@@ -322,6 +322,9 @@ component Pill inherits Rectangle {
             }
             return reject;
         }
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
     }
 }
 
@@ -350,10 +353,6 @@ component AccentButton inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    ta := TouchArea {
-        enabled: root.enabled;
-        clicked => { root.clicked(); }
-    }
     af := FocusScope {
         enabled: root.enabled;
         key-pressed(e) => {
@@ -363,6 +362,10 @@ component AccentButton inherits Rectangle {
             }
             return reject;
         }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
     }
 }
 
@@ -428,9 +431,6 @@ component ListPick inherits Rectangle {
             }
         }
     }
-    lt := TouchArea {
-        clicked => { root.clicked(); }
-    }
     lf := FocusScope {
         key-pressed(e) => {
             if (e.text == " " || e.text == "\n") {
@@ -439,6 +439,9 @@ component ListPick inherits Rectangle {
             }
             return reject;
         }
+    }
+    lt := TouchArea {
+        clicked => { root.clicked(); }
     }
 }
 
@@ -451,10 +454,11 @@ component SchedCell inherits Text {
 
 export component LockdownUI inherits Window {
     title: "Lockdown";
+    icon: @image-url("assets/lockdown-icon.png");
     preferred-width: 980px;
-    preferred-height: 680px;
+    preferred-height: 600px;
     min-width: 780px;
-    min-height: 520px;
+    min-height: 480px;
     background: Theme.page;
 
     in-out property <int> tab-index;
@@ -524,6 +528,7 @@ export component LockdownUI inherits Window {
     in-out property <[string]> start-apps;
     in-out property <string> start-until;
     in-out property <string> start-breaks;
+    in-out property <string> start-warning;
 
     // Schedules (R16, R18, R46).
     in-out property <[SchedRow]> sched-model;
@@ -601,6 +606,7 @@ export component LockdownUI inherits Window {
     callback start-end-time-changed(string);
     callback date-picked(string, int, int, int);
     callback start-allowance(int);
+    callback end-test();
     callback stop-allowance(int);
     callback confirm();
     callback cancel();
@@ -698,13 +704,13 @@ export component LockdownUI inherits Window {
                                 width: 10px;
                                 height: 10px;
                                 border-radius: 5px;
-                                background: root.status-row.locked ? Theme.accent : (root.status-row.time-ok ? Theme.ok : Theme.muted);
+                                background: root.status-row.locked || root.status-row.testing ? Theme.accent : (root.status-row.time-ok ? Theme.ok : Theme.muted);
                             }
                         }
                         VerticalLayout {
                             alignment: center;
                             Text {
-                                text: root.status-row.locked ? "Locked" : "Not locked";
+                                text: root.status-row.locked ? "Locked" : (root.status-row.testing ? "Test running" : "Not locked");
                                 font-size: 13px;
                                 font-weight: 600;
                                 color: Theme.text;
@@ -1252,6 +1258,7 @@ export component LockdownUI inherits Window {
                     }
                     Rectangle { }
                 }
+                if root.start-warning != "": Banner { text: root.start-warning; }
                 // The one bold element of the window: what the click will hold, in plain words.
                 Rectangle {
                     background: Theme.accent-soft;
@@ -1298,7 +1305,7 @@ export component LockdownUI inherits Window {
                         clicked => { root.start-test(); }
                     }
                 }
-                Muted { text: "A block cannot be ended early. Test mode runs 5 to 10 minutes and you can cancel it, so you can try a list first."; }
+                Muted { text: "A block cannot be ended early. Test mode blocks the list for 5 to 10 minutes, with no breaks or allowance, and you can end it, so you can try a list first."; }
                 Rectangle { vertical-stretch: 1; }
             }
         }
@@ -1490,6 +1497,14 @@ export component LockdownUI inherits Window {
                         spacing: 8px;
                         min-height: 32px;
                         Text { text: row.name; font-size: 14px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+                        if row.is-test: Rectangle {
+                            width: 44px;
+                            height: 22px;
+                            y: 5px;
+                            border-radius: 11px;
+                            background: Theme.warn-soft;
+                            Text { text: "Test"; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                        }
                         if row.in-break: Rectangle {
                             width: 70px;
                             height: 22px;
@@ -1501,6 +1516,10 @@ export component LockdownUI inherits Window {
                         Rectangle { }
                         Text { text: row.ends == "" ? "" : "until " + row.ends; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
                         Text { text: row.left; width: 120px; font-size: 14px; color: Theme.text; horizontal-alignment: right; vertical-alignment: center; }
+                        if row.is-test: Button {
+                            text: "End test";
+                            clicked => { root.end-test(); }
+                        }
                     }
                 }
                 if root.allow-rows.length > 0: Section {

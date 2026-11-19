@@ -39,3 +39,5 @@ tempfile = "3"
 
 [build-dependencies]
 slint-build = "1.19"
+# The exe icon resource on Windows (build.rs).
+embed-resource = "3"
