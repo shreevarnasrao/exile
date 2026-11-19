@@ -13,7 +13,7 @@ cd - >/dev/null
 fresh_dirs
 mkgame "$FX/chrome" chrome            # the allowed install (name lane on Linux)
 mkgame "$FX/copy/chrome" chrome        # a chrome-named copy at ANOTHER path (not allowed)
-mkgame "$FX/other" other               # the app the blocklist actually blocks
+mkgame "$FX/victim/other" other       # blocked app, own folder so the R30 rule cannot reach chrome
 start_daemon
 wait_time_ok || { kill -9 "$DPID"; exit 1; }
 
@@ -23,7 +23,7 @@ import json,sys
 d = json.load(sys.stdin)["status"]
 e = d["state"]["settings"]["chrome_allowed"]
 print("EVID: stored chrome entry: path=%s sha256=%s size=%s (backfilled from the file)" % (e[0]["path"], bool(e[0].get("sha256")), e[0].get("size")))'
-echo "EVID: block list lb (other) -> $(call '{"req":"change","change":{"op":"create_list","list":{"id":"lb","name":"LB","kind":"block","apps":[{"path":"'$FX'/other","name":"other"}]}}}' | head -c 60)"
+echo "EVID: block list lb (victim/other, its own folder) -> $(call '{"req":"change","change":{"op":"create_list","list":{"id":"lb","name":"LB","kind":"block","apps":[{"path":"'$FX'/victim/other","name":"other"}]}}}' | head -c 60)"
 echo "EVID: sha-less ALLOW entry for a user-writable file (fail-closed control) -> $(call '{"req":"change","change":{"op":"create_list","list":{"id":"la","name":"LA","kind":"allow","apps":[{"path":"'$FX'/chrome","name":"chrome"}]}}}' | head -c 60)"
 echo "EVID: StartNow lb 5 -> $(call '{"req":"change","change":{"op":"start_now","list_id":"lb","minutes":5,"id":"cb1"}}' | head -c 60)"
 GPID=""; "$FX/other" 30 & GPID=$!
