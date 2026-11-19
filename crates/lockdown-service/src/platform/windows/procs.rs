@@ -1349,7 +1349,8 @@ mod tests {
 
     /// RTF5: a RELATIVE temp file named as an extra argument resolves against the
     /// process's PEB cwd and lands in arg_files with the absolute path and the sha.
-    /// Ping runs for 30 s, so cmd.exe stays put until the test kills it.
+    /// The host runs a tiny script (so it stays put for the snapshot; a direct
+    /// `ping <file>` would die at once - a second target is a bad parameter).
     #[test]
     fn rtf5_arg_file_resolves_from_peb_cwd() {
         let dir = std::env::temp_dir().join(format!("lockdown-rtf5-w{}", std::process::id()));
@@ -1357,16 +1358,11 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("the temp folder is creatable");
         let script = dir.join("blocked-arg.txt");
         std::fs::write(&script, b"data\n").expect("the temp file writes");
+        let bogus = dir.join("bogus.cmd");
+        std::fs::write(&bogus, "@echo off\r\nping -n 30 127.0.0.1 > nul\r\n")
+            .expect("the busy script writes");
         let mut child = std::process::Command::new("cmd.exe")
-            .args([
-                "/c",
-                "ping",
-                "-n",
-                "30",
-                "127.0.0.1",
-                "&&",
-                "blocked-arg.txt",
-            ])
+            .args(["/c", bogus.to_str().unwrap(), "blocked-arg.txt"])
             .current_dir(&dir)
             .spawn()
             .expect("can start cmd.exe");
