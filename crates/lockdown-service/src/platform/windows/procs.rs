@@ -639,10 +639,6 @@ fn parent_folder(path: &str) -> Option<String> {
 fn process_open_cmdline(pid: u32) -> Vec<String> {
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
     if process.is_null() || process == INVALID_HANDLE_VALUE {
-        eprintln!(
-            "[rtf5-probe] c0: OpenProcess-QLI({pid}) failed, GetLastError()={}",
-            unsafe { GetLastError() }
-        );
         return Vec::new();
     }
     let line = process_cmdline(process, pid);
@@ -668,9 +664,6 @@ fn process_cmdline(handle: HANDLE, pid: u32) -> Vec<String> {
         )
     };
     if size == 0 {
-        eprintln!(
-            "[rtf5-probe] c2: NtQueryInformationProcess(60, {pid}) size stayed 0, first status={first:#x}"
-        );
         return Vec::new();
     }
     let mut buf = vec![0u8; size as usize];
@@ -684,7 +677,6 @@ fn process_cmdline(handle: HANDLE, pid: u32) -> Vec<String> {
         )
     };
     if status < 0 {
-        eprintln!("[rtf5-probe] c1: NtQueryInformationProcess(60) status={status:#x}");
         return Vec::new();
     }
     // UNICODE_STRING at the front: the line's bytes and a Buffer pointer into this
@@ -696,11 +688,6 @@ fn process_cmdline(handle: HANDLE, pid: u32) -> Vec<String> {
         || ((head.Buffer as usize) < base)
         || ((head.Buffer as usize) + (head.Length as usize) > base + buf.len())
     {
-        eprintln!(
-            "[rtf5-probe] c3: words={words} head.Length={} buf={}",
-            head.Length,
-            buf.len()
-        );
         return Vec::new();
     }
     let line: Vec<u16> = unsafe { std::slice::from_raw_parts(head.Buffer, words) }.to_vec();
@@ -710,10 +697,6 @@ fn process_cmdline(handle: HANDLE, pid: u32) -> Vec<String> {
     // SAFETY: CommandLineToArgvW only reads the null-terminated line we built.
     let argv = unsafe { CommandLineToArgvW(line.as_ptr(), &mut argc) };
     if argv.is_null() {
-        eprintln!(
-            "[rtf5-probe] c4: CommandLineToArgvW null, words={words}, raw={:?}",
-            String::from_utf16_lossy(&line[..words])
-        );
         return Vec::new();
     }
     let mut out = Vec::with_capacity(argc.max(0) as usize);
@@ -971,10 +954,6 @@ fn read_process_cwd(pid: u32) -> Option<String> {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
         if process.is_null() || process == INVALID_HANDLE_VALUE {
-            eprintln!(
-                "[rtf5-probe] r1: OpenProcess({pid}, 0x0410) failed, GetLastError()={}",
-                unsafe { GetLastError() }
-            );
             return None;
         }
         let mut pbi: ProcessBasicInformation_block = std::mem::zeroed();
@@ -986,13 +965,11 @@ fn read_process_cwd(pid: u32) -> Option<String> {
             std::ptr::null_mut(),
         );
         if status < 0 {
-            eprintln!("[rtf5-probe] r2: NtQueryInformationProcess({pid}) status={status:#x}");
             CloseHandle(process);
             return None;
         }
         let peb = pbi.peb_base_address;
         if peb.is_null() {
-            eprintln!("[rtf5-probe] r3: PEB({pid}) null");
             CloseHandle(process);
             return None;
         }
@@ -1006,7 +983,6 @@ fn read_process_cwd(pid: u32) -> Option<String> {
             std::ptr::null_mut(),
         );
         if ok == FALSE || params.is_null() {
-            eprintln!("[rtf5-probe] r4: ReadProcessMemory params({pid}) ok={ok}");
             CloseHandle(process);
             return None;
         }
@@ -1021,11 +997,6 @@ fn read_process_cwd(pid: u32) -> Option<String> {
             std::ptr::null_mut(),
         );
         if ok == FALSE || dos.Length == 0 || dos.Buffer.is_null() {
-            eprintln!(
-                "[rtf5-probe] r5: ReadProcessMemory dos({pid}) ok={ok} len={} buf-null={}",
-                dos.Length,
-                dos.Buffer.is_null()
-            );
             CloseHandle(process);
             return None;
         }
@@ -1039,7 +1010,6 @@ fn read_process_cwd(pid: u32) -> Option<String> {
         );
         let _ = CloseHandle(process);
         if ok == FALSE {
-            eprintln!("[rtf5-probe] r6: ReadProcessMemory buf({pid}) failed");
             return None;
         }
         Some(u16_to_string(&buf))
@@ -1376,7 +1346,9 @@ mod tests {
         let script = dir.join("blocked-arg.txt");
         std::fs::write(&script, b"data\n").expect("the temp file writes");
         let bogus = dir.join("bogus.cmd");
-        std::fs::write(&bogus, "@echo off\r\nping -n 30 127.0.0.1 > nul\r\n")
+        // The first snapshot hashes every exe on a cold cache and can take over 30 s, so
+        // the host stays alive for 300 s and is killed right after the snapshot.
+        std::fs::write(&bogus, "@echo off\r\nping -n 300 127.0.0.1 > nul\r\n")
             .expect("the busy script writes");
         let mut child = std::process::Command::new("cmd.exe")
             .args(["/c", bogus.to_str().unwrap(), "blocked-arg.txt"])
@@ -1385,7 +1357,6 @@ mod tests {
             .expect("can start cmd.exe");
         std::thread::sleep(std::time::Duration::from_millis(500));
         let pid = child.id();
-        eprintln!("[lead] child pid {pid} direct cmdline {:?} creation {}", process_open_cmdline(pid), process_creation(pid));
         let mut platform = WinPlatform::new();
         let snap = platform.snapshot();
         let row = snap
@@ -1399,6 +1370,10 @@ mod tests {
                     pids
                 )
             });
+        // Kill the whole tree: the ping under cmd.exe would outlive a plain kill.
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .output();
         let _ = child.kill();
         let _ = child.wait();
         let _ = std::fs::remove_dir_all(&dir);
