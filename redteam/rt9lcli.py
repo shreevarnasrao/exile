@@ -49,6 +49,13 @@ def hello(s, tok):
 
 
 def call(run_dir, line, tok=None, with_hello=True, timeout=8.0):
+    try:
+        return _call(run_dir, line, tok, with_hello, timeout)
+    except Exception as e:
+        return "REFUSED (%s: %s)" % (type(e).__name__, e)
+
+
+def _call(run_dir, line, tok=None, with_hello=True, timeout=8.0):
     s = connect(run_dir)
     try:
         if with_hello:
@@ -107,7 +114,7 @@ def raw(run_dir, data, with_hello=False, tok=None, read_for=8.0):
 def hold(run_dir, mode, count, stop_file):
     """Open `count` connections per this process; keep them per mode; leave at the stop file."""
     conns = []
-    problems = 0
+    refused = 0
     hello_ok = 0
     for i in range(count):
         try:
@@ -118,9 +125,11 @@ def hold(run_dir, mode, count, stop_file):
                 hello_ok += 1
             conns.append(s)
         except Exception as e:
-            problems += 1
+            refused += 1
+            print("HOLD-CONNECT-FAILED %s: %s" % (mode, e))
+            sys.stdout.flush()
             break
-    print("HELD %s hello_ok=%d conns=%d refused=%d" % (mode, hello_ok, len(conns), problems))
+    print("HELD %s hello_ok=%d conns=%d refused=%d pid=%d" % (mode, hello_ok, len(conns), refused, os.getpid()))
     sys.stdout.flush()
     t0 = time.time()
     if mode == "wedge":
