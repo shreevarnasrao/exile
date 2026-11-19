@@ -266,14 +266,18 @@ impl WinPlatform {
 
     /// The command line of `pid`, read once per (pid, creation time): the cache key
     /// names the process instance, so a reused pid cannot inherit a stale line (R2).
-    /// Any failure leaves the row's cmdline empty on later ticks too, because a
-    /// failed read is never cached.
+    /// Only a non-empty read is cached (L1): a failed first read stays uncached, so
+    /// the next tick reads the line again, and a line only OpenProcess cannot give
+    /// at first costs one retry per tick, never a blind process for life.
     fn cached_cmdline(&mut self, pid: u32) -> Vec<String> {
         let key = (pid, process_creation(pid));
         if let Some(line) = self.cmdline_cache.get(&key) {
             return line.clone();
         }
         let line = process_open_cmdline(pid);
+        if line.is_empty() {
+            return line;
+        }
         if self.cmdline_cache.len() >= 20_000 {
             self.cmdline_cache.clear();
         }
