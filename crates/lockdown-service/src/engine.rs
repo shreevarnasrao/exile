@@ -231,6 +231,7 @@ impl<P: Platform> Engine<P> {
             || self.last_snapshot_mono < 0
             || mono - self.last_snapshot_mono >= IDLE_SNAPSHOT_MS;
         let procs: Vec<ProcessInfo> = if snapshot_due {
+            self.platform.set_arg_files(!idle);
             let mut procs = self.platform.snapshot();
             self.apply_scope(&mut procs);
             self.last_snapshot_mono = mono;
