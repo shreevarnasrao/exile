@@ -1452,7 +1452,15 @@ mod tests {
         });
         let mut e = engine_with(&dir, BOOT1, vec![proc(3, "/opt/games/game")]);
         anchor_now(&mut e, T0);
-        let first = e.tick();
+        let events = e.tick();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|ev| matches!(ev, Event::AppBlocked { .. }))
+                .count(),
+            2,
+            "one AppBlocked per closed pid"
+        );
         assert_eq!(e.status().recent_blocked.len(), 1);
         assert_eq!(e.platform.minimized, vec![3]);
 
