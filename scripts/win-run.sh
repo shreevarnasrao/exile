@@ -5,8 +5,8 @@
 # The laptop keeps a checkout and a cargo target dir per branch in C:\lockdown-ci\<branch>.
 # Lock tests must use a debug build with the test scope (docs/DECISIONS.md, R41, R47). Never start a
 # release block here. Host: LOCKDOWN_WIN (default shree@shreevarna), key ~/.ssh/win_build.
-# CPU: every run sits in a Windows job object with a hard 95% CPU cap (the owner's limit), so
-# cargo may use all cores and two runs may share the laptop. LOCKDOWN_WIN_SLOT=<name> gives a run
+# CPU: every run joins ONE named Windows job object with a hard 95% CPU cap (the owner's limit),
+# so all runs at the same time together stay under 95% while cargo uses all cores. LOCKDOWN_WIN_SLOT=<name> gives a run
 # its own checkout and target dir, so two runs of the same branch can go at the same time.
 # Exit: the command's exit code; 75 when the laptop does not answer; 70 when the copy fails.
 set -u
@@ -31,7 +31,7 @@ public static class LdCpuCap {
   [DllImport(\"kernel32.dll\", SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);
   [DllImport(\"kernel32.dll\")] static extern IntPtr GetCurrentProcess();
   public static string Apply(uint pct) {
-    IntPtr j = CreateJobObject(IntPtr.Zero, null);
+    IntPtr j = CreateJobObject(IntPtr.Zero, \"Global\\\\LockdownCiCpuCap\");
     Rate r = new Rate(); r.Flags = 0x1 | 0x4; r.CpuRate = pct * 100;
     if (!SetInformationJobObject(j, 15, ref r, (uint)Marshal.SizeOf(r))) return \"set failed \" + Marshal.GetLastWin32Error();
     if (!AssignProcessToJobObject(j, GetCurrentProcess())) return \"assign failed \" + Marshal.GetLastWin32Error();
