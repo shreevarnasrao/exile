@@ -47,12 +47,23 @@ const _: () = assert!(
 /// is on (R14); the event is emitted either way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    BlockStarted { id: String },
-    BlockEnded { id: String },
-    BreakStarted { id: String },
-    BreakEnded { id: String },
+    BlockStarted {
+        id: String,
+    },
+    BlockEnded {
+        id: String,
+    },
+    BreakStarted {
+        id: String,
+    },
+    BreakEnded {
+        id: String,
+    },
     /// An app was closed or minimized (part 2). One per pid, at its first close.
-    AppBlocked { name: String, path: String },
+    AppBlocked {
+        name: String,
+        path: String,
+    },
     TimeSynced,
     Tampered,
 }
@@ -1373,7 +1384,8 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
             st.lists.push(allow_list("l1", &["/home/u/ide"]));
-            st.lists.push(block_list("lb", &["/opt/games", "/opt/apps"]));
+            st.lists
+                .push(block_list("lb", &["/opt/games", "/opt/apps"]));
             st.schedules
                 .push(at_schedule("s1", "lb", T0, T0 + 30 * MIN));
         });
@@ -1417,7 +1429,10 @@ mod tests {
         // The rows live in memory only: the saved state (R3's list included) never holds them.
         assert!(e.state.recent.is_empty());
         let sealed = lockdown_core::state::seal(&e.state, b"engine-part2-key");
-        assert!(!sealed.contains("recent_blocked"), "the sealed state leaked");
+        assert!(
+            !sealed.contains("recent_blocked"),
+            "the sealed state leaked"
+        );
     }
 
     /// Part 2: a pid closed before keeps one row: when it is touched again its row refreshes
@@ -1428,7 +1443,8 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
             st.lists.push(allow_list("l1", &["/home/u/ide"]));
-            st.lists.push(block_list("lb", &["/opt/games", "/opt/apps"]));
+            st.lists
+                .push(block_list("lb", &["/opt/games", "/opt/apps"]));
             st.schedules
                 .push(at_schedule("s1", "lb", T0, T0 + 30 * MIN));
             // Minimize first, so the re-touch below is a minimize and not a kill.
@@ -1551,7 +1567,9 @@ mod tests {
         assert!(e.status().recent_blocked.is_empty());
         assert!(e.platform.killed.is_empty());
         assert!(e.platform.minimized.is_empty());
-        assert!(!events.iter().any(|ev| matches!(ev, Event::AppBlocked { .. })));
+        assert!(!events
+            .iter()
+            .any(|ev| matches!(ev, Event::AppBlocked { .. })));
     }
 }
 

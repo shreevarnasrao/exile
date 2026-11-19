@@ -37,7 +37,9 @@ pub fn handle<P: Platform>(e: &mut Engine<P>, req: Request) -> Response {
     match req {
         // The transport checked the token before calling handle (R34).
         Request::Hello { .. } => Response::Ok,
-        Request::GetStatus => Response::Status { status: Box::new(e.status()) },
+        Request::GetStatus => Response::Status {
+            status: Box::new(e.status()),
+        },
         Request::Recent => Response::Recent {
             apps: e.state.recent.clone(),
         },
@@ -872,7 +874,12 @@ mod tests {
             ),
             cannot_read_message(&gone)
         );
-        let now_stored = e.state.lists.iter().find(|l| l.id == "lb").expect("the list");
+        let now_stored = e
+            .state
+            .lists
+            .iter()
+            .find(|l| l.id == "lb")
+            .expect("the list");
         assert_eq!(
             now_stored.apps,
             vec![stored],
@@ -917,7 +924,12 @@ mod tests {
             ),
             Response::Ok
         );
-        let now_stored = e.state.lists.iter().find(|l| l.id == "lb").expect("the list");
+        let now_stored = e
+            .state
+            .lists
+            .iter()
+            .find(|l| l.id == "lb")
+            .expect("the list");
         assert_eq!(
             now_stored.apps,
             vec![stored],
@@ -995,7 +1007,12 @@ mod tests {
             ),
             Response::Ok
         );
-        let list = e.state.lists.iter().find(|l| l.id == "la").expect("the list");
+        let list = e
+            .state
+            .lists
+            .iter()
+            .find(|l| l.id == "la")
+            .expect("the list");
         // The given entry: name, no sha, as it came (allow entries are never backfilled).
         assert_eq!(list.apps, vec![want]);
         assert!(list.apps[0].sha256.is_none());

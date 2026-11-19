@@ -375,7 +375,13 @@ mod tests {
         let (path2, stop2) = (path.clone(), stop.clone());
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            let _ = tx.send(serve(&path2, token, handled_handler(), stop2, WRITE_TIMEOUT));
+            let _ = tx.send(serve(
+                &path2,
+                token,
+                handled_handler(),
+                stop2,
+                WRITE_TIMEOUT,
+            ));
         });
         (path, stop, rx)
     }
