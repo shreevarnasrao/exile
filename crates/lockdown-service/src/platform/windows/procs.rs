@@ -590,8 +590,8 @@ fn process_cmdline(handle: HANDLE) -> Vec<String> {
     let base = buf.as_ptr() as usize;
     let words = head.Length as usize / 2;
     if words == 0
-        || (head.Buffer as usize < base)
-        || (head.Buffer as usize + head.Length as usize > base + buf.len())
+        || ((head.Buffer as usize) < base)
+        || ((head.Buffer as usize) + (head.Length as usize) > base + buf.len())
     {
         return Vec::new();
     }
