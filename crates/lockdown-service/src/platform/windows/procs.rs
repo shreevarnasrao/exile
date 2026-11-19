@@ -590,8 +590,8 @@ fn process_cmdline(handle: HANDLE) -> Vec<String> {
     let base = buf.as_ptr() as usize;
     let words = head.Length as usize / 2;
     if words == 0
-        || head.Buffer as usize < base
-        || head.Buffer as usize + head.Length as usize > base + buf.len()
+        || (head.Buffer as usize < base)
+        || (head.Buffer as usize + head.Length as usize > base + buf.len())
     {
         return Vec::new();
     }
@@ -647,7 +647,8 @@ fn token_user_sid(token: HANDLE) -> String {
     {
         return String::new();
     }
-    let sid = unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const *mut core::ffi::c_void) };
+    let user = unsafe { std::ptr::read_unaligned(buf.as_ptr().cast::<TOKEN_USER>()) };
+    let sid = user.User.Sid;
     if sid.is_null() {
         return String::new();
     }
