@@ -21,7 +21,7 @@ kill_check() { # $1 app path, $2 want (gone|alive); app runs as nobody (the daem
 
 call() {
   python3 - "$RDIR" "$1" <<'PY'
-import json, socket, sys
+import json, socket, sys, os
 rdir, req = sys.argv[1], sys.argv[2]
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(15)
 s.connect(rdir + "/lockdown.sock")
@@ -32,8 +32,9 @@ s.sendall((req+"\n").encode())
 buf = b""
 while not buf.endswith(b"\n"): buf += s.recv(65536)
 s.close()
-print("EVID: hello-ack:", b1.decode(errors="replace").strip()[:40],
-      "| reply:", buf.decode(errors="replace").strip()[:300])
+print(b1.decode(errors="replace").strip()[:40] + " || " + buf.decode(errors="replace").strip()[:300],
+      file=sys.stderr)
+print(buf.decode(errors="replace").strip())
 PY
 }
 
