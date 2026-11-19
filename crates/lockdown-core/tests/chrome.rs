@@ -142,3 +142,53 @@ fn r29_chrome_copies_blocked() {
     let linux_copy = proc("/home/shree/Downloads/chrome", "chrome");
     assert!(!chrome_is_allowed(&linux_copy, &linux_allowed, Os::Linux));
 }
+
+#[test]
+fn rt5w06_chrome_allowed_needs_sha_when_user_writable() {
+    // The owner's own portable copy sits where the user can write it; the allow entry
+    // carries its SHA-256 (stored upper-case, the runtime value is lower-case).
+    let path = r"C:\Users\shree\Downloads\chrome.exe";
+    const SHA_UPPER: &str = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
+    let mut allowed = entry(path, "chrome.exe");
+    allowed.sha256 = Some(SHA_UPPER.to_string());
+    let allowed = vec![allowed];
+
+    // The same bytes at the allowed path: allowed.
+    let mut running = proc(path, "chrome.exe");
+    running.file_user_writable = true;
+    running.sha256 = Some(SHA_UPPER.to_lowercase());
+    assert!(chrome_is_allowed(&running, &allowed, Os::Windows));
+
+    // The file was swapped for other bytes: not allowed.
+    let mut swapped = running.clone();
+    swapped.sha256 = Some("f".repeat(64));
+    assert!(!chrome_is_allowed(&swapped, &allowed, Os::Windows));
+
+    // The entry has no stored sha: fail closed, the writable path never matches.
+    let mut no_entry_sha = entry(path, "chrome.exe");
+    no_entry_sha.sha256 = None;
+    assert!(!chrome_is_allowed(&running, &[no_entry_sha], Os::Windows));
+
+    // The process hash is unknown: the same fail-close.
+    let mut unknown = running.clone();
+    unknown.sha256 = None;
+    assert!(!chrome_is_allowed(&unknown, &allowed, Os::Windows));
+
+    // The same shape on Linux: a writable path with other bytes is not allowed either.
+    let linux_path = "/home/shree/Downloads/chrome";
+    let mut linux_allowed = entry(linux_path, "chrome");
+    linux_allowed.sha256 = Some(SHA_UPPER.to_string());
+    let linux_allowed = vec![linux_allowed];
+    let mut linux_running = proc(linux_path, "chrome");
+    linux_running.file_user_writable = true;
+    linux_running.sha256 = Some("c".repeat(64));
+    assert!(!chrome_is_allowed(&linux_running, &linux_allowed, Os::Linux));
+    linux_running.sha256 = Some(SHA_UPPER.to_lowercase());
+    assert!(chrome_is_allowed(&linux_running, &linux_allowed, Os::Linux));
+
+    // An administrator-owned path needs no sha: today's rule stays (R28).
+    let installed_path = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+    let allowed_no_sha = vec![entry(installed_path, "chrome.exe")];
+    let installed = proc(installed_path, "chrome.exe");
+    assert!(chrome_is_allowed(&installed, &allowed_no_sha, Os::Windows));
+}
