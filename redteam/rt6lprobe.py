@@ -118,7 +118,8 @@ def start_daemon():
     subprocess.run(["pkill", "-f", "lockdownd run"], capture_output=True)
     time.sleep(0.3)
     env = os.environ.copy()
-    env["RUST_LOG"] = "info"
+    env["LOCKDOWN_STATE_DIR"] = ST
+    env["LOCKDOWN_RUN_DIR"] = RUN
     daemon = subprocess.Popen([DM, "run"], stdout=open(LOG, "ab"),
                               stderr=open(LOG, "ab"), env=env,
                               cwd=os.getcwd())
