@@ -1271,7 +1271,8 @@ fn host_files(os: Os) -> Vec<String> {
                 }
             }
             // PowerShell 7 installs outside System32.
-            let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".to_string());
+            let pf =
+                std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".to_string());
             files.push(format!("{pf}\\PowerShell\\7\\pwsh.exe"));
         }
     }
