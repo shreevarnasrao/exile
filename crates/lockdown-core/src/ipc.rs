@@ -67,6 +67,8 @@ pub struct BlockedApp {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "res")]
+// One Response per request on a pipe or socket: the size of Status does not matter here.
+#[allow(clippy::large_enum_variant)]
 pub enum Response {
     Ok,
     Status { status: Status },
