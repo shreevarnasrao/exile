@@ -1344,7 +1344,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("the temp folder is creatable");
         let script = dir.join("blocked-arg.txt");
         std::fs::write(&script, b"data\n").expect("the temp file writes");
-        let child = std::process::Command::new("cmd.exe")
+        let mut child = std::process::Command::new("cmd.exe")
             .args([
                 "/c",
                 "ping",
