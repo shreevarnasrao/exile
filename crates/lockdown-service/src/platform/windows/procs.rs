@@ -297,6 +297,7 @@ impl Platform for WinPlatform {
                     has_window: false,
                     file_user_writable: false,
                     cmdline: Vec::new(),
+                    arg_files: Vec::new(),
                 }
             })
             .collect();

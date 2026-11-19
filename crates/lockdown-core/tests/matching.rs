@@ -42,6 +42,7 @@ fn proc(path: &str) -> ProcessInfo {
         has_window: true,
         file_user_writable: false,
         cmdline: Vec::new(),
+        arg_files: Vec::new(),
     }
 }
 

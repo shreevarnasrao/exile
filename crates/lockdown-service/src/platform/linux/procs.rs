@@ -121,6 +121,7 @@ impl LinuxPlatform {
             has_window: false, // v1 sees no windows, so minimize must fall through to kill (R12)
             file_user_writable,
             cmdline,
+            arg_files: Vec::new(),
         })
     }
 }

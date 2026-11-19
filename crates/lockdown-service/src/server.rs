@@ -96,6 +96,7 @@ fn restart_app<P: Platform>(e: &Engine<P>, entry: AppEntry) -> Response {
         has_window: true,
         file_user_writable: false,
         cmdline: Vec::new(),
+        arg_files: Vec::new(),
     };
     match decide(&input, &p) {
         Verdict::Allow => Response::Ok,
