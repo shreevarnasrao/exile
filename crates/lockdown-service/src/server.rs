@@ -37,7 +37,7 @@ pub fn handle<P: Platform>(e: &mut Engine<P>, req: Request) -> Response {
     match req {
         // The transport checked the token before calling handle (R34).
         Request::Hello { .. } => Response::Ok,
-        Request::GetStatus => Response::Status { status: e.status() },
+        Request::GetStatus => Response::Status { status: Box::new(e.status()) },
         Request::Recent => Response::Recent {
             apps: e.state.recent.clone(),
         },

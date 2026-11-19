@@ -597,9 +597,11 @@ mod tests {
         stop: Arc<AtomicBool>,
         write: Duration,
     ) -> mpsc::Receiver<io::Result<()>> {
+        // The path is owned: the thread is static, and a borrowed path would not outlive it.
+        let path = path.to_path_buf();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            let _ = tx.send(serve(path, token, handled_handler(), stop, write));
+            let _ = tx.send(serve(&path, token, handled_handler(), stop, write));
         });
         rx
     }
@@ -661,7 +663,7 @@ mod tests {
 
         // A new client must connect and be served within 40 s of the floods.
         let started = std::time::Instant::now();
-        let mut fresh = loop {
+        let fresh = loop {
             let mut stream = match UnixStream::connect(&path) {
                 Ok(stream) => stream,
                 Err(_) => {

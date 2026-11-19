@@ -22,7 +22,7 @@ mod fake {
 
     pub fn status() -> Response {
         Response::Status {
-            status: Status {
+            status: Box::new(Status {
                 state: State::default(),
                 trusted_now: None,
                 locked: false,
@@ -32,7 +32,7 @@ mod fake {
                 tampered: false,
                 allowance: Vec::new(),
                 recent_blocked: Vec::new(),
-            },
+            }),
         }
     }
 

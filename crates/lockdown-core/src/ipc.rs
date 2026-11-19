@@ -69,7 +69,9 @@ pub struct BlockedApp {
 #[serde(rename_all = "snake_case", tag = "res")]
 pub enum Response {
     Ok,
-    Status { status: Status },
+    // The status is boxed: clippy's large-enum-variant gate forbids a 280-byte variant,
+    // and the wire shape stays exactly as it is (Box is serde-transparent).
+    Status { status: Box<Status> },
     Recent { apps: Vec<AppEntry> },
     Error { message: String },
 }

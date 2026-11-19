@@ -175,7 +175,7 @@ fn fetch_status(client: &mut Client) -> Result<ipc::Status, String> {
         .call(&Request::GetStatus)
         .map_err(|e| e.to_string())?
     {
-        Response::Status { status } => Ok(status),
+        Response::Status { status } => Ok(*status),
         other => Err(format!("the service answered {other:?}, expected status")),
     }
 }
