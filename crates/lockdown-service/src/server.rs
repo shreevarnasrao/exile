@@ -524,9 +524,10 @@ mod tests {
     fn rt7l_03_tampered_engine_accepts_cancel_test() {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
-        save_seed(&dir, |st| {
-            st.lists.push(allow_list("l1", &["/home/u/ide"]));
-        });
+        // A tampered engine starts from the empty default state (R35), so no seeded list
+        // survives the corruption: the list is created on the engine itself, a stricter
+        // change it accepts, the way r35_tamper_evident_state does with l2.
+        save_seed(&dir, |_| {});
         // Both state copies bad: the engine comes up marked tampered (R35).
         corrupted(&dir.join("state.lds"));
         corrupted(&dir.join("state.bak.lds"));
@@ -535,6 +536,20 @@ mod tests {
         let mut e = Engine::new(linux_platform(BOOT1, Vec::new()), store, load, INSTALL);
         assert!(e.status().tampered);
         anchor_now(&mut e, T0);
+
+        // CreateList is stricter, so the tampered engine takes it and the test block has
+        // a list to run on.
+        assert_eq!(
+            handle(
+                &mut e,
+                Request::Change {
+                    change: Change::CreateList {
+                        list: allow_list("l1", &["/home/u/ide"]),
+                    },
+                },
+            ),
+            Response::Ok
+        );
 
         // A test block still starts while tampered, and it can still be cancelled:
         // cancelling a test cannot loosen anything below it.
