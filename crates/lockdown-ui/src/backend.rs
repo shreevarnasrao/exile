@@ -252,7 +252,7 @@ impl Backend for FakeBackend {
                 // is not enforcing while the break lasts, and the break ids carry it.
                 let now = self.clock();
                 Response::Status {
-                    status: lockdown_core::ipc::Status {
+                    status: Box::new(lockdown_core::ipc::Status {
                         state: self.state.clone(),
                         trusted_now: self.state.last_trusted,
                         locked: self.locked,
@@ -313,7 +313,7 @@ impl Backend for FakeBackend {
                             })
                             .collect(),
                         recent_blocked: self.blocked.clone(),
-                    },
+                    }),
                 }
             }
             Request::Recent => Response::Recent {

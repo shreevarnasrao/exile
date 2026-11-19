@@ -172,7 +172,9 @@ pub fn run_daemon() -> i32 {
                     let mut engine = lock_engine(&engine);
                     server::handle(&mut engine, request)
                 });
-                if let Err(e) = socket::serve(&socket_path, token, handler, stop) {
+                if let Err(e) =
+                    socket::serve(&socket_path, token, handler, stop, socket::WRITE_TIMEOUT)
+                {
                     eprintln!("lockdownd: the pipe server failed: {e}");
                     // Dead means systemd starts us again within a second (R36).
                     std::process::exit(1);
@@ -279,6 +281,7 @@ fn describe(event: &Event) -> String {
         Event::BlockEnded { id } => format!("block ended: {id}"),
         Event::BreakStarted { id } => format!("break started: {id}"),
         Event::BreakEnded { id } => format!("break ended: {id}"),
+        Event::AppBlocked { name, path } => format!("app blocked: {name} ({path})"),
         Event::AllowanceStarted { id } => format!("allowance started: {id}"),
         Event::AllowanceEnded { id } => format!("allowance ended: {id}"),
         Event::TimeSynced => "trusted time synced".to_string(),

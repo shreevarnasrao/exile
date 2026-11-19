@@ -422,7 +422,7 @@ impl AppVM {
     /// Pull the live status (R34) and mirror it. Shared by the save flow and the 2 s poll.
     fn fetch_status(&mut self) -> Option<Status> {
         match self.call(Request::GetStatus) {
-            Some(Response::Status { status }) => Some(status),
+            Some(Response::Status { status }) => Some(*status),
             _ => None,
         }
     }
@@ -1932,7 +1932,7 @@ mod tests {
             }
             match req {
                 Request::GetStatus => Ok(Response::Status {
-                    status: Status {
+                    status: Box::new(Status {
                         state: State::default(),
                         trusted_now: None,
                         locked: false,
@@ -1942,7 +1942,7 @@ mod tests {
                         tampered: false,
                         allowance: Vec::new(),
                         recent_blocked: Vec::new(),
-                    },
+                    }),
                 }),
                 _ => Ok(Response::Ok),
             }

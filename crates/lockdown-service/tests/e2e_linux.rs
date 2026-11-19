@@ -886,7 +886,7 @@ fn wait_time_ok(client: &mut Client) {
 /// The full status of the daemon (R34).
 fn status_of(client: &mut Client) -> Status {
     match client.call(&Request::GetStatus) {
-        Ok(Response::Status { status }) => status,
+        Ok(Response::Status { status }) => *status,
         other => panic!("the status call failed: {other:?}"),
     }
 }
