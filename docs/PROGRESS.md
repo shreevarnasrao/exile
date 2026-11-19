@@ -135,3 +135,11 @@ Found in this round and fixed by the lead: the Windows UI cannot read the boot i
 Small items left (not blocking the target): the Start and Duration tabs have empty space below the form; the Duration "End" box is wider than the other fields.
 
 Also after RTF1: the Linux end-to-end r30 test now expects a second exe in a user-writable folder to be closed (the RT1-01 decision). Linux CI: 186 tests pass.
+
+## 19 Nov 2026, red-team pass 1 fixes merged
+
+- RTF1 (matching) and RTF2 (platform) merged. Fixed: RT1-01 (helpers in user-writable folders), RT1-02 (scripts through their host, Linux live), RT1-04 (stale hash cache), RT1-06 (deleted exe), RT1-07 (idle IPC clients), RT1-11 (Windows allow ignores the hash). RT1-03, RT1-05, RT1-08, RT1-09, RT1-10 are known limits in DECISIONS.md.
+- Windows: the pipe dropped a healthy client when a read or write finished at once (found and fixed in RTF2).
+- The end-to-end r30 tests (both systems) now expect a second exe in a user-writable folder to be closed.
+- `dev`: Linux CI 199 tests, Windows CI 186 tests, Windows service and end-to-end tests 10 of 10; the laptop is left clean.
+- Running: RTF3 (Windows command lines for the script rule; every parent folder counts for "user-writable").
