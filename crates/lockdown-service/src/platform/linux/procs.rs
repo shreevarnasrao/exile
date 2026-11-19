@@ -29,6 +29,11 @@ const MAX_ARG_ARGS: usize = 1024;
 const MAX_ARG_FILES: usize = 64;
 /// RTF5: only a file of at most 32 MiB is hashed; a bigger one keeps `sha256: None`.
 const MAX_ARG_HASH_BYTES: u64 = 32 * 1024 * 1024;
+/// RT4W-01: the shell characters that cut one compound argument into path pieces.
+const ARG_SPLIT_CHARS: &[char] = &['\'', '"', ';', '&', '|', '(', ')', '<', '>', ',', '`'];
+/// RT4W-01: how many candidates one process's scan reads in total, whole-argument
+/// values and split pieces together; after this the scan of the process stops.
+const MAX_ARG_CANDIDATES: usize = 4096;
 
 /// Cache key of a SHA-256: (path, size, mtime seconds, mtime nanoseconds, ctime seconds,
 /// ctime nanoseconds, inode) (R38, R43). A user can fake mtime, but not ctime or the inode,
@@ -79,14 +84,16 @@ impl LinuxPlatform {
 
     /// The existing regular files the command line names, resolved to absolute paths
     /// (RTF5). The first [`MAX_ARG_ARGS`] arguments after argv[0] are read — a scan
-    /// bound, not a positional window (RT4W-02). Each argument is one
-    /// candidate: an `--name=value` or `-X=value` option hands over its value, quotes
-    /// come off, a relative path resolves against the process's cwd, and only a real
-    /// regular file stays. The process's own exe never counts as its own argument
-    /// file. Hashes come from the same SHA cache the exe hash uses, and only for files
-    /// of at most [`MAX_ARG_HASH_BYTES`]; bigger files keep their path with no hash.
-    /// Paths dedupe; at most [`MAX_ARG_FILES`] files per process. The cwd link is read
-    /// only when some argument is relative.
+    /// bound, not a positional window (RT4W-02). Each argument hands over the
+    /// candidates of [`arg_candidates`] (RT4W-01: the argument's own value first, then
+    /// the pieces of a compound or quoted argument); an `--name=value` or `-X=value`
+    /// option hands over its value, quotes come off, a relative path resolves against
+    /// the process's cwd, and only a real regular file stays. The scan stops after
+    /// [`MAX_ARG_CANDIDATES`] candidates in total. The process's own exe never counts
+    /// as its own argument file. Hashes come from the same SHA cache the exe hash
+    /// uses, and only for files of at most [`MAX_ARG_HASH_BYTES`]; bigger files keep
+    /// their path with no hash. Paths dedupe; at most [`MAX_ARG_FILES`] files per
+    /// process. The cwd link is read only when some candidate is relative.
     fn arg_files_from_cmdline(
         &mut self,
         pid: u32,
@@ -95,43 +102,51 @@ impl LinuxPlatform {
     ) -> Vec<ArgFile> {
         let mut out: Vec<ArgFile> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
-        // Read /proc/<pid>/cwd once, and only when a relative argument needs it.
+        // Read /proc/<pid>/cwd once, and only when a relative candidate needs it.
         let mut cwd: Option<PathBuf> = None;
-        for arg in cmdline.iter().skip(1).take(MAX_ARG_ARGS) {
-            let mut candidate = arg_value_of(arg);
-            if candidate.is_empty() {
-                continue;
-            }
-            if !candidate.starts_with('/') {
-                if cwd.is_none() {
-                    cwd = fs::read_link(status_path(pid, "cwd")).ok();
+        let mut read = 0usize;
+        'args: for arg in cmdline.iter().skip(1).take(MAX_ARG_ARGS) {
+            for mut candidate in arg_candidates(arg) {
+                if candidate.is_empty() {
+                    continue;
                 }
-                // A relative argument with no readable cwd is skipped, not guessed.
-                let Some(base) = &cwd else { continue };
-                candidate = base.join(&candidate).to_string_lossy().into_owned();
-            }
-            if candidate == own_exe {
-                continue; // the process's own exe is not its argument file
-            }
-            let Ok(meta) = fs::metadata(&candidate) else {
-                continue;
-            };
-            if !meta.is_file() || seen.contains(&candidate) {
-                continue;
-            }
-            // Only a file of at most 32 MiB is hashed; a bigger one stays with no hash.
-            let sha256 = if meta.len() <= MAX_ARG_HASH_BYTES {
-                self.cached_sha256(Path::new(&candidate))
-            } else {
-                None
-            };
-            seen.push(candidate.clone());
-            out.push(ArgFile {
-                path: candidate,
-                sha256,
-            });
-            if out.len() >= MAX_ARG_FILES {
-                break;
+                // RT4W-01: after MAX_ARG_CANDIDATES candidates in total, the scan of
+                // this process stops.
+                if read >= MAX_ARG_CANDIDATES {
+                    break 'args;
+                }
+                read += 1;
+                if !candidate.starts_with('/') {
+                    if cwd.is_none() {
+                        cwd = fs::read_link(status_path(pid, "cwd")).ok();
+                    }
+                    // A relative candidate with no readable cwd is skipped, not guessed.
+                    let Some(base) = &cwd else { continue };
+                    candidate = base.join(&candidate).to_string_lossy().into_owned();
+                }
+                if candidate == own_exe {
+                    continue; // the process's own exe is not its argument file
+                }
+                let Ok(meta) = fs::metadata(&candidate) else {
+                    continue;
+                };
+                if !meta.is_file() || seen.contains(&candidate) {
+                    continue;
+                }
+                // Only a file of at most 32 MiB is hashed; a bigger one stays with no hash.
+                let sha256 = if meta.len() <= MAX_ARG_HASH_BYTES {
+                    self.cached_sha256(Path::new(&candidate))
+                } else {
+                    None
+                };
+                seen.push(candidate.clone());
+                out.push(ArgFile {
+                    path: candidate,
+                    sha256,
+                });
+                if out.len() >= MAX_ARG_FILES {
+                    break 'args;
+                }
             }
         }
         out
@@ -231,6 +246,30 @@ fn arg_value_of(arg: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+/// RT4W-01: the candidate files one argument may name. The argument's own value, read
+/// today by [`arg_value_of`], goes first. When the argument carries whitespace or one
+/// of the shell characters in [`ARG_SPLIT_CHARS`], the pieces of the split on all of
+/// those are candidates too, each passed through [`arg_value_of`] and trimmed: a
+/// `-c` script body like `sleep 30; : game.sh` holds the file inside one argument.
+/// A split piece reads like a word, not like an argument: a piece that starts with
+/// `-` or carries neither `/` nor `.` never names a file and drops here, while whole
+/// arguments keep today's behaviour. Empty candidates drop.
+fn arg_candidates(arg: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    out.push(arg_value_of(arg));
+    if !arg.chars().any(|c| c.is_whitespace() || ARG_SPLIT_CHARS.contains(c)) {
+        return out;
+    }
+    for piece in arg.split(|c: char| c.is_whitespace() || ARG_SPLIT_CHARS.contains(c)) {
+        let piece = arg_value_of(piece).trim();
+        if piece.is_empty() || piece.starts_with('-') || !piece.contains(['/', '.']) {
+            continue;
+        }
+        out.push(piece.to_string());
+    }
+    out
 }
 
 /// (PPid, real Uid, real Gid) from /proc/<pid>/status. 0 for a field the file does not give.
@@ -921,6 +960,72 @@ mod tests {
         assert!(
             arg.sha256.is_none(),
             "a file over 32 MiB is not hashed (sha256 stays None)"
+        );
+    }
+
+    /// RTF7 (RT4W-01): the candidate pieces one argument yields.
+    #[test]
+    fn rtf7_arg_candidates_split_a_compound_argument() {
+        // A POSIX shell '-c' body holds the next statement's file in one argument.
+        let got = arg_candidates("./game.sh; echo");
+        assert!(
+            got.iter().any(|c| c == "./game.sh"),
+            "the statement's path is a candidate: {got:?}"
+        );
+        // A PowerShell -Command call string (same split characters hold on Linux).
+        let got = arg_candidates("& 'C:\\x\\game.ps1'");
+        assert!(
+            got.iter().any(|c| c == "C:\\x\\game.ps1"),
+            "the quoted path is a candidate: {got:?}"
+        );
+        // A cmd /c compound keeps its path in one argument with a tail command.
+        let got = arg_candidates("C:\\x\\game.bat & rem");
+        assert!(
+            got.iter().any(|c| c == "C:\\x\\game.bat"),
+            "the compound's path is a candidate: {got:?}"
+        );
+        // A plain path stays one candidate, whole and alone.
+        assert_eq!(
+            arg_candidates("/tmp/only/game"),
+            vec!["/tmp/only/game".to_string()]
+        );
+    }
+
+    /// RTF7 (RT4W-01): the file named inside ONE compound `-c` argument — a statement
+    /// list body — lands in arg_files through its split piece, resolved against the
+    /// process cwd, as `dash -c "sleep 30; : blocked.sh"` runs it.
+    #[test]
+    fn rtf7_arg_file_found_inside_one_compound_argument() {
+        let work = std::env::temp_dir().join(format!("lockdown-rtf7-ar-{}", std::process::id()));
+        fs::create_dir_all(&work).expect("the temp folder is creatable");
+        let script = work.join("blocked.sh");
+        fs::write(&script, b"echo blocked\n").expect("the temp file writes");
+        let expected_abs = script.canonicalize().expect("the temp path canonicalizes");
+        let shell = work.join("mysh");
+        fs::copy(dash_bin(), &shell).expect("copying the shell works");
+        // The whole body is ONE argument; sleep holds the shell for the snapshot.
+        let mut child = Command::new(&shell)
+            .args(["-c", "sleep 30; : blocked.sh"])
+            .current_dir(&work)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawning the shell works");
+        let mut platform = LinuxPlatform::default();
+        let row =
+            find_process(&mut platform, child.id()).expect("the shell appears in the snapshot");
+        let _ = platform.kill(child.id());
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&work);
+
+        assert!(
+            row.arg_files
+                .iter()
+                .any(|a| Path::new(&a.path) == expected_abs.as_path()),
+            "the compound's file resolved: arg_files={:?} cmdline={:?}",
+            row.arg_files,
+            row.cmdline
         );
     }
 }
