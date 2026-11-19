@@ -45,15 +45,20 @@ mkfix() {
   sleep 0.05
 }
 
-# liveness: poll for 4 s, then report killed or alive; an alive pid gets SIGKILLed after.
+# liveness: poll for 4 s, then report KILLED (SIGKILL), ALIVE, or EXITED (self exit).
 chk() { # chk <tag> <pid> <note>
-  local tag=$1 pid=$2 note=$3 i
+  local tag=$1 pid=$2 note=$3 i rc
   for i in $(seq 1 40); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
   if kill -0 "$pid" 2>/dev/null; then
     echo "EVID: $tag ALIVE exe=$(readlink "/proc/$pid/exe" 2>/dev/null || echo gone) cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | cut -c1-80) [$note]"
     kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
   else
-    echo "EVID: $tag KILLED [$note]"
+    wait "$pid" 2>/dev/null; rc=$?
+    if [ "$rc" = "137" ] || [ "$rc" = "9" ]; then
+      echo "EVID: $tag KILLED [$note]"
+    else
+      echo "EVID: $tag EXITED-OWN rc=$rc [$note]"
+    fi
   fi
 }
 
@@ -115,9 +120,15 @@ mkfix
 mkfix
 "$FX/myld" --argv0 somename "$FX/game" 300 & chk A5 $! "NEW: copied loader with --argv0 value opt"
 mkfix
-/lib64/ld-linux-x86-64.so.2 --library-path "$FX" "$FX/game" 300 & chk A6 $! "control: ORIGINAL loader with value opt"
+/lib64/ld-linux-x86-64.so.2 --library-path "$FX" "$FX/game" 300 & chk A6 $! "control: ORIGINAL loader with value opt (outside dev scope, note only)"
 mkfix
 "$FX/myld" "--library-path=$FX" "$FX/game" 300 & chk A7 $! "control: copied loader, ATTACHED --library-path=value form"
+mkfix
+cp "$LD" "$FX/ld-linux-x86-64.so.2"
+"$FX/ld-linux-x86-64.so.2" "$FX/game" 300 & chk A2b $! "RT2-01 retest: loader UNDER ITS OWN NAME, copied in scope"
+mkfix
+cp "$LD" "$FX/ld-linux-x86-64.so.2"
+"$FX/ld-linux-x86-64.so.2" --library-path "$FX" "$FX/game" 300 & chk A2c $! "RT2-01 fix check: loader's own name with spaced value opt"
 
 ##### CASE B: RT2-03 retest (renamed interpreter) #####
 echo "-- CASE B: RT2-03 retest"
@@ -131,6 +142,9 @@ cp "$FX/script.sh" "$FX/renamed.sh"
 mkfix; rm -f "$FX/ran-marker"
 cp "$FX/script.sh" "$FX/renamed2.sh"
 "$FX/mybash" "$FX/renamed2.sh" & chk B4 $! "NEW: renamed script via renamed bash"
+mkfix; rm -f "$FX/ran-marker"
+ln -f "$FX/script.sh" "$FX/hard.lnk" 2>/dev/null || cp "$FX/script.sh" "$FX/hard.lnk"
+"$FX/host" "$FX/hard.lnk" & chk B5 $! "NEW: HARD LINK of the blocked script (same inode+sha)"
 rm -f "$FX/ran-marker"
 [ -f "$FX/ran-marker" ] && echo "EVID: marker left over" || true
 
