@@ -91,10 +91,7 @@ pub fn notices(prev: &Status, next: &Status, settings: &Settings) -> Vec<String>
             .iter()
             .filter(|b| !prev.recent_blocked.contains(b))
         {
-            out.push(format!(
-                "Lockdown blocked {}",
-                crate::vm::app_label(&b.name)
-            ));
+            out.push(format!("Blocked {}", crate::vm::app_label(&b.name)));
         }
     }
     out
