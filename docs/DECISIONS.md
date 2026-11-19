@@ -131,3 +131,4 @@ None of these lets a normal user end or skip a block.
 - RT5W-08: Lockdown's own install folder is exempt as a whole. The installer puts it under Program Files, which a normal user cannot write. Do not install Lockdown in a folder a normal user can write.
 - RT4W L2: the Windows service reads process details at 64-bit offsets. The build now fails for any target that is not 64-bit (RTF8), so a wrong build cannot ship.
 - RT4W L3: Lockdown needs Windows 10 or later. On older Windows the service cannot read command lines, so script and file rules do not work.
+- RTF9 (RT6W-02): when the scan of a command line hits a size bound, the process is treated as blocked while a block list is active, so filler arguments cannot hide a blocked file.
