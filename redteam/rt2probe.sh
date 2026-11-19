@@ -15,6 +15,7 @@ rm -rf "$FX" "$ST" "$RUN"; mkdir -p "$FX"
 cp /bin/sleep "$FX/game"
 cp /bin/dash "$FX/host" 2>/dev/null || cp /bin/sh "$FX/host"
 printf '#!%s\ntouch %s/ran-by-script\nsleep 60\n' "$FX/host" "$FX" > "$FX/script.sh"
+printf '#!/bin/sh\ntouch %s/ran-by-script2\nsleep 60\n' "$FX" > "$FX/script2.sh"
 cp /bin/bash "$FX/mybash" 2>/dev/null || true
 chmod 755 "$FX/game" "$FX/script.sh" "$FX/host" "$FX/mybash" 2>/dev/null || true
 
@@ -25,8 +26,9 @@ echo "EVID: daemon up (pid $DPID), sock=$RUN/lockdown.sock"
 
 SHA_GAME=$(sha256sum "$FX/game" | cut -d' ' -f1)
 SHA_SCR=$(sha256sum "$FX/script.sh" | cut -d' ' -f1)
+SHA_SCR2=$(sha256sum "$FX/script2.sh" | cut -d' ' -f1)
 L1=$(printf '{"req":"change","change":{"op":"create_list","list":{"id":"l1","name":"L1","kind":"block","apps":[{"path":"%s","name":"game","sha256":"%s"}]}}}' "$FX/game" "$SHA_GAME")
-L2=$(printf '{"req":"change","change":{"op":"create_list","list":{"id":"l2","name":"L2","kind":"block","apps":[{"path":"%s","name":"script.sh","sha256":"%s"}]}}}' "$FX/script.sh" "$SHA_SCR")
+L2=$(printf '{"req":"change","change":{"op":"create_list","list":{"id":"l2","name":"L2","kind":"block","apps":[{"path":"%s","name":"script.sh","sha256":"%s"},{"path":"%s","name":"script2.sh","sha256":"%s"}]}}}' "$FX/script.sh" "$SHA_SCR" "$FX/script2.sh" "$SHA_SCR2")
 python3 "$HERE/rt2cli.py" "$RUN" "$L1" | tail -1
 python3 "$HERE/rt2cli.py" "$RUN" "$L2" | tail -1
 
@@ -86,6 +88,18 @@ if kill -0 "$LPID" 2>/dev/null; then
   echo "EVID: B loader process exe=$(readlink /proc/$LPID/exe 2>/dev/null || echo gone)"
 else
   echo "EVID: B loader-run of blocked copy: killed"
+fi
+
+# Case F0: the standard-shebang script (interpreter /bin/sh, a KNOWN host) runs direct.
+rm -f "$FX/ran-by-script2"
+"$FX/script2.sh" & S2PID=$!
+sleep 2
+if kill -0 "$S2PID" 2>/dev/null; then
+  echo "EVID: F0 /bin/sh-shebang script direct: alive after 2 s (RT1-02 fix FAILED live)"
+  echo "EVID: F0 host exe=$(readlink /proc/$S2PID/exe 2>/dev/null || echo gone)"
+  echo "EVID: F0 marker present: $([ -f "$FX/ran-by-script2" ] && echo yes || echo no)"
+else
+  echo "EVID: F0 /bin/sh-shebang script direct: host killed (RT1-02 fix holds live)"
 fi
 
 # Case F1: the blocked script (shebang points at the in-scope host copy) runs direct.
