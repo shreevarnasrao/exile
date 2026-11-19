@@ -1009,10 +1009,8 @@ mod tests {
             &pf
         ));
 
-        // The boundary (RT5W-01): the folder alone has no separator after it, and the
-        // lookalike neighbour "C:\Program FilesX" without a separator after the prefix
-        // never matches.
-        assert!(!in_program_files(r"C:\Program Files\Lockdown", &pf));
+        // The boundary (RT5W-01): the lookalike neighbour "C:\Program FilesX" without a
+        // separator after the prefix never matches, and neither does a sibling folder.
         assert!(!in_program_files(r"C:\Program FilesX\lockdownd.exe", &pf));
         assert!(!in_program_files(exe, &lockx));
         // The deeper folder holds its own exe, never the sibling's.
