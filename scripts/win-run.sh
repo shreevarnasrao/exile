@@ -5,6 +5,9 @@
 # The laptop keeps a checkout and a cargo target dir per branch in C:\lockdown-ci\<branch>.
 # Lock tests must use a debug build with the test scope (docs/DECISIONS.md, R41, R47). Never start a
 # release block here. Host: LOCKDOWN_WIN (default shree@shreevarna), key ~/.ssh/win_build.
+# CPU: every run sits in a Windows job object with a hard 95% CPU cap (the owner's limit), so
+# cargo may use all cores and two runs may share the laptop. LOCKDOWN_WIN_SLOT=<name> gives a run
+# its own checkout and target dir, so two runs of the same branch can go at the same time.
 # Exit: the command's exit code; 75 when the laptop does not answer; 70 when the copy fails.
 set -u
 [ $# -eq 2 ] || { echo "usage: win-run.sh <branch> '<powershell command>'" >&2; exit 2; }
@@ -13,12 +16,30 @@ repo=$(git rev-parse --show-toplevel) || exit 2
 host=${LOCKDOWN_WIN:-shree@shreevarna}
 opts=(-i "$HOME/.ssh/win_build" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30)
 timeout 20 ssh "${opts[@]}" "$host" "exit 0" >/dev/null 2>&1 || { echo "the laptop does not answer" >&2; exit 75; }
-safe=$(printf '%s' "$branch" | tr -c 'A-Za-z0-9._-' '_')
+safe=$(printf '%s' "$branch${LOCKDOWN_WIN_SLOT:+-$LOCKDOWN_WIN_SLOT}" | tr -c 'A-Za-z0-9._-' '_')
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 git -C "$repo" bundle create -q "$tmp/b.bundle" "refs/heads/$branch" || { echo "cannot bundle $branch" >&2; exit 70; }
 ssh "${opts[@]}" "$host" 'powershell -NoProfile -Command "New-Item -ItemType Directory -Force C:\lockdown-ci\bundles | Out-Null"' >/dev/null &&
   scp -q "${opts[@]}" "$tmp/b.bundle" "$host:C:/lockdown-ci/bundles/$safe.bundle" || { echo "copy to the laptop failed" >&2; exit 70; }
 ps="\$ErrorActionPreference='Continue'; \$ProgressPreference='SilentlyContinue'
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class LdCpuCap {
+  [StructLayout(LayoutKind.Sequential)] struct Rate { public uint Flags; public uint CpuRate; }
+  [DllImport(\"kernel32.dll\", SetLastError=true)] static extern IntPtr CreateJobObject(IntPtr a, string n);
+  [DllImport(\"kernel32.dll\", SetLastError=true)] static extern bool SetInformationJobObject(IntPtr j, int c, ref Rate i, uint l);
+  [DllImport(\"kernel32.dll\", SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);
+  [DllImport(\"kernel32.dll\")] static extern IntPtr GetCurrentProcess();
+  public static string Apply(uint pct) {
+    IntPtr j = CreateJobObject(IntPtr.Zero, null);
+    Rate r = new Rate(); r.Flags = 0x1 | 0x4; r.CpuRate = pct * 100;
+    if (!SetInformationJobObject(j, 15, ref r, (uint)Marshal.SizeOf(r))) return \"set failed \" + Marshal.GetLastWin32Error();
+    if (!AssignProcessToJobObject(j, GetCurrentProcess())) return \"assign failed \" + Marshal.GetLastWin32Error();
+    return \"ok\";
+  }
+}
+'@
+\$cap = [LdCpuCap]::Apply(95); if (\$cap -ne 'ok') { Write-Output \"[win-run] cpu cap: \$cap\" }
 \$d='C:\\lockdown-ci\\$safe'
 New-Item -ItemType Directory -Force \$d | Out-Null; (Get-Item \$d).LastWriteTime = Get-Date
 # Keep the laptop clean by itself: drop branch checkouts unused for 2 days.
@@ -28,7 +49,7 @@ if (-not (Test-Path .git)) { git init -q . }
 git fetch -q -f 'C:\\lockdown-ci\\bundles\\$safe.bundle' '+refs/heads/*:refs/remotes/b/*'; if (\$LASTEXITCODE) { exit 70 }
 \$ref = (git for-each-ref --format='%(refname)' refs/remotes/b | Select-Object -First 1)
 git checkout -q -f --detach \$ref; git clean -qfdx -e target
-\$env:CARGO_TARGET_DIR=\"\$d\\target\"; \$env:CARGO_TERM_COLOR='never'; \$env:CARGO_BUILD_JOBS='11'
+\$env:CARGO_TARGET_DIR=\"\$d\\target\"; \$env:CARGO_TERM_COLOR='never'; \$env:CARGO_BUILD_JOBS='12'
 & { $cmd }
 exit \$LASTEXITCODE"
 b64=$(printf '%s' "$ps" | iconv -t UTF-16LE | base64 -w0)
