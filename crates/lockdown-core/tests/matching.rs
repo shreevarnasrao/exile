@@ -943,6 +943,7 @@ fn rt6w_04_block_side_groups_folder() {
     // /usr/bin is shared: foo does not block bar.
     let usr = entry("/usr/bin/foo");
     assert!(!block_entry_matches(&usr, &proc("/usr/bin/bar"), LIN, &[]));
+}
 
 /// RTF9 (RT6W-02): when the arg-file scan hit a size bound, a block entry that
 /// matches nothing about the process still blocks it, and the allow rules never
