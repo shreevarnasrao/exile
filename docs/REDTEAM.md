@@ -11,7 +11,7 @@ The target: two passes in a row with no high and no medium finding, on Windows a
 | 1 to 7 | findings in each pass (pass 3: 3 high, 1 medium) | findings in each pass | RTF1 to RTF10 |
 | 8 | clean | clean | (lows: ux-core) |
 | 9 | clean | clean | (lows: ux-core) |
-| 10 | clean (new features, both systems' shared code) | clean | (3 lows, kept) |
+| 10 | clean (code review of the new features) | clean (same review) | (3 lows, kept) |
 
 ## What the passes found and how it was closed
 
