@@ -30,7 +30,7 @@ def call(line):
 def say(label, reply): print("EVID: %s -> %s" % (label, reply[:120]))
 say("create empty allow list l1",
     call(json.dumps({"req":"change","change":{"op":"create_list","list":{"id":"l1","name":"L1","kind":"allow","apps":[]}}})))
-now = json.loads(call('{"req":"get_status"}'))["trusted_now"]
+now = json.loads(call('{"req":"get_status"}'))["status"]["trusted_now"]
 def breaks(w, b): return {"work_min": w, "break_min": b}
 def sched(i, start, end, list_id="l1", brk=None, rep=None, test=False):
     s = {"id": i, "list_id": list_id, "start": start, "end": {"type": "at", "end": end}}
@@ -99,6 +99,8 @@ kill -9 "$GPID" 2>/dev/null
 # RT6W-02 twin: the arg-file scan bounds with an in-scope interpreter copy
 call '{"req":"change","change":{"op":"create_list","list":{"id":"lb2","name":"LB2","kind":"block","apps":[{"path":"'$FX'/sc.sh","name":"sc.sh"}]}}}' >/dev/null
 call '{"req":"change","change":{"op":"start_now","list_id":"lb2","minutes":5,"id":"b2"}}' >/dev/null
+printf '#!/bin/sh\nsleep 30\n' > "$FX/holder.sh"
+chmod 0777 "$FX/holder.sh"
 FX="$FX" python3 - <<'PY'
 import os, subprocess, time
 FX = os.environ["FX"]
@@ -112,18 +114,21 @@ def watch(label, argv, seconds=15):
         print("EVID: %s -> ALIVE after %.1f s" % (label, time.time() - t0)); p.kill()
     else:
         print("EVID: %s -> KILLED (rc %s) after %.1f s" % (label, p.poll(), time.time() - t0))
-watch("RT6W-02 baseline: host names the blocked script", [FX + "/mybash", FX + "/sc.sh"])
+watch("RT6W-02 baseline: host runs the blocked script (expect KILLED, arg-file rule)",
+      [FX + "/mybash", FX + "/sc.sh"])
+watch("RT6W-02 control: holder alone, nothing blocked (expect ALIVE)",
+      [FX + "/mybash", FX + "/holder.sh"], 8)
 filler = ["f%05d" % i for i in range(16400)]
-watch("RT6W-02 16 400 filler args before the script (past MAX_ARG_ARGS)",
-      [FX + "/mybash"] + filler + [FX + "/sc.sh"], 20)
+watch("RT6W-02 16400 filler args push the script past MAX_ARG_ARGS (expect KILLED via arg_overflow)",
+      [FX + "/mybash", FX + "/holder.sh"] + filler + [FX + "/sc.sh"], 15)
 os.makedirs(FX + "/files", exist_ok=True)
 names = []
 for i in range(4097):
     fn = "%s/files/f%05d" % (FX, i)
     with open(fn, "w") as f: f.write("x")
     names.append(fn)
-watch("RT6W-02 4097 filler FILES before the script (past MAX_ARG_FILES)",
-      [FX + "/mybash"] + names + [FX + "/sc.sh"], 20)
+watch("RT6W-02 4097 filler REAL FILES push the script past MAX_ARG_FILES (expect KILLED via arg_overflow)",
+      [FX + "/mybash", FX + "/holder.sh"] + names + [FX + "/sc.sh"], 15)
 PY
 echo "EVID: daemon after the filler runs: $(alive)"
 call '{"req":"change","change":{"op":"dev_escape"}}' >/dev/null
