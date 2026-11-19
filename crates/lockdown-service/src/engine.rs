@@ -58,6 +58,9 @@ pub struct Engine<P: Platform> {
     pub(crate) tampered: bool,
     install_dir: String,
     chrome_hashes: Vec<String>,
+    /// RT2-03: SHA-256 of this machine's script hosts (interpreters and the Linux ELF
+    /// loader), hashed once in `new`. A renamed host is still known by its content.
+    host_hashes: Vec<String>,
     /// Monotonic time of the last tick; -1 before the first tick.
     last_tick_mono: i64,
     /// Set by `tick` when the monotonic clock jumped (resume from sleep); cleared by `set_anchor`.
@@ -90,6 +93,12 @@ impl<P: Platform> Engine<P> {
         };
         let chrome_hashes = platform.chrome_hashes();
         let boot_id = platform.boot_id();
+        // Unit tests keep an empty list so fake platforms are unaffected; a real build
+        // hashes the host files on disk once, right here.
+        #[cfg(test)]
+        let host_hashes: Vec<String> = Vec::new();
+        #[cfg(not(test))]
+        let host_hashes = host_hashes_on_disk(platform.os());
         #[cfg(feature = "dev-escape")]
         let engine = Engine {
             platform,
@@ -99,6 +108,7 @@ impl<P: Platform> Engine<P> {
             tampered,
             install_dir: install_dir.to_string(),
             chrome_hashes,
+            host_hashes,
             last_tick_mono: -1,
             resync_due: false,
             prev_enforcing: BTreeSet::new(),
@@ -117,6 +127,7 @@ impl<P: Platform> Engine<P> {
             tampered,
             install_dir: install_dir.to_string(),
             chrome_hashes,
+            host_hashes,
             last_tick_mono: -1,
             resync_due: false,
             prev_enforcing: BTreeSet::new(),
@@ -301,8 +312,7 @@ impl<P: Platform> Engine<P> {
             os: self.platform.os(),
             install_dir: &self.install_dir,
             chrome_hashes: &self.chrome_hashes,
-            // The real list is filled in Engine::new (RT2-03); empty until then.
-            host_hashes: &[],
+            host_hashes: &self.host_hashes,
         }
     }
 
@@ -1201,4 +1211,106 @@ mod tests {
             e.platform.boot_reads.get()
         );
     }
+}
+
+/// RT2-03: the script hosts of this machine as paths, hashed once at start. Linux lists the
+/// fixed shells and interpreters, every `/usr/bin/python3*` and `/usr/bin/python`, and the
+/// GNU loaders; Windows lists the system script hosts in System32 and SysWOW64.
+#[cfg(not(test))]
+fn host_files(os: Os) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    match os {
+        Os::Linux => {
+            const HOSTS: [&str; 11] = [
+                "/bin/sh",
+                "/bin/dash",
+                "/bin/bash",
+                "/usr/bin/dash",
+                "/usr/bin/bash",
+                "/usr/bin/zsh",
+                "/usr/bin/fish",
+                "/usr/bin/perl",
+                "/usr/bin/ruby",
+                "/usr/bin/node",
+                "/usr/bin/pwsh",
+            ];
+            files.extend(HOSTS.iter().map(|s| s.to_string()));
+            // Every /usr/bin/python3* and /usr/bin/python.
+            if let Ok(rd) = std::fs::read_dir("/usr/bin") {
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name == "python" || name.starts_with("python3") {
+                        files.push(format!("/usr/bin/{name}"));
+                    }
+                }
+            }
+            // The GNU loaders (RT2-01).
+            files.extend(
+                [
+                    "/lib64/ld-linux-x86-64.so.2",
+                    "/lib/ld-linux-aarch64.so.1",
+                    "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+                ]
+                .iter()
+                .map(|s| s.to_string()),
+            );
+        }
+        Os::Windows => {
+            let root =
+                std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+            const HOST_NAMES: [&str; 4] = [
+                "cmd.exe",
+                "WindowsPowerShell\\v1.0\\powershell.exe",
+                "wscript.exe",
+                "cscript.exe",
+            ];
+            for dir in ["System32", "SysWOW64"] {
+                for name in HOST_NAMES {
+                    files.push(format!("{root}\\{dir}\\{name}"));
+                }
+            }
+        }
+    }
+    files
+}
+
+/// SHA-256 hex of a file, symlinks resolved first; `None` when it cannot be read.
+/// A missing or unreadable host is skipped, never a panic and never a failed start (R2).
+#[cfg(not(test))]
+fn file_sha256_hex(path: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let real = std::fs::canonicalize(path).ok()?;
+    let mut f = std::fs::File::open(real).ok()?;
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match f.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => h.update(&buf[..n]),
+            Err(_) => return None,
+        }
+    }
+    Some(hex::encode(h.finalize()))
+}
+
+/// RT2-03: the SHA-256 of every host file that exists, deduplicated. Files that are
+/// missing or cannot be read are skipped.
+#[cfg(not(test))]
+fn host_hashes_on_disk(os: Os) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in host_files(os) {
+        if let Some(h) = file_sha256_hex(&f) {
+            if !out.contains(&h) {
+                out.push(h);
+            }
+        }
+    }
+    out
+}
+
+/// In a unit-test build the engine keeps an empty list (fake platforms are unaffected).
+#[cfg(test)]
+fn host_hashes_on_disk(_os: Os) -> Vec<String> {
+    Vec::new()
 }
