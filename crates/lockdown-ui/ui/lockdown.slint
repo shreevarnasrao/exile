@@ -1639,10 +1639,11 @@ export component LockdownUI inherits Window {
         if root.tab-index == 6: ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
-                padding: 20px;
+                padding: 24px;
+                padding-top: 20px;
                 // A readable column: a wide window keeps the page at most 900 px wide.
-                padding-right: max(20px, root.width - 213px - 900px);
-                spacing: 12px;
+                padding-right: max(24px, root.width - 213px - 900px);
+                spacing: 8px;
                 PageTitle { text: "Status"; }
                 if root.status-row.tampered: Banner {
                     text: root.status-row.tampered-text;
@@ -1652,7 +1653,7 @@ export component LockdownUI inherits Window {
                     text: root.status-row.locked-text;
                     tint: Theme.info-soft;
                 }
-                Section {
+                SettingSurface {
                     HorizontalLayout {
                         spacing: 8px;
                         Rectangle {
@@ -1665,102 +1666,126 @@ export component LockdownUI inherits Window {
                         Body { text: root.status-row.time-label + ". The time now: " + root.status-row.trusted + " IST."; }
                     }
                 }
-                Section {
-                    Heading { text: "Active now"; }
-                    if root.block-rows.length == 0: Muted { text: "Nothing is blocked now."; }
-                    for row in root.block-rows: HorizontalLayout {
-                        spacing: 8px;
-                        min-height: 32px;
-                        Text { text: row.name; font-size: 14px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
-                        if row.is-test: Rectangle {
-                            width: 44px;
-                            height: 22px;
-                            y: 5px;
-                            border-radius: 11px;
-                            background: Theme.warn-soft;
-                            Text { text: "Test"; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
-                        }
-                        if row.in-break: Rectangle {
-                            width: 70px;
-                            height: 22px;
-                            y: 5px;
-                            border-radius: 11px;
-                            background: Theme.info-soft;
-                            Text { text: "On break"; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
-                        }
-                        Rectangle { }
-                        Text { text: row.ends == "" ? "" : "until " + row.ends; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
-                        Text { text: row.left; width: 120px; font-size: 14px; color: Theme.text; horizontal-alignment: right; vertical-alignment: center; }
-                        if row.is-test: Button {
-                            text: "End test";
-                            clicked => { root.end-test(); }
-                        }
-                    }
-                }
-                if root.allow-rows.length > 0: Section {
-                    Heading { text: "Allowance"; }
-                    for a[i] in root.allow-rows: HorizontalLayout {
-                        spacing: 8px;
-                        min-height: 36px;
-                        Text { text: a.name; font-size: 14px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
-                        Text { text: a.running ? "Free now, " + a.left : a.left; font-size: 14px; color: a.running ? Theme.ok : Theme.muted; vertical-alignment: center; }
-                        Rectangle { }
-                        if !a.running: AccentButton {
-                            text: "Use allowance";
-                            enabled: a.can-start;
-                            clicked => { root.start-allowance(i); }
-                        }
-                        if a.running: Button {
-                            text: "End allowance";
-                            clicked => { root.stop-allowance(i); }
-                        }
-                    }
-                }
-                Section {
-                    Heading { text: "Scheduled"; }
-                    if root.scheduled-next.length == 0: Muted { text: "Nothing is scheduled."; }
-                    for line in root.scheduled-next: Body { text: line; }
-                }
-                Section {
-                    Heading { text: "Recently blocked"; }
-                    if root.blocked-rows.length == 0: Muted { text: "Nothing blocked yet."; }
-                    // The app's name and time; its full path shows while the pointer rests on
-                    // the row, so a long Windows path does not fill the page.
-                    for b in root.blocked-rows: Rectangle {
-                        min-height: 28px;
-                        row-hover := TouchArea { }
-                        HorizontalLayout {
-                            spacing: 12px;
-                            VerticalLayout {
-                                alignment: center;
-                                Text { text: b.name; font-size: 14px; color: Theme.text; }
-                                if row-hover.has-hover: Text { text: b.path; font-size: 12px; color: Theme.muted; overflow: elide; }
+                VerticalLayout {
+                    spacing: 4px;
+                    padding-top: 16px;
+                    GroupHeader { text: "Active now"; }
+                    SettingSurface {
+                            if root.block-rows.length == 0: Muted { text: "Nothing is blocked now."; }
+                            for row in root.block-rows: HorizontalLayout {
+                                spacing: 8px;
+                                min-height: 32px;
+                                Text { text: row.name; font-size: 14px; color: Theme.text; vertical-alignment: center; }
+                                if row.is-test: Rectangle {
+                                    width: 44px;
+                                    height: 22px;
+                                    y: 5px;
+                                    border-radius: 11px;
+                                    background: Theme.warn-soft;
+                                    Text { text: "Test"; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                                if row.in-break: Rectangle {
+                                    width: 70px;
+                                    height: 22px;
+                                    y: 5px;
+                                    border-radius: 11px;
+                                    background: Theme.info-soft;
+                                    Text { text: "On break"; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                                Rectangle { }
+                                Text { text: row.ends == "" ? "" : "until " + row.ends; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                                Text { text: row.left; width: 120px; font-size: 14px; color: Theme.text; horizontal-alignment: right; vertical-alignment: center; }
+                                if row.is-test: Button {
+                                    text: "End test";
+                                    clicked => { root.end-test(); }
+                                }
                             }
-                            Rectangle { }
-                            Text { text: b.at; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
-                        }
                     }
                 }
-                if root.enforcing-apps.length > 0: Section {
-                    Heading { text: "Restart a frozen app"; }
-                    Muted { text: "If an allowed app stops answering, restart it here."; }
-                    for a[i] in root.enforcing-apps: HorizontalLayout {
-                        spacing: 8px;
-                        min-height: 32px;
-                        Text { text: a; font-size: 14px; color: Theme.text; vertical-alignment: center; }
-                        Rectangle { }
-                        Button { text: "Restart"; clicked => { root.restart-app(i); } }
+                if root.allow-rows.length > 0: VerticalLayout {
+                    spacing: 4px;
+                    padding-top: 16px;
+                    GroupHeader { text: "Allowance"; }
+                    SettingSurface {
+                            for a[i] in root.allow-rows: HorizontalLayout {
+                                spacing: 8px;
+                                min-height: 36px;
+                                Text { text: a.name; font-size: 14px; color: Theme.text; vertical-alignment: center; }
+                                Text { text: a.running ? "Free now, " + a.left : a.left; font-size: 14px; color: a.running ? Theme.ok : Theme.muted; vertical-alignment: center; }
+                                Rectangle { }
+                                if !a.running: AccentButton {
+                                    text: "Use allowance";
+                                    enabled: a.can-start;
+                                    clicked => { root.start-allowance(i); }
+                                }
+                                if a.running: Button {
+                                    text: "End allowance";
+                                    clicked => { root.stop-allowance(i); }
+                                }
+                            }
                     }
                 }
-                Section {
-                    Heading { text: "Notices"; }
-                    if root.notice-rows.length == 0: Muted { text: "No notices yet."; }
-                    for n in root.notice-rows: HorizontalLayout {
-                        spacing: 12px;
-                        min-height: 24px;
-                        Text { text: n.name; font-size: 14px; color: Theme.text; vertical-alignment: center; overflow: elide; }
-                        Rectangle { }
-                        Text { text: n.at; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                VerticalLayout {
+                    spacing: 4px;
+                    padding-top: 16px;
+                    GroupHeader { text: "Scheduled"; }
+                    SettingSurface {
+                            if root.scheduled-next.length == 0: Muted { text: "Nothing is scheduled."; }
+                            for line in root.scheduled-next: Body { text: line; }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    padding-top: 16px;
+                    GroupHeader { text: "Recently blocked"; }
+                    SettingSurface {
+                            if root.blocked-rows.length == 0: Muted { text: "Nothing blocked yet."; }
+                            // The app's name and time; its full path shows while the pointer rests on
+                            // the row, so a long Windows path does not fill the page.
+                            for b in root.blocked-rows: Rectangle {
+                                min-height: 28px;
+                                row-hover := TouchArea { }
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Text { text: b.name; font-size: 14px; color: Theme.text; }
+                                        if row-hover.has-hover: Text { text: b.path; font-size: 12px; color: Theme.muted; overflow: elide; }
+                                    }
+                                    Rectangle { }
+                                    Text { text: b.at; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                                }
+                            }
+                    }
+                }
+                if root.enforcing-apps.length > 0: VerticalLayout {
+                    spacing: 4px;
+                    padding-top: 16px;
+                    GroupHeader { text: "Restart a frozen app"; }
+                    SettingSurface {
+                            Muted { text: "If an allowed app stops answering, restart it here."; }
+                            for a[i] in root.enforcing-apps: HorizontalLayout {
+                                spacing: 8px;
+                                min-height: 32px;
+                                Text { text: a; font-size: 14px; color: Theme.text; vertical-alignment: center; }
+                                Rectangle { }
+                                Button { text: "Restart"; clicked => { root.restart-app(i); } }
+                            }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    padding-top: 16px;
+                    GroupHeader { text: "Notices"; }
+                    SettingSurface {
+                            if root.notice-rows.length == 0: Muted { text: "No notices yet."; }
+                            for n in root.notice-rows: HorizontalLayout {
+                                spacing: 12px;
+                                min-height: 24px;
+                                Text { text: n.name; font-size: 14px; color: Theme.text; vertical-alignment: center; overflow: elide; }
+                                Rectangle { }
+                                Text { text: n.at; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                            }
                     }
                 }
                 Rectangle { vertical-stretch: 1; }
