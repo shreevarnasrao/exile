@@ -249,10 +249,13 @@ component SettingHeader inherits HorizontalLayout {
         Text { text: root.title; font-size: 14px; color: Theme.text; overflow: elide; }
         if root.description != "": Text { text: root.description; font-size: 12px; color: Theme.muted; overflow: elide; }
     }
-    HorizontalLayout {
-        alignment: end;
-        spacing: 8px;
-        @children
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            @children
+        }
     }
 }
 
