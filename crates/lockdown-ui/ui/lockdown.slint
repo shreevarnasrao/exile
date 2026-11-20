@@ -11,6 +11,7 @@ export struct AppRow {
     name: string,
     path: string,
     initial: string,
+    icon: image,
 }
 
 // One row of the Add apps picker: an installed app, ticked or not, and whether the list
@@ -19,6 +20,7 @@ export struct PickRow {
     name: string,
     path: string,
     initial: string,
+    icon: image,
     ticked: bool,
     on-list: bool,
 }
@@ -78,35 +80,43 @@ export struct StatusRow {
     locked-text: string,
 }
 
-// The color tokens: one accent of Lockdown's own (indigo) and the neutrals, per scheme.
+// The color tokens: the neutral greys of Windows 11 and its one accent blue, per scheme. The
+// accent marks only the main action and the current choice; everything else stays grey.
 global Theme {
     out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
-    out property <color> accent: dark ? #8b8cf6 : #4f46e5;
-    out property <color> accent-strong: dark ? #a5a6ff : #3730a3;
-    out property <color> accent-soft: dark ? #2a2b52 : #eef0ff;
-    out property <color> on-accent: dark ? #10112a : #ffffff;
-    out property <color> page: dark ? #14151a : #f5f6fa;
-    out property <color> card: dark ? #1d1f26 : #ffffff;
-    out property <color> header: dark ? #181a20 : #ffffff;
-    out property <color> line: dark ? #2d3039 : #e2e4eb;
-    out property <color> text: dark ? #e9eaf0 : #1a1c23;
-    out property <color> muted: dark ? #9ca1b0 : #5d6273;
-    out property <color> danger: dark ? #f78b8b : #b42318;
-    out property <color> danger-soft: dark ? #3a1f22 : #fdecea;
-    out property <color> ok: dark ? #5ad38a : #16794a;
-    out property <color> warn-soft: dark ? #3a3220 : #fff6e0;
+    out property <color> accent: dark ? #60cdff : #005fb8;
+    out property <color> accent-hover: dark ? #5ab9e6 : #1a6ebf;
+    out property <color> on-accent: dark ? #000000 : #ffffff;
+    // A quiet fill for the selected row, a hovered row, and a tile.
+    out property <color> subtle: dark ? #ffffff0f : #0000000a;
+    out property <color> subtle-strong: dark ? #ffffff17 : #00000012;
+    out property <color> page: dark ? #202020 : #f3f3f3;
+    out property <color> card: dark ? #2b2b2b : #fbfbfb;
+    out property <color> header: dark ? #1c1c1c : #ebebeb;
+    out property <color> line: dark ? #3d3d3d : #e0e0e0;
+    out property <color> control-line: dark ? #4a4a4a : #d1d1d1;
+    out property <color> text: dark ? #ffffff : #1b1b1b;
+    out property <color> muted: dark ? #c5c5c5 : #5f5f5f;
+    out property <color> danger: dark ? #ff99a4 : #c42b1c;
+    out property <color> danger-soft: dark ? #442726 : #fde7e9;
+    out property <color> ok: dark ? #6ccb5f : #0f7b0f;
+    out property <color> warn-soft: dark ? #433519 : #fff4ce;
+    out property <color> info-soft: dark ? #1f3242 : #e6f2fb;
+    // Corners: 8 px for a panel, 4 px for a control, as Windows 11 draws them.
+    out property <length> r-panel: 8px;
+    out property <length> r-control: 4px;
 }
 
 component Heading inherits Text {
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 600;
     color: Theme.text;
     vertical-stretch: 0;
 }
 
 component PageTitle inherits Text {
-    font-size: 20px;
-    font-weight: 700;
+    font-size: 24px;
+    font-weight: 600;
     color: Theme.text;
     vertical-stretch: 0;
 }
@@ -125,17 +135,17 @@ component Muted inherits Text {
     wrap: word-wrap;
 }
 
-// A white panel with a thin border; its children stack with 8 px gaps.
+// A panel with a thin border; its children stack with 8 px gaps.
 component Card inherits Rectangle {
     in property <length> pad: 16px;
     background: Theme.card;
     border-color: Theme.line;
     border-width: 1px;
-    border-radius: 10px;
+    border-radius: Theme.r-panel;
     vertical-stretch: 0;
     VerticalLayout {
         padding: root.pad;
-        spacing: 8px;
+        spacing: 10px;
         @children
     }
 }
@@ -163,11 +173,23 @@ component FieldRow inherits HorizontalLayout {
     @children
 }
 
-// One sidebar item: Tab reaches it, Space or Enter opens it; the open page is tinted. A step
-// number shows for the four steps of a new block.
+// A 16 px line icon, drawn from an SVG path on a 16 by 16 grid, in the text color.
+component Glyph inherits Path {
+    in property <color> tint: Theme.text;
+    width: 16px;
+    height: 16px;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    stroke: tint;
+    stroke-width: 1.4px;
+    fill: transparent;
+}
+
+// One sidebar item, as the Windows 11 navigation pane draws it: an icon, the name, and a short
+// accent bar on the left of the open page. Tab reaches it; Space or Enter opens it.
 component SideItem inherits Rectangle {
     in property <string> label;
-    in property <string> step;
+    in property <string> icon;
     in property <bool> selected;
     callback clicked();
     accessible-role: tab;
@@ -176,39 +198,30 @@ component SideItem inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     height: 36px;
     vertical-stretch: 0;
-    border-radius: 6px;
-    background: selected ? Theme.accent-soft : (touch.has-hover ? Theme.page : transparent);
-    border-color: focus.has-focus ? Theme.accent : transparent;
-    border-width: 1px;
+    border-radius: Theme.r-control;
+    background: selected ? Theme.subtle-strong : (touch.has-hover ? Theme.subtle : transparent);
+    border-color: focus.has-focus ? Theme.text : transparent;
+    border-width: focus.has-focus ? 1px : 0px;
+    if root.selected: Rectangle {
+        x: 0px;
+        y: (parent.height - 16px) / 2;
+        width: 3px;
+        height: 16px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
     HorizontalLayout {
-        padding-left: 8px;
+        padding-left: 14px;
         padding-right: 8px;
-        spacing: 10px;
+        spacing: 12px;
         VerticalLayout {
             alignment: center;
-            width: 20px;
-            if root.step != "": Rectangle {
-                width: 20px;
-                height: 20px;
-                border-radius: 10px;
-                background: root.selected ? Theme.accent : transparent;
-                border-width: 1px;
-                border-color: root.selected ? Theme.accent : Theme.muted;
-                Text {
-                    text: root.step;
-                    font-size: 11px;
-                    font-weight: 600;
-                    color: root.selected ? Theme.on-accent : Theme.muted;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
+            Glyph { commands: root.icon; }
         }
         Text {
             text: root.label;
             font-size: 14px;
-            font-weight: root.selected ? 600 : 400;
-            color: root.selected ? Theme.accent-strong : Theme.text;
+            color: Theme.text;
             vertical-alignment: center;
         }
     }
@@ -235,7 +248,7 @@ component Section inherits VerticalLayout {
     Rule { }
 }
 
-// A radio card: a choice with a title and one line of help. Tab reaches it; Space picks it.
+// A radio choice with a title and one line of help, as a Windows 11 radio button.
 component ChoiceCard inherits Rectangle {
     in property <string> title;
     in property <string> help;
@@ -248,28 +261,23 @@ component ChoiceCard inherits Rectangle {
     min-height: lay.preferred-height;
     horizontal-stretch: 1;
     vertical-stretch: 0;
-    background: selected ? Theme.accent-soft : Theme.card;
-    border-color: selected ? Theme.accent : (fs.has-focus ? Theme.accent : Theme.line);
-    border-width: selected ? 2px : 1px;
-    border-radius: 10px;
+    background: ct.has-hover ? Theme.subtle : Theme.card;
+    border-color: selected ? Theme.accent : (fs.has-focus ? Theme.text : Theme.line);
+    border-width: 1px;
+    border-radius: Theme.r-control;
     lay := HorizontalLayout {
         padding: 12px;
         spacing: 10px;
         VerticalLayout {
             alignment: start;
-            padding-top: 2px;
+            padding-top: 1px;
             Rectangle {
-                width: 16px;
-                height: 16px;
-                border-radius: 8px;
-                border-width: 2px;
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                border-width: root.selected ? 5px : 1px;
                 border-color: root.selected ? Theme.accent : Theme.muted;
-                Rectangle {
-                    width: 8px;
-                    height: 8px;
-                    border-radius: 4px;
-                    background: root.selected ? Theme.accent : transparent;
-                }
+                background: Theme.card;
             }
         }
         VerticalLayout {
@@ -277,7 +285,6 @@ component ChoiceCard inherits Rectangle {
             Text {
                 text: root.title;
                 font-size: 14px;
-                font-weight: 600;
                 color: Theme.text;
             }
             Text {
@@ -297,32 +304,43 @@ component ChoiceCard inherits Rectangle {
             return reject;
         }
     }
-    TouchArea {
+    ct := TouchArea {
         clicked => { root.picked(); }
     }
 }
 
-// A small pill for a preset; the picked one is filled with the accent.
+// One segment of a segmented choice: a flat button whose picked state is a raised white face
+// with a thin accent line under the text. Segments sit side by side in a Segments row.
 component Pill inherits Rectangle {
     in property <string> label;
     in property <bool> selected;
     callback clicked();
-    accessible-role: button;
+    accessible-role: radio-button;
     accessible-label: label;
+    accessible-checked: selected;
     accessible-action-default => { root.clicked(); }
     min-width: t.preferred-width + 24px;
-    height: 32px;
+    height: 30px;
     horizontal-stretch: 0;
-    border-radius: 16px;
-    background: selected ? Theme.accent : (ta.has-hover ? Theme.accent-soft : Theme.card);
-    border-color: selected ? Theme.accent : (pf.has-focus ? Theme.accent : Theme.line);
+    border-radius: Theme.r-control;
+    background: selected ? Theme.card : (ta.has-hover ? Theme.subtle : transparent);
+    border-color: pf.has-focus ? Theme.text : (selected ? Theme.control-line : transparent);
     border-width: 1px;
     t := Text {
         text: root.label;
         font-size: 13px;
-        color: root.selected ? Theme.on-accent : Theme.text;
+        font-weight: root.selected ? 600 : 400;
+        color: root.selected ? Theme.text : Theme.muted;
         horizontal-alignment: center;
         vertical-alignment: center;
+    }
+    if root.selected: Rectangle {
+        y: parent.height - 4px;
+        x: (parent.width - 16px) / 2;
+        width: 16px;
+        height: 3px;
+        border-radius: 1.5px;
+        background: Theme.accent;
     }
     pf := FocusScope {
         key-pressed(e) => {
@@ -338,7 +356,21 @@ component Pill inherits Rectangle {
     }
 }
 
-// The main action of a page, in Lockdown's accent. Tab reaches it; Space or Enter presses it.
+// The track a row of segments sits in.
+component Segments inherits Rectangle {
+    background: Theme.subtle;
+    border-radius: Theme.r-control + 2px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        @children
+    }
+}
+
+// The main action of a page, as a Windows 11 accent button. Tab reaches it; Space or Enter
+// presses it.
 component AccentButton inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
@@ -347,19 +379,18 @@ component AccentButton inherits Rectangle {
     accessible-label: text;
     accessible-enabled: enabled;
     accessible-action-default => { if (root.enabled) { root.clicked(); } }
-    min-width: t.preferred-width + 32px;
+    min-width: max(96px, t.preferred-width + 32px);
     height: 32px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: 6px;
-    background: !root.enabled ? Theme.line : (ta.has-hover || ta.pressed ? Theme.accent-strong : Theme.accent);
+    border-radius: Theme.r-control;
+    background: !root.enabled ? Theme.subtle-strong : (ta.pressed ? Theme.accent.darker(0.15) : (ta.has-hover ? Theme.accent-hover : Theme.accent));
     border-width: af.has-focus ? 2px : 0px;
     border-color: Theme.text;
     t := Text {
         text: root.text;
         color: root.enabled ? Theme.on-accent : Theme.muted;
         font-size: 14px;
-        font-weight: 600;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -379,21 +410,49 @@ component AccentButton inherits Rectangle {
     }
 }
 
-// A banner line: tinted panel with one text.
+// A message bar: a tinted panel with an accent edge on the left and one text.
 component Banner inherits Rectangle {
     in property <string> text;
     in property <color> tint: Theme.warn-soft;
     background: tint;
-    border-radius: 8px;
+    border-radius: Theme.r-control;
+    border-width: 1px;
+    border-color: Theme.line;
     min-height: b.preferred-height + 20px;
     vertical-stretch: 0;
     b := Text {
-        x: 12px;
-        width: parent.width - 24px;
+        x: 14px;
+        width: parent.width - 28px;
         text: root.text;
         color: Theme.text;
-        font-size: 14px;
+        font-size: 13px;
         wrap: word-wrap;
+        vertical-alignment: center;
+    }
+}
+
+// An app's icon: the real icon when Lockdown could read one, else the first letter of its name
+// on a quiet tile.
+component AppIcon inherits Rectangle {
+    in property <image> icon;
+    in property <string> initial;
+    in property <length> size: 28px;
+    width: size;
+    height: size;
+    border-radius: Theme.r-control;
+    background: root.icon.width > 0 ? transparent : Theme.subtle-strong;
+    if root.icon.width > 0: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.icon;
+        image-fit: contain;
+    }
+    if root.icon.width == 0: Text {
+        text: root.initial;
+        font-size: root.size * 0.45;
+        font-weight: 600;
+        color: Theme.muted;
+        horizontal-alignment: center;
         vertical-alignment: center;
     }
 }
@@ -410,27 +469,26 @@ component ListPick inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     height: 48px;
     vertical-stretch: 0;
-    border-radius: 8px;
-    background: selected ? Theme.accent-soft : (lt.has-hover ? Theme.page : transparent);
-    border-color: lf.has-focus ? Theme.accent : transparent;
+    border-radius: Theme.r-control;
+    background: selected ? Theme.subtle-strong : (lt.has-hover ? Theme.subtle : transparent);
+    border-color: lf.has-focus ? Theme.text : transparent;
     border-width: 1px;
+    if root.selected: Rectangle {
+        x: 0px;
+        y: (parent.height - 18px) / 2;
+        width: 3px;
+        height: 18px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
     HorizontalLayout {
-        padding-left: 10px;
+        padding-left: 14px;
         padding-right: 10px;
-        spacing: 8px;
-        Rectangle {
-            width: 4px;
-            height: 24px;
-            y: (parent.height - 24px) / 2;
-            border-radius: 2px;
-            background: root.selected ? Theme.accent : transparent;
-        }
         VerticalLayout {
             alignment: center;
             Text {
                 text: root.name;
                 font-size: 14px;
-                font-weight: root.selected ? 600 : 400;
                 color: Theme.text;
                 overflow: elide;
             }
@@ -470,6 +528,8 @@ export component LockdownUI inherits Window {
     min-width: 780px;
     min-height: 480px;
     background: Theme.page;
+    // Windows 11's own type; elsewhere the system's sans-serif stands in.
+    default-font-family: "Segoe UI Variable Text";
 
     in-out property <int> tab-index;
     in-out property <bool> confirm-shown;
@@ -650,7 +710,7 @@ export component LockdownUI inherits Window {
         // steps of a new block (Lists, Duration, Breaks, Start) carry their step numbers.
         Rectangle {
             width: 212px;
-            background: Theme.header;
+            background: Theme.page;
             VerticalLayout {
                 padding: 12px;
                 spacing: 2px;
@@ -694,17 +754,17 @@ export component LockdownUI inherits Window {
                     }
                 }
                 Rectangle { height: 8px; }
-                SideItem { label: "New block"; selected: root.tab-index >= 2 && root.tab-index <= 4; clicked => { root.go(4); } }
-                SideItem { label: "Lists"; selected: root.tab-index == 1; clicked => { root.go(1); } }
-                SideItem { label: "Schedules"; selected: root.tab-index == 5; clicked => { root.go(5); } }
-                SideItem { label: "Status"; selected: root.tab-index == 6; clicked => { root.go(6); } }
+                SideItem { label: "New block"; icon: "M 8 2.5 L 8 13.5 M 2.5 8 L 13.5 8"; selected: root.tab-index >= 2 && root.tab-index <= 4; clicked => { root.go(4); } }
+                SideItem { label: "Lists"; icon: "M 5.5 4 L 13.5 4 M 5.5 8 L 13.5 8 M 5.5 12 L 13.5 12 M 2.5 4 L 3 4 M 2.5 8 L 3 8 M 2.5 12 L 3 12"; selected: root.tab-index == 1; clicked => { root.go(1); } }
+                SideItem { label: "Schedules"; icon: "M 2.5 3.5 L 13.5 3.5 L 13.5 13.5 L 2.5 13.5 Z M 2.5 6.5 L 13.5 6.5 M 5.5 2 L 5.5 4.5 M 10.5 2 L 10.5 4.5"; selected: root.tab-index == 5; clicked => { root.go(5); } }
+                SideItem { label: "Status"; icon: "M 1.5 8.5 L 4.5 8.5 L 6.5 3.5 L 9.5 12.5 L 11.5 8.5 L 14.5 8.5"; selected: root.tab-index == 6; clicked => { root.go(6); } }
                 Rectangle { height: 14px; }
-                SideItem { label: "Settings"; selected: root.tab-index == 0; clicked => { root.go(0); } }
+                SideItem { label: "Settings"; icon: "M 10.5 8 A 2.5 2.5 0 1 1 5.5 8 A 2.5 2.5 0 1 1 10.5 8 Z M 8 1.5 L 8 3 M 8 13 L 8 14.5 M 1.5 8 L 3 8 M 13 8 L 14.5 8 M 3.4 3.4 L 4.5 4.5 M 11.5 11.5 L 12.6 12.6 M 3.4 12.6 L 4.5 11.5 M 11.5 4.5 L 12.6 3.4"; selected: root.tab-index == 0; clicked => { root.go(0); } }
                 Rectangle { vertical-stretch: 1; }
                 // The lock state, in words.
                 Rectangle {
                     border-radius: 8px;
-                    background: root.status-row.locked ? Theme.accent-soft : Theme.page;
+                    background: root.status-row.locked ? Theme.info-soft : Theme.subtle;
                     height: 52px;
                     HorizontalLayout {
                         padding-left: 12px;
@@ -740,7 +800,7 @@ export component LockdownUI inherits Window {
         }
         Rectangle {
             width: 1px;
-            background: Theme.line;
+            background: transparent;
         }
 
     VerticalLayout {
@@ -984,21 +1044,7 @@ export component LockdownUI inherits Window {
                             HorizontalLayout {
                                 spacing: 10px;
                                 min-height: 40px;
-                                Rectangle {
-                                    width: 32px;
-                                    height: 32px;
-                                    y: 4px;
-                                    border-radius: 8px;
-                                    background: Theme.accent-soft;
-                                    Text {
-                                        text: app.initial;
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                        color: Theme.accent-strong;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
-                                }
+                                VerticalLayout { alignment: center; AppIcon { icon: app.icon; initial: app.initial; size: 32px; } }
                                 VerticalLayout {
                                     alignment: center;
                                     horizontal-stretch: 1;
@@ -1031,7 +1077,7 @@ export component LockdownUI inherits Window {
                         HorizontalLayout {
                             spacing: 8px;
                             AccentButton {
-                                text: "+ Add apps";
+                                text: "Add apps";
                                 clicked => { root.browse-app(); }
                             }
                             LineEdit {
@@ -1106,7 +1152,7 @@ export component LockdownUI inherits Window {
 
                 // 1. The apps.
                 if root.lists.length == 0: Card {
-                    Heading { text: "1. Make your first list"; }
+                    Heading { text: "Make your first list"; }
                     FieldRow {
                         label: "Name";
                         LineEdit {
@@ -1141,7 +1187,7 @@ export component LockdownUI inherits Window {
                 if root.lists.length > 0: Card {
                     HorizontalLayout {
                         spacing: 8px;
-                        Heading { text: "1. Apps"; vertical-alignment: center; }
+                        Heading { text: "Apps"; vertical-alignment: center; }
                         Rectangle { }
                         ComboBox {
                             width: 220px;
@@ -1170,21 +1216,7 @@ export component LockdownUI inherits Window {
                     for app[i] in root.app-model: HorizontalLayout {
                         spacing: 10px;
                         height: 36px;
-                        Rectangle {
-                            width: 28px;
-                            height: 28px;
-                            y: 4px;
-                            border-radius: 7px;
-                            background: Theme.accent-soft;
-                            Text {
-                                text: app.initial;
-                                font-size: 13px;
-                                font-weight: 700;
-                                color: Theme.accent-strong;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
+                        VerticalLayout { alignment: center; AppIcon { icon: app.icon; initial: app.initial; size: 28px; } }
                         Text {
                             text: app.name;
                             font-size: 14px;
@@ -1208,7 +1240,7 @@ export component LockdownUI inherits Window {
                     HorizontalLayout {
                         alignment: start;
                         AccentButton {
-                            text: "+ Add apps";
+                            text: "Add apps";
                             clicked => { root.browse-app(); }
                         }
                     }
@@ -1216,26 +1248,28 @@ export component LockdownUI inherits Window {
 
                 // 2. How long.
                 Card {
-                    Heading { text: "2. How long"; }
+                    Heading { text: "Duration"; }
                     HorizontalLayout {
-                        spacing: 6px;
                         alignment: start;
-                        Pill { label: "For a time"; selected: root.start-end-kind == 0; clicked => { root.start-end-kind = 0; root.start-end-changed(0); } }
-                        Pill { label: "Until a date and time"; selected: root.start-end-kind == 1; clicked => { root.start-end-kind = 1; root.start-end-changed(1); } }
-                        Pill { label: "Until restart"; selected: root.start-end-kind == 2; clicked => { root.start-end-kind = 2; root.start-end-changed(2); } }
+                        Segments {
+                            Pill { label: "For a time"; selected: root.start-end-kind == 0; clicked => { root.start-end-kind = 0; root.start-end-changed(0); } }
+                            Pill { label: "Until a date and time"; selected: root.start-end-kind == 1; clicked => { root.start-end-kind = 1; root.start-end-changed(1); } }
+                            Pill { label: "Until restart"; selected: root.start-end-kind == 2; clicked => { root.start-end-kind = 2; root.start-end-changed(2); } }
+                        }
                     }
                     Rule { }
                     if root.start-end-kind == 0: HorizontalLayout {
-                        spacing: 6px;
                         alignment: start;
-                        Pill { label: "5 min"; selected: root.preset-minutes == 5; clicked => { root.preset-picked(5); } }
-                        Pill { label: "15 min"; selected: root.preset-minutes == 15; clicked => { root.preset-picked(15); } }
-                        Pill { label: "30 min"; selected: root.preset-minutes == 30; clicked => { root.preset-picked(30); } }
-                        Pill { label: "1 hour"; selected: root.preset-minutes == 60; clicked => { root.preset-picked(60); } }
-                        Pill { label: "2 hours"; selected: root.preset-minutes == 120; clicked => { root.preset-picked(120); } }
-                        Pill { label: "4 hours"; selected: root.preset-minutes == 240; clicked => { root.preset-picked(240); } }
-                        Pill { label: "8 hours"; selected: root.preset-minutes == 480; clicked => { root.preset-picked(480); } }
-                        Pill { label: "1 day"; selected: root.preset-minutes == 1440; clicked => { root.preset-picked(1440); } }
+                        Segments {
+                            Pill { label: "5 min"; selected: root.preset-minutes == 5; clicked => { root.preset-picked(5); } }
+                            Pill { label: "15 min"; selected: root.preset-minutes == 15; clicked => { root.preset-picked(15); } }
+                            Pill { label: "30 min"; selected: root.preset-minutes == 30; clicked => { root.preset-picked(30); } }
+                            Pill { label: "1 hour"; selected: root.preset-minutes == 60; clicked => { root.preset-picked(60); } }
+                            Pill { label: "2 hours"; selected: root.preset-minutes == 120; clicked => { root.preset-picked(120); } }
+                            Pill { label: "4 hours"; selected: root.preset-minutes == 240; clicked => { root.preset-picked(240); } }
+                            Pill { label: "8 hours"; selected: root.preset-minutes == 480; clicked => { root.preset-picked(480); } }
+                            Pill { label: "1 day"; selected: root.preset-minutes == 1440; clicked => { root.preset-picked(1440); } }
+                        }
                     }
                     if root.start-end-kind == 0: HorizontalLayout {
                         spacing: 8px;
@@ -1281,13 +1315,14 @@ export component LockdownUI inherits Window {
 
                 // 3. Breaks.
                 Card {
-                    Heading { text: "3. Breaks"; }
+                    Heading { text: "Breaks"; }
                     HorizontalLayout {
-                        spacing: 6px;
                         alignment: start;
-                        Pill { label: "No breaks"; selected: root.break-mode == 0; clicked => { root.break-mode = 0; root.break-mode-changed(0); } }
-                        Pill { label: "Pomodoro"; selected: root.break-mode == 1; clicked => { root.break-mode = 1; root.break-mode-changed(1); } }
-                        Pill { label: "Allowance"; selected: root.break-mode == 2; clicked => { root.break-mode = 2; root.break-mode-changed(2); } }
+                        Segments {
+                            Pill { label: "No breaks"; selected: root.break-mode == 0; clicked => { root.break-mode = 0; root.break-mode-changed(0); } }
+                            Pill { label: "Pomodoro"; selected: root.break-mode == 1; clicked => { root.break-mode = 1; root.break-mode-changed(1); } }
+                            Pill { label: "Allowance"; selected: root.break-mode == 2; clicked => { root.break-mode = 2; root.break-mode-changed(2); } }
+                        }
                     }
                     if root.break-mode == 0: Muted { text: "The block holds from start to end."; }
                     if root.break-mode == 1: HorizontalLayout {
@@ -1493,7 +1528,7 @@ export component LockdownUI inherits Window {
                 }
                 if root.status-row.locked: Banner {
                     text: root.status-row.locked-text;
-                    tint: Theme.accent-soft;
+                    tint: Theme.info-soft;
                 }
                 Section {
                     HorizontalLayout {
@@ -1528,8 +1563,8 @@ export component LockdownUI inherits Window {
                             height: 22px;
                             y: 5px;
                             border-radius: 11px;
-                            background: Theme.accent-soft;
-                            Text { text: "On break"; font-size: 12px; color: Theme.accent-strong; horizontal-alignment: center; vertical-alignment: center; }
+                            background: Theme.info-soft;
+                            Text { text: "On break"; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
                         }
                         Rectangle { }
                         Text { text: row.ends == "" ? "" : "until " + row.ends; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
@@ -1755,7 +1790,7 @@ export component LockdownUI inherits Window {
                             for r[i] in root.picker-rows: Rectangle {
                                 height: 48px;
                                 border-radius: 6px;
-                                background: r.ticked ? Theme.accent-soft : (pt.has-hover && !r.on-list ? Theme.page : transparent);
+                                background: r.ticked ? Theme.subtle-strong : (pt.has-hover && !r.on-list ? Theme.subtle : transparent);
                                 accessible-role: checkbox;
                                 accessible-label: r.name;
                                 accessible-checked: r.ticked || r.on-list;
@@ -1777,7 +1812,7 @@ export component LockdownUI inherits Window {
                                             border-radius: 4px;
                                             border-width: 2px;
                                             border-color: r.ticked || r.on-list ? Theme.accent : Theme.muted;
-                                            background: r.ticked ? Theme.accent : (r.on-list ? Theme.accent-soft : transparent);
+                                            background: r.ticked ? Theme.accent : (r.on-list ? Theme.subtle-strong : transparent);
                                             opacity: r.on-list ? 0.6 : 1.0;
                                             Path {
                                                 width: 12px;
@@ -1793,20 +1828,7 @@ export component LockdownUI inherits Window {
                                     }
                                     VerticalLayout {
                                         alignment: center;
-                                        Rectangle {
-                                            width: 30px;
-                                            height: 30px;
-                                            border-radius: 7px;
-                                            background: Theme.accent-soft;
-                                            Text {
-                                                text: r.initial;
-                                                font-size: 13px;
-                                                font-weight: 700;
-                                                color: Theme.accent-strong;
-                                                horizontal-alignment: center;
-                                                vertical-alignment: center;
-                                            }
-                                        }
+                                        AppIcon { icon: r.icon; initial: r.initial; size: 30px; }
                                     }
                                     VerticalLayout {
                                         alignment: center;

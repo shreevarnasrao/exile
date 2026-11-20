@@ -330,6 +330,7 @@ pub struct AppVM {
 pub struct PickRow {
     pub name: String,
     pub path: String,
+    pub icon: Option<std::sync::Arc<crate::icons::Icon>>,
     pub ticked: bool,
     pub on_list: bool,
 }
@@ -883,6 +884,7 @@ impl AppVM {
             .map(|a| PickRow {
                 name: a.name.clone(),
                 path: a.path.clone(),
+                icon: a.icon.clone(),
                 ticked: self
                     .picker_ticked
                     .iter()
@@ -3293,16 +3295,13 @@ mod tests {
         vm.installed = Some(vec![
             FoundApp {
                 name: "Google Chrome".into(),
-                path: chrome.clone(),
-            },
+                path: chrome.clone(), icon: None },
             FoundApp {
                 name: "Steam".into(),
-                path: steam.clone(),
-            },
+                path: steam.clone(), icon: None },
             FoundApp {
                 name: "T3 Code".into(),
-                path: t3.clone(),
-            },
+                path: t3.clone(), icon: None },
         ]);
         vm.open_picker();
         assert!(vm.picker_open);
@@ -3341,8 +3340,7 @@ mod tests {
         let mut vm = AppVM::new(Box::new(FakeBackend::default()), state);
         vm.installed = Some(vec![FoundApp {
             name: "Game".into(),
-            path,
-        }]);
+            path, icon: None }]);
         vm.open_picker();
         assert!(vm.picker_rows()[0].on_list);
         // Ticking it does nothing, and Add with no tick says what to do and sends nothing.

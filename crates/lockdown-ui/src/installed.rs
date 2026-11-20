@@ -10,12 +10,17 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::icons::{self, Icon};
 
 /// One app the picker shows: the name the user knows and the program file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoundApp {
     pub name: String,
     pub path: String,
+    /// The app's own icon, when one could be read.
+    pub icon: Option<Arc<Icon>>,
 }
 
 /// Every installed app found, one row per program file, sorted by name.
@@ -25,7 +30,13 @@ pub fn scan() -> Vec<FoundApp> {
     windows::scan(&mut found);
     #[cfg(target_os = "linux")]
     linux::scan(&mut found);
-    tidy(found)
+    let mut apps = tidy(found);
+    for a in &mut apps {
+        if a.icon.is_none() {
+            a.icon = icons::of_file(&a.path).map(Arc::new);
+        }
+    }
+    apps
 }
 
 /// Drop junk rows and repeats: one row per file (the first name wins, so a scan adds its
@@ -370,6 +381,22 @@ pub fn desktop_entry(text: &str) -> Option<(String, String)> {
     Some((name?, prog))
 }
 
+/// The icon name or path of a `.desktop` file's main entry.
+pub fn desktop_icon(text: &str) -> Option<String> {
+    let mut in_main = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_main = line == "[Desktop Entry]";
+        } else if in_main {
+            if let Some(v) = line.strip_prefix("Icon=") {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
 /// The first word of an Exec line, with its quotes removed.
 fn first_word(exec: &str) -> Option<String> {
     let s = exec.trim();
@@ -394,6 +421,11 @@ mod linux {
         for d in data.split(':').filter(|d| !d.is_empty()) {
             dirs.push(Path::new(d).join("applications"));
         }
+        // The data folders that hold the icon themes: each menu folder's parent.
+        let roots: Vec<PathBuf> = dirs
+            .iter()
+            .filter_map(|d| d.parent().map(Path::to_path_buf))
+            .collect();
         let path: Vec<PathBuf> = std::env::var_os("PATH")
             .map(|p| std::env::split_paths(&p).collect())
             .unwrap_or_default();
@@ -425,7 +457,14 @@ mod linux {
                     let real = std::fs::canonicalize(&full)
                         .map(|c| c.to_string_lossy().into_owned())
                         .unwrap_or(full);
-                    found.push(FoundApp { name, path: real });
+                    let icon = desktop_icon(&text)
+                        .and_then(|n| icons::of_theme_name(&n, &roots))
+                        .map(Arc::new);
+                    found.push(FoundApp {
+                        name,
+                        path: real,
+                        icon,
+                    });
                 }
             }
         }
@@ -478,7 +517,7 @@ mod windows {
                     continue;
                 };
                 if let Some(target) = lnk_target(&bytes, &env) {
-                    found.push(FoundApp { name, path: target });
+                    found.push(FoundApp { name, path: target, icon: None });
                 }
             }
         }
@@ -582,7 +621,7 @@ mod windows {
                     continue;
                 };
                 if let Some(exe) = value(&k, &sub, Some("DisplayIcon")).and_then(|v| exe_of(&v)) {
-                    found.push(FoundApp { name, path: exe });
+                    found.push(FoundApp { name, path: exe, icon: None });
                 }
             }
         }
@@ -603,7 +642,7 @@ mod windows {
                         .trim_end_matches(".exe")
                         .trim_end_matches(".EXE")
                         .to_string();
-                    found.push(FoundApp { name, path: exe });
+                    found.push(FoundApp { name, path: exe, icon: None });
                 }
             }
         }
@@ -634,8 +673,7 @@ mod windows {
             for (name, exe) in manifest_apps(&xml, &package_name(&pkg)) {
                 found.push(FoundApp {
                     name,
-                    path: Path::new(&root).join(exe).to_string_lossy().into_owned(),
-                });
+                    path: Path::new(&root).join(exe).to_string_lossy().into_owned(), icon: None });
             }
         }
     }
@@ -669,7 +707,7 @@ mod windows {
                             .file_stem()
                             .map(|s| s.to_string_lossy().into_owned())
                             .unwrap_or_default();
-                        found.push(FoundApp { name, path: p });
+                        found.push(FoundApp { name, path: p, icon: None });
                     }
                 }
                 // SAFETY: h came from OpenProcess.
@@ -796,23 +834,19 @@ mod tests {
         let rows = tidy(vec![
             FoundApp {
                 name: "Space Game".into(),
-                path: p.clone(),
-            },
+                path: p.clone(), icon: None },
             FoundApp {
                 name: "game".into(),
-                path: p.clone(),
-            },
+                path: p.clone(), icon: None },
             FoundApp {
                 name: "Gone".into(),
-                path: dir.path().join("gone.exe").to_string_lossy().into(),
-            },
+                path: dir.path().join("gone.exe").to_string_lossy().into(), icon: None },
         ]);
         assert_eq!(
             rows,
             vec![FoundApp {
                 name: "Space Game".into(),
-                path: p
-            }]
+                path: p, icon: None }]
         );
     }
 
@@ -821,16 +855,13 @@ mod tests {
         let apps = vec![
             FoundApp {
                 name: "T3 Code".into(),
-                path: r"C:\a\T3 Code.exe".into(),
-            },
+                path: r"C:\a\T3 Code.exe".into(), icon: None },
             FoundApp {
                 name: "Discord".into(),
-                path: r"C:\b\Update.exe".into(),
-            },
+                path: r"C:\b\Update.exe".into(), icon: None },
             FoundApp {
                 name: "Steam".into(),
-                path: r"C:\c\steam.exe".into(),
-            },
+                path: r"C:\c\steam.exe".into(), icon: None },
         ];
         let names = |q: &str| {
             filter(&apps, q)

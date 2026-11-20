@@ -8,6 +8,7 @@
 
 mod backend;
 mod dialogs;
+mod icons;
 mod installed;
 mod notices;
 mod resolve;
@@ -338,6 +339,7 @@ fn demo_apps() -> Vec<installed::FoundApp> {
     .map(|(name, path)| installed::FoundApp {
         name: name.into(),
         path: path.into(),
+        icon: None,
     })
     .collect()
 }
@@ -469,6 +471,53 @@ fn action_from(i: i32) -> BlockAction {
 
 /// The one-way store: view-model into the window, after every change. A time goes through `ist`
 /// (R13) only when it exists.
+thread_local! {
+    /// The app icons as window images, by program file, so each icon is read and copied once.
+    static ICONS: RefCell<std::collections::HashMap<String, slint::Image>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// The icon of the program file `path`: the one the scan read, else the file's own (Windows),
+/// else an empty image, and the row shows the app's first letter.
+fn app_image(vm: &AppVM, path: &str, icon: Option<&icons::Icon>) -> slint::Image {
+    let key = if cfg!(windows) {
+        path.to_lowercase()
+    } else {
+        path.to_string()
+    };
+    if let Some(img) = ICONS.with(|c| c.borrow().get(&key).cloned()) {
+        return img;
+    }
+    let found = icon
+        .cloned()
+        .or_else(|| {
+            vm.installed.as_ref().and_then(|apps| {
+                apps.iter()
+                    .find(|a| {
+                        if cfg!(windows) {
+                            a.path.eq_ignore_ascii_case(path)
+                        } else {
+                            a.path == path
+                        }
+                    })
+                    .and_then(|a| a.icon.as_deref().cloned())
+            })
+        })
+        .or_else(|| icons::of_file(path));
+    let img = found
+        .map(|i| {
+            slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                &i.rgba, i.w, i.h,
+            ))
+        })
+        .unwrap_or_default();
+    // No icon before the scan ends may still come from the scan, so only then is it final.
+    if img.size().width > 0 || vm.installed.is_some() {
+        ICONS.with(|c| c.borrow_mut().insert(key, img.clone()));
+    }
+    img
+}
+
 fn store(app: &App, ui: &LockdownUI) {
     let vm = app.borrow();
     let s = &vm.state;
@@ -559,6 +608,7 @@ fn store(app: &App, ui: &LockdownUI) {
                         .unwrap_or_default()
                         .into(),
                     name: label.into(),
+                    icon: app_image(&vm, &e.path, None),
                     path: e.path.clone().into(),
                 }
             })
@@ -581,6 +631,7 @@ fn store(app: &App, ui: &LockdownUI) {
                         .map(|c| c.to_uppercase().to_string())
                         .unwrap_or_default()
                         .into(),
+                    icon: app_image(&vm, &r.path, r.icon.as_deref()),
                     name: r.name.into(),
                     path: r.path.into(),
                     ticked: r.ticked,
