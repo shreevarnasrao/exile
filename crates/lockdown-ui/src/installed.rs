@@ -517,7 +517,11 @@ mod windows {
                     continue;
                 };
                 if let Some(target) = lnk_target(&bytes, &env) {
-                    found.push(FoundApp { name, path: target, icon: None });
+                    found.push(FoundApp {
+                        name,
+                        path: target,
+                        icon: None,
+                    });
                 }
             }
         }
@@ -621,7 +625,11 @@ mod windows {
                     continue;
                 };
                 if let Some(exe) = value(&k, &sub, Some("DisplayIcon")).and_then(|v| exe_of(&v)) {
-                    found.push(FoundApp { name, path: exe, icon: None });
+                    found.push(FoundApp {
+                        name,
+                        path: exe,
+                        icon: None,
+                    });
                 }
             }
         }
@@ -642,7 +650,11 @@ mod windows {
                         .trim_end_matches(".exe")
                         .trim_end_matches(".EXE")
                         .to_string();
-                    found.push(FoundApp { name, path: exe, icon: None });
+                    found.push(FoundApp {
+                        name,
+                        path: exe,
+                        icon: None,
+                    });
                 }
             }
         }
@@ -673,7 +685,9 @@ mod windows {
             for (name, exe) in manifest_apps(&xml, &package_name(&pkg)) {
                 found.push(FoundApp {
                     name,
-                    path: Path::new(&root).join(exe).to_string_lossy().into_owned(), icon: None });
+                    path: Path::new(&root).join(exe).to_string_lossy().into_owned(),
+                    icon: None,
+                });
             }
         }
     }
@@ -707,7 +721,11 @@ mod windows {
                             .file_stem()
                             .map(|s| s.to_string_lossy().into_owned())
                             .unwrap_or_default();
-                        found.push(FoundApp { name, path: p, icon: None });
+                        found.push(FoundApp {
+                            name,
+                            path: p,
+                            icon: None,
+                        });
                     }
                 }
                 // SAFETY: h came from OpenProcess.
@@ -834,19 +852,27 @@ mod tests {
         let rows = tidy(vec![
             FoundApp {
                 name: "Space Game".into(),
-                path: p.clone(), icon: None },
+                path: p.clone(),
+                icon: None,
+            },
             FoundApp {
                 name: "game".into(),
-                path: p.clone(), icon: None },
+                path: p.clone(),
+                icon: None,
+            },
             FoundApp {
                 name: "Gone".into(),
-                path: dir.path().join("gone.exe").to_string_lossy().into(), icon: None },
+                path: dir.path().join("gone.exe").to_string_lossy().into(),
+                icon: None,
+            },
         ]);
         assert_eq!(
             rows,
             vec![FoundApp {
                 name: "Space Game".into(),
-                path: p, icon: None }]
+                path: p,
+                icon: None
+            }]
         );
     }
 
@@ -855,13 +881,19 @@ mod tests {
         let apps = vec![
             FoundApp {
                 name: "T3 Code".into(),
-                path: r"C:\a\T3 Code.exe".into(), icon: None },
+                path: r"C:\a\T3 Code.exe".into(),
+                icon: None,
+            },
             FoundApp {
                 name: "Discord".into(),
-                path: r"C:\b\Update.exe".into(), icon: None },
+                path: r"C:\b\Update.exe".into(),
+                icon: None,
+            },
             FoundApp {
                 name: "Steam".into(),
-                path: r"C:\c\steam.exe".into(), icon: None },
+                path: r"C:\c\steam.exe".into(),
+                icon: None,
+            },
         ];
         let names = |q: &str| {
             filter(&apps, q)

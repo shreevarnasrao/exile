@@ -1,6 +1,8 @@
 //! The real icons of apps, as RGBA pixels, for the app rows and the Add apps picker. Windows
 //! reads the icon inside the program file; Linux reads the PNG the app's menu entry names
 //! from the icon theme. An app with no readable icon shows its first letter instead.
+// Windows reads no theme PNG; the tests run the PNG half everywhere.
+#![cfg_attr(windows, allow(dead_code))]
 
 /// One icon: `w` by `h` pixels, 4 bytes each (red, green, blue, alpha).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,7 +35,11 @@ pub fn of_theme_name(name: &str, roots: &[std::path::PathBuf]) -> Option<Icon> {
     }
     for root in roots {
         for size in ["48x48", "64x64", "32x32", "128x128", "256x256"] {
-            let p = root.join("icons/hicolor").join(size).join("apps").join(format!("{name}.png"));
+            let p = root
+                .join("icons/hicolor")
+                .join(size)
+                .join("apps")
+                .join(format!("{name}.png"));
             if let Some(i) = p.to_str().and_then(read_png) {
                 return Some(i);
             }
@@ -61,10 +67,14 @@ pub fn read_png(path: &str) -> Option<Icon> {
     let data = &buf[..frame.buffer_size()];
     let rgba: Vec<u8> = match frame.color_type {
         png::ColorType::Rgba => data.to_vec(),
-        png::ColorType::Rgb => data.chunks(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
-        png::ColorType::GrayscaleAlpha => {
-            data.chunks(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect()
-        }
+        png::ColorType::Rgb => data
+            .chunks(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => data
+            .chunks(2)
+            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .collect(),
         png::ColorType::Grayscale => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
         png::ColorType::Indexed => return None,
     };
@@ -93,9 +103,8 @@ mod windows {
         let mut large: HICON = std::ptr::null_mut();
         // SAFETY: w is NUL-terminated; large receives an icon this function destroys. The size
         // asks for 48 px, so a high-DPI screen does not show a stretched 32 px icon.
-        let rc = unsafe {
-            SHDefExtractIconW(w.as_ptr(), 0, 0, &mut large, std::ptr::null_mut(), 48)
-        };
+        let rc =
+            unsafe { SHDefExtractIconW(w.as_ptr(), 0, 0, &mut large, std::ptr::null_mut(), 48) };
         if rc != 0 || large.is_null() {
             // SAFETY: SHFILEINFOW is plain data; the shell fills hIcon, destroyed below.
             let mut info: SHFILEINFOW = unsafe { std::mem::zeroed() };
@@ -221,7 +230,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("icons/hicolor/48x48/apps");
         std::fs::create_dir_all(&dir).unwrap();
-        write_png(&dir.join("firefox.png"), png::ColorType::Rgb, &[10, 20, 30, 40, 50, 60], 2, 1);
+        write_png(
+            &dir.join("firefox.png"),
+            png::ColorType::Rgb,
+            &[10, 20, 30, 40, 50, 60],
+            2,
+            1,
+        );
         let icon = of_theme_name("firefox", &[root.path().to_path_buf()]).unwrap();
         assert_eq!((icon.w, icon.h), (2, 1));
         assert_eq!(icon.rgba, vec![10, 20, 30, 255, 40, 50, 60, 255]);

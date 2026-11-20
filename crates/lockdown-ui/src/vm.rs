@@ -3295,13 +3295,19 @@ mod tests {
         vm.installed = Some(vec![
             FoundApp {
                 name: "Google Chrome".into(),
-                path: chrome.clone(), icon: None },
+                path: chrome.clone(),
+                icon: None,
+            },
             FoundApp {
                 name: "Steam".into(),
-                path: steam.clone(), icon: None },
+                path: steam.clone(),
+                icon: None,
+            },
             FoundApp {
                 name: "T3 Code".into(),
-                path: t3.clone(), icon: None },
+                path: t3.clone(),
+                icon: None,
+            },
         ]);
         vm.open_picker();
         assert!(vm.picker_open);
@@ -3340,7 +3346,9 @@ mod tests {
         let mut vm = AppVM::new(Box::new(FakeBackend::default()), state);
         vm.installed = Some(vec![FoundApp {
             name: "Game".into(),
-            path, icon: None }]);
+            path,
+            icon: None,
+        }]);
         vm.open_picker();
         assert!(vm.picker_rows()[0].on_list);
         // Ticking it does nothing, and Add with no tick says what to do and sends nothing.

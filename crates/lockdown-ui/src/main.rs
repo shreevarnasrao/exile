@@ -472,7 +472,7 @@ fn action_from(i: i32) -> BlockAction {
 /// The one-way store: view-model into the window, after every change. A time goes through `ist`
 /// (R13) only when it exists.
 thread_local! {
-    /// The app icons as window images, by program file, so each icon is read and copied once.
+    // The app icons as window images, by program file, so each icon is read and copied once.
     static ICONS: RefCell<std::collections::HashMap<String, slint::Image>> =
         RefCell::new(std::collections::HashMap::new());
 }
@@ -506,9 +506,9 @@ fn app_image(vm: &AppVM, path: &str, icon: Option<&icons::Icon>) -> slint::Image
         .or_else(|| icons::of_file(path));
     let img = found
         .map(|i| {
-            slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-                &i.rgba, i.w, i.h,
-            ))
+            slint::Image::from_rgba8(
+                slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&i.rgba, i.w, i.h),
+            )
         })
         .unwrap_or_default();
     // No icon before the scan ends may still come from the scan, so only then is it final.
