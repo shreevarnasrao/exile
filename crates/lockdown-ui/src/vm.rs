@@ -1167,7 +1167,7 @@ impl AppVM {
                 format!("Only these apps can run ({})", l.name)
             }
             Some(l) => format!("These apps are blocked ({})", l.name),
-            None => "Make a list first, on the Lists page.".to_string(),
+            None => "Make a list first.".to_string(),
         }
     }
 
@@ -1176,11 +1176,11 @@ impl AppVM {
     pub fn start_warning(&self) -> String {
         match self.state.lists.get(self.start_index) {
             Some(l) if l.kind == ListKind::Allow && l.apps.is_empty() => format!(
-                "{} has no apps. During the block only Windows itself can run: add the apps you need on the Lists page first.",
+                "{} has no apps. During the block only Windows itself can run: add the apps you need first.",
                 l.name
             ),
             Some(l) if l.kind == ListKind::Block && l.apps.is_empty() => format!(
-                "{} has no apps, so the block closes nothing but Chrome. Add apps on the Lists page first.",
+                "{} has no apps, so the block closes nothing but Chrome. Add apps first.",
                 l.name
             ),
             _ => String::new(),
@@ -1213,7 +1213,7 @@ impl AppVM {
                     "Until {}.",
                     friendly(ist::from_ist(y, mo, d, h, mi), now, use_24h)
                 ),
-                _ => "Pick the end date and time on the Duration page.".to_string(),
+                _ => "Pick the end date and time.".to_string(),
             },
             _ => match self.start_lasts_minutes() {
                 Some(m) => format!(
@@ -1221,7 +1221,7 @@ impl AppVM {
                     length_words(m),
                     friendly(now + i64::from(m) * 60_000, now, use_24h)
                 ),
-                None => "Pick the length on the Duration page.".to_string(),
+                None => "Pick the length.".to_string(),
             },
         }
     }

@@ -1319,41 +1319,7 @@ export component LockdownUI inherits Window {
                     }
                 }
 
-                // 4. Start: what the click will hold, in plain words.
                 if root.start-warning != "": Banner { text: root.start-warning; }
-                if root.lists.length > 0: Rectangle {
-                    background: Theme.accent-soft;
-                    border-color: Theme.accent;
-                    border-width: 1px;
-                    border-radius: 12px;
-                    vertical-stretch: 0;
-                    VerticalLayout {
-                        padding: 18px;
-                        spacing: 8px;
-                        Text {
-                            text: root.start-heading;
-                            font-size: 18px;
-                            font-weight: 700;
-                            color: Theme.text;
-                            wrap: word-wrap;
-                        }
-                        Text { text: root.start-until; font-size: 15px; font-weight: 600; color: Theme.accent-strong; wrap: word-wrap; }
-                        if root.start-breaks != "": Body { text: root.start-breaks; color: Theme.muted; }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            AccentButton {
-                                text: "Start block";
-                                clicked => { root.start-now(); }
-                            }
-                            Button {
-                                text: "Test mode";
-                                clicked => { root.start-test(); }
-                            }
-                        }
-                        Muted { text: "A block cannot be ended early. Test mode runs 5 to 10 minutes and you can end it."; }
-                    }
-                }
                 Rectangle { vertical-stretch: 1; }
             }
         }
@@ -1496,7 +1462,7 @@ export component LockdownUI inherits Window {
                             toggled => { root.day-toggled(i, self.checked); }
                         }
                     }
-                    Muted { text: "Breaks and allowance come from the Breaks page."; }
+                    Muted { text: "Breaks and allowance come from the New block page."; }
                     Rule { }
                     Body { text: root.schedule-summary; }
                     HorizontalLayout {
@@ -1641,6 +1607,58 @@ export component LockdownUI inherits Window {
                     }
                 }
                 Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        // The Start bar of New block: what the click will hold, and the two ways to start.
+        // It stays in view at the bottom, so Start never hides under the fold.
+        if root.tab-index >= 2 && root.tab-index <= 4 && root.lists.length > 0: Rectangle {
+            vertical-stretch: 0;
+            background: Theme.header;
+            height: 72px;
+            Rule { y: 0; width: parent.width; }
+            HorizontalLayout {
+                // A fixed place in the bar: the bar does not size itself from this row.
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                padding-left: 20px;
+                padding-right: max(20px, root.width - 213px - 900px);
+                padding-top: 12px;
+                padding-bottom: 12px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: root.start-heading;
+                        font-size: 14px;
+                        font-weight: 700;
+                        color: Theme.text;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.start-until + (root.start-breaks == "" ? "" : " " + root.start-breaks);
+                        font-size: 12px;
+                        color: Theme.muted;
+                        overflow: elide;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Test mode";
+                        clicked => { root.start-test(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    AccentButton {
+                        text: "Start block";
+                        clicked => { root.start-now(); }
+                    }
+                }
             }
         }
 
