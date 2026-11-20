@@ -5,7 +5,7 @@
 // only show state: every save goes out as an ipc::Request through a callback, and the
 // service judges.
 
-import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, Switch, DatePickerPopup } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, DatePickerPopup } from "std-widgets.slint";
 
 export struct AppRow {
     name: string,
@@ -344,13 +344,52 @@ component SideItem inherits Rectangle {
     }
 }
 
-// A section of a quiet page: its rows, then a hairline under them.
-component Section inherits VerticalLayout {
-    spacing: 8px;
-    padding-bottom: 8px;
-    vertical-stretch: 0;
-    @children
-    Rule { }
+}
+
+// An on/off switch in the jade accent, 40 by 20 px as Windows 11 draws it. Tab reaches it;
+// Space flips it.
+component Toggle inherits Rectangle {
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled();
+    accessible-role: switch;
+    accessible-checked: checked;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (root.enabled) { root.flip(); } }
+    function flip() {
+        root.checked = !root.checked;
+        root.toggled();
+    }
+    width: 40px;
+    height: 20px;
+    border-radius: 10px;
+    opacity: root.enabled ? 1.0 : 0.45;
+    background: root.checked ? (tt.has-hover ? Theme.accent-hover : Theme.accent) : transparent;
+    border-width: root.checked ? 0px : 1px;
+    border-color: tf.has-focus ? Theme.text : Theme.muted;
+    Rectangle {
+        width: tt.pressed ? 16px : 12px;
+        height: 12px;
+        border-radius: 6px;
+        y: 4px;
+        x: root.checked ? parent.width - self.width - 4px : 4px;
+        background: root.checked ? Theme.on-accent : Theme.muted;
+        animate x, width { duration: 120ms; easing: ease-out; }
+    }
+    tf := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == " ") {
+                root.flip();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    tt := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.flip(); }
+    }
 }
 
 // A radio choice with a title and one line of help, as a Windows 11 radio button.
@@ -630,9 +669,6 @@ export component LockdownUI inherits Window {
     // Dark is Lockdown's look (owner, 20 Nov 2026): the std widgets and the Theme tokens follow.
     init => {
         Palette.color-scheme = ColorScheme.dark;
-        Palette.accent-background = Theme.accent;
-        Palette.accent-foreground = Theme.on-accent;
-        Palette.background = Theme.page;
     }
     icon: @image-url("assets/lockdown-icon.png");
     preferred-width: 980px;
@@ -968,7 +1004,7 @@ export component LockdownUI inherits Window {
                         icon: Icons.window;
                         title: "Block Task Manager";
                         description: "While a block runs, Task Manager cannot open.";
-                        Switch {
+                        Toggle {
                             checked <=> root.block-task-manager;
                             enabled: !(root.service-locked && root.block-task-manager);
                             toggled => { root.save-settings(); }
@@ -980,7 +1016,7 @@ export component LockdownUI inherits Window {
                         icon: Icons.gear;
                         title: "Block the Settings app";
                         description: "While a block runs, Windows Settings cannot open.";
-                        Switch {
+                        Toggle {
                             checked <=> root.block-settings;
                             enabled: !(root.service-locked && root.block-settings);
                             toggled => { root.save-settings(); }
@@ -992,7 +1028,7 @@ export component LockdownUI inherits Window {
                         icon: Icons.shield;
                         title: "Protection";
                         description: "Lockdown restarts itself and cannot be stopped.";
-                        Switch {
+                        Toggle {
                             checked <=> root.protection-on;
                             enabled: !(root.service-locked && root.protection-on);
                             toggled => { root.save-settings(); }
@@ -1041,27 +1077,27 @@ export component LockdownUI inherits Window {
                     SettingSub {
                         alignment: stretch;
                         Text { text: "When a block starts"; font-size: 14px; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
-                        Switch { checked <=> root.notify-block-start; toggled => { root.save-settings(); } }
+                        Toggle { checked <=> root.notify-block-start; toggled => { root.save-settings(); } }
                     }
                     SettingSub {
                         alignment: stretch;
                         Text { text: "When a block ends"; font-size: 14px; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
-                        Switch { checked <=> root.notify-block-end; toggled => { root.save-settings(); } }
+                        Toggle { checked <=> root.notify-block-end; toggled => { root.save-settings(); } }
                     }
                     SettingSub {
                         alignment: stretch;
                         Text { text: "When a break or an allowance starts"; font-size: 14px; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
-                        Switch { checked <=> root.notify-break-start; toggled => { root.save-settings(); } }
+                        Toggle { checked <=> root.notify-break-start; toggled => { root.save-settings(); } }
                     }
                     SettingSub {
                         alignment: stretch;
                         Text { text: "When a break or an allowance ends"; font-size: 14px; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
-                        Switch { checked <=> root.notify-break-end; toggled => { root.save-settings(); } }
+                        Toggle { checked <=> root.notify-break-end; toggled => { root.save-settings(); } }
                     }
                     SettingSub {
                         alignment: stretch;
                         Text { text: "When an app is blocked"; font-size: 14px; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
-                        Switch { checked <=> root.notify-app-blocked; toggled => { root.save-settings(); } }
+                        Toggle { checked <=> root.notify-app-blocked; toggled => { root.save-settings(); } }
                     }
                 }
                 Rectangle { height: 20px; }
@@ -1072,7 +1108,7 @@ export component LockdownUI inherits Window {
                         icon: Icons.clock;
                         title: "Use the 24-hour clock";
                         description: "Times show as 14:30 instead of 2:30 PM. All times are IST.";
-                        Switch { checked <=> root.use-24h; toggled => { root.save-settings(); } }
+                        Toggle { checked <=> root.use-24h; toggled => { root.save-settings(); } }
                     }
                 }
                 Rectangle { vertical-stretch: 1; }
