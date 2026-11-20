@@ -469,8 +469,6 @@ fn action_from(i: i32) -> BlockAction {
     }
 }
 
-/// The one-way store: view-model into the window, after every change. A time goes through `ist`
-/// (R13) only when it exists.
 thread_local! {
     // The app icons as window images, by program file, so each icon is read and copied once.
     static ICONS: RefCell<std::collections::HashMap<String, slint::Image>> =
@@ -518,6 +516,8 @@ fn app_image(vm: &AppVM, path: &str, icon: Option<&icons::Icon>) -> slint::Image
     img
 }
 
+/// The one-way store: view-model into the window, after every change. A time goes through `ist`
+/// (R13) only when it exists.
 fn store(app: &App, ui: &LockdownUI) {
     let vm = app.borrow();
     let s = &vm.state;
