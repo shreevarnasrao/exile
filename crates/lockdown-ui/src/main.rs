@@ -56,6 +56,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match a.as_str() {
             "--fake" => fake = true,
             "--background" => background = true,
+            // The apps Add apps would show, one `name<TAB>path` line each, then the end.
+            "--list-apps" => {
+                for a in installed::scan() {
+                    println!("{}\t{}", a.name, a.path);
+                }
+                return Ok(());
+            }
             "--screenshot" => {
                 let Some(dir) = args.next() else {
                     return Err("--screenshot needs a directory".into());
