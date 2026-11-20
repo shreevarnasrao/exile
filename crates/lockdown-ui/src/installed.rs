@@ -39,8 +39,7 @@ pub fn tidy(found: Vec<FoundApp>) -> Vec<FoundApp> {
         } else {
             app.path.clone()
         };
-        if app.name.trim().is_empty() || is_junk(&app.name, &app.path) || seen.contains_key(&key)
-        {
+        if app.name.trim().is_empty() || is_junk(&app.name, &app.path) || seen.contains_key(&key) {
             continue;
         }
         if !Path::new(&app.path).is_file() {
@@ -56,11 +55,7 @@ pub fn tidy(found: Vec<FoundApp>) -> Vec<FoundApp> {
 /// Uninstallers, setup and update helpers, and files that are not programs.
 pub fn is_junk(name: &str, path: &str) -> bool {
     let n = name.to_lowercase();
-    let file = path
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or("")
-        .to_lowercase();
+    let file = path.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
     let words = [
         "uninstall",
         "uninst",
@@ -78,7 +73,10 @@ pub fn is_junk(name: &str, path: &str) -> bool {
         "crash report",
         "bug report",
     ];
-    if words.iter().any(|w| n.contains(w) || file.contains(w.trim())) {
+    if words
+        .iter()
+        .any(|w| n.contains(w) || file.contains(w.trim()))
+    {
         return true;
     }
     // A Windows path: only programs, and not the Squirrel updater that starts another one.
@@ -254,10 +252,7 @@ pub fn shortcuts_in(dir: &Path) -> Vec<(String, PathBuf)> {
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
-            } else if p
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
-            {
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
                 if let Some(stem) = p.file_stem() {
                     out.push((stem.to_string_lossy().into_owned(), p.clone()));
                 }
@@ -564,7 +559,9 @@ mod windows {
     /// `"C:\x\app.exe",0` or `C:\x\app.exe` gives `C:\x\app.exe`.
     fn exe_of(v: &str) -> Option<String> {
         let v = v.trim();
-        let v = v.strip_prefix('"').map_or(v, |r| r.split('"').next().unwrap_or(r));
+        let v = v
+            .strip_prefix('"')
+            .map_or(v, |r| r.split('"').next().unwrap_or(r));
         let lower = v.to_lowercase();
         let end = lower.find(".exe")? + 4;
         Some(expand_env(&v[..end], &env))
@@ -593,13 +590,19 @@ mod windows {
 
     fn app_paths(found: &mut Vec<FoundApp>) {
         let path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
-        for (root, view) in [(HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY), (HKEY_CURRENT_USER, 0)] {
+        for (root, view) in [
+            (HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY),
+            (HKEY_CURRENT_USER, 0),
+        ] {
             let Some(k) = open(root, path, view) else {
                 continue;
             };
             for sub in subkeys(&k) {
                 if let Some(exe) = value(&k, &sub, None).and_then(|v| exe_of(&v)) {
-                    let name = sub.trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
+                    let name = sub
+                        .trim_end_matches(".exe")
+                        .trim_end_matches(".EXE")
+                        .to_string();
                     found.push(FoundApp { name, path: exe });
                 }
             }
@@ -622,8 +625,7 @@ mod windows {
             if lower.contains(r"\systemapps\") || lower.contains(r"\windows\") {
                 continue;
             }
-            let Ok(xml) = std::fs::read_to_string(Path::new(&root).join("AppxManifest.xml"))
-            else {
+            let Ok(xml) = std::fs::read_to_string(Path::new(&root).join("AppxManifest.xml")) else {
                 continue;
             };
             if xml.contains("<Framework>true</Framework>") {
@@ -730,8 +732,14 @@ mod tests {
     #[test]
     fn a_shortcut_gives_its_program_path() {
         let p = r"C:\Users\me\AppData\Local\Programs\T3 Code\T3 Code.exe";
-        assert_eq!(lnk_target(&lnk_with_linkinfo(p, false), &no_env).as_deref(), Some(p));
-        assert_eq!(lnk_target(&lnk_with_linkinfo(p, true), &no_env).as_deref(), Some(p));
+        assert_eq!(
+            lnk_target(&lnk_with_linkinfo(p, false), &no_env).as_deref(),
+            Some(p)
+        );
+        assert_eq!(
+            lnk_target(&lnk_with_linkinfo(p, true), &no_env).as_deref(),
+            Some(p)
+        );
     }
 
     #[test]
@@ -786,21 +794,50 @@ mod tests {
         std::fs::write(&exe, b"x").unwrap();
         let p = exe.to_string_lossy().into_owned();
         let rows = tidy(vec![
-            FoundApp { name: "Space Game".into(), path: p.clone() },
-            FoundApp { name: "game".into(), path: p.clone() },
-            FoundApp { name: "Gone".into(), path: dir.path().join("gone.exe").to_string_lossy().into() },
+            FoundApp {
+                name: "Space Game".into(),
+                path: p.clone(),
+            },
+            FoundApp {
+                name: "game".into(),
+                path: p.clone(),
+            },
+            FoundApp {
+                name: "Gone".into(),
+                path: dir.path().join("gone.exe").to_string_lossy().into(),
+            },
         ]);
-        assert_eq!(rows, vec![FoundApp { name: "Space Game".into(), path: p }]);
+        assert_eq!(
+            rows,
+            vec![FoundApp {
+                name: "Space Game".into(),
+                path: p
+            }]
+        );
     }
 
     #[test]
     fn the_search_matches_the_name_or_the_file_in_any_case() {
         let apps = vec![
-            FoundApp { name: "T3 Code".into(), path: r"C:\a\T3 Code.exe".into() },
-            FoundApp { name: "Discord".into(), path: r"C:\b\Update.exe".into() },
-            FoundApp { name: "Steam".into(), path: r"C:\c\steam.exe".into() },
+            FoundApp {
+                name: "T3 Code".into(),
+                path: r"C:\a\T3 Code.exe".into(),
+            },
+            FoundApp {
+                name: "Discord".into(),
+                path: r"C:\b\Update.exe".into(),
+            },
+            FoundApp {
+                name: "Steam".into(),
+                path: r"C:\c\steam.exe".into(),
+            },
         ];
-        let names = |q: &str| filter(&apps, q).iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+        let names = |q: &str| {
+            filter(&apps, q)
+                .iter()
+                .map(|a| a.name.clone())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(names("t3"), vec!["T3 Code"]);
         assert_eq!(names("STEAM"), vec!["Steam"]);
         assert_eq!(names("update"), vec!["Discord"]);
@@ -825,7 +862,10 @@ mod tests {
                 ("Fallback".to_string(), r"bin\Tool.exe".to_string()),
             ]
         );
-        assert_eq!(package_name("Microsoft.WindowsNotepad_11.2_x64__8wekyb"), "Windows Notepad");
+        assert_eq!(
+            package_name("Microsoft.WindowsNotepad_11.2_x64__8wekyb"),
+            "Windows Notepad"
+        );
     }
 
     #[test]
@@ -840,9 +880,18 @@ mod tests {
             desktop_entry(quoted),
             Some(("My App".into(), "/opt/My App/app".into()))
         );
-        assert_eq!(desktop_entry("[Desktop Entry]\nName=H\nExec=h\nNoDisplay=true\n"), None);
-        assert_eq!(desktop_entry("[Desktop Entry]\nName=F\nExec=flatpak run org.x\n"), None);
-        assert_eq!(desktop_entry("[Desktop Entry]\nType=Link\nName=L\nExec=l\n"), None);
+        assert_eq!(
+            desktop_entry("[Desktop Entry]\nName=H\nExec=h\nNoDisplay=true\n"),
+            None
+        );
+        assert_eq!(
+            desktop_entry("[Desktop Entry]\nName=F\nExec=flatpak run org.x\n"),
+            None
+        );
+        assert_eq!(
+            desktop_entry("[Desktop Entry]\nType=Link\nName=L\nExec=l\n"),
+            None
+        );
     }
 
     #[test]

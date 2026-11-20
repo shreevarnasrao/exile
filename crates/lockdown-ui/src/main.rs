@@ -299,15 +299,33 @@ fn now_millis() -> i64 {
 /// The installed apps of `--fake` and the screenshots: no scan of the real computer.
 fn demo_apps() -> Vec<installed::FoundApp> {
     [
-        ("Discord", r"C:\Users\me\AppData\Local\Discord\app-1.0\Discord.exe"),
-        ("Google Chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        (
+            "Discord",
+            r"C:\Users\me\AppData\Local\Discord\app-1.0\Discord.exe",
+        ),
+        (
+            "Google Chrome",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        ),
         ("Notepad", r"C:\Windows\System32\notepad.exe"),
-        ("Spotify", r"C:\Users\me\AppData\Roaming\Spotify\Spotify.exe"),
+        (
+            "Spotify",
+            r"C:\Users\me\AppData\Roaming\Spotify\Spotify.exe",
+        ),
         ("Steam", r"C:\Program Files (x86)\Steam\steam.exe"),
-        ("T3 Code", r"C:\Users\me\AppData\Local\Programs\T3 Code\T3 Code.exe"),
-        ("Visual Studio Code", r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code\Code.exe"),
+        (
+            "T3 Code",
+            r"C:\Users\me\AppData\Local\Programs\T3 Code\T3 Code.exe",
+        ),
+        (
+            "Visual Studio Code",
+            r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+        ),
         ("VLC media player", r"C:\Program Files\VideoLAN\VLC\vlc.exe"),
-        ("WhatsApp", r"C:\Program Files\WindowsApps\WhatsApp\WhatsApp.exe"),
+        (
+            "WhatsApp",
+            r"C:\Program Files\WindowsApps\WhatsApp\WhatsApp.exe",
+        ),
     ]
     .into_iter()
     .map(|(name, path)| installed::FoundApp {

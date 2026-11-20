@@ -883,7 +883,10 @@ impl AppVM {
             .map(|a| PickRow {
                 name: a.name.clone(),
                 path: a.path.clone(),
-                ticked: self.picker_ticked.iter().any(|t| Self::same_path(t, &a.path)),
+                ticked: self
+                    .picker_ticked
+                    .iter()
+                    .any(|t| Self::same_path(t, &a.path)),
                 on_list: on.iter().any(|p| Self::same_path(p, &a.path)),
             })
             .collect()
@@ -898,7 +901,8 @@ impl AppVM {
             return;
         }
         if row.ticked {
-            self.picker_ticked.retain(|t| !Self::same_path(t, &row.path));
+            self.picker_ticked
+                .retain(|t| !Self::same_path(t, &row.path));
         } else {
             self.picker_ticked.push(row.path);
         }
@@ -3287,9 +3291,18 @@ mod tests {
         let (t3, steam, chrome) = (file("T3 Code.exe"), file("steam.exe"), file("chrome.exe"));
         let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
         vm.installed = Some(vec![
-            FoundApp { name: "Google Chrome".into(), path: chrome.clone() },
-            FoundApp { name: "Steam".into(), path: steam.clone() },
-            FoundApp { name: "T3 Code".into(), path: t3.clone() },
+            FoundApp {
+                name: "Google Chrome".into(),
+                path: chrome.clone(),
+            },
+            FoundApp {
+                name: "Steam".into(),
+                path: steam.clone(),
+            },
+            FoundApp {
+                name: "T3 Code".into(),
+                path: t3.clone(),
+            },
         ]);
         vm.open_picker();
         assert!(vm.picker_open);
@@ -3322,9 +3335,14 @@ mod tests {
         std::fs::write(&p, b"game").unwrap();
         let path = p.to_string_lossy().into_owned();
         let mut state = state_one_list();
-        state.lists[0].apps.push(lockdown_client::app_entry(&path).unwrap());
+        state.lists[0]
+            .apps
+            .push(lockdown_client::app_entry(&path).unwrap());
         let mut vm = AppVM::new(Box::new(FakeBackend::default()), state);
-        vm.installed = Some(vec![FoundApp { name: "Game".into(), path }]);
+        vm.installed = Some(vec![FoundApp {
+            name: "Game".into(),
+            path,
+        }]);
         vm.open_picker();
         assert!(vm.picker_rows()[0].on_list);
         // Ticking it does nothing, and Add with no tick says what to do and sends nothing.
