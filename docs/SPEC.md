@@ -284,7 +284,7 @@ These lines come from the owner's prompt and were missing from the first freeze.
 
 ### R42 Five tabs
 
-The window has the tabs Settings, Lists, Duration, Breaks, and Start, in that order, as in Micromanager. A Status tab shows what is active now and what is scheduled. A Schedules tab lists saved schedules.
+The window has the tabs Settings, Lists, Duration, Breaks, and Start, in that order, as in Micromanager. A Status tab shows what is active now and what is scheduled. A Schedules tab lists saved schedules. Duration, Breaks and Start show together on one New block page, as Micromanager shows them on one screen (owner, 20 Nov 2026); the window opens there. Add apps lists the apps installed on the computer, with a search and a tick per app.
 
 Test: `r42_ui_tabs`.
 
