@@ -317,10 +317,19 @@ fn unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// The apps of one Store package: `(display name, exe relative to the package folder)`.
+/// One app of a Store package. The paths are relative to the package folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreApp {
+    pub name: String,
+    pub exe: String,
+    /// The Start menu tile logo the manifest names (`Square44x44Logo`), when it names one.
+    pub logo: Option<String>,
+}
+
+/// The apps of one Store package.
 /// Names that point at a resource (`ms-resource:`) fall back to `fallback`. Programs the Start
 /// menu does not list (`AppListEntry="none"`: helpers, updaters, background parts) are left out.
-pub fn manifest_apps(xml: &str, fallback: &str) -> Vec<(String, String)> {
+pub fn manifest_apps(xml: &str, fallback: &str) -> Vec<StoreApp> {
     let mut out = Vec::new();
     let mut rest = xml;
     while let Some(i) = rest.find("<Application ") {
@@ -338,7 +347,14 @@ pub fn manifest_apps(xml: &str, fallback: &str) -> Vec<(String, String)> {
                     .and_then(|v| attr(v, "DisplayName"))
                     .filter(|n| !n.starts_with("ms-resource:") && !n.is_empty())
                     .unwrap_or_else(|| fallback.to_string());
-                out.push((name, exe.replace('/', "\\")));
+                let logo = visual
+                    .and_then(|v| attr(v, "Square44x44Logo"))
+                    .map(|l| l.replace('/', "\\"));
+                out.push(StoreApp {
+                    name,
+                    exe: exe.replace('/', "\\"),
+                    logo,
+                });
             }
         }
         rest = &body[end.min(body.len())..];
@@ -347,6 +363,46 @@ pub fn manifest_apps(xml: &str, fallback: &str) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// The file of a Store logo. The manifest names `Assets\Logo.png`, but the package holds
+/// sized copies such as `Logo.targetsize-48.png` or `Logo.scale-200.png`; the 48 px one is
+/// the best fit, then a plain one, then the smallest scale.
+pub fn logo_file(dir: &Path, logo: &str) -> Option<PathBuf> {
+    let rel = Path::new(logo);
+    let exact = dir.join(rel);
+    let folder = exact.parent()?.to_path_buf();
+    let stem = rel.file_stem()?.to_string_lossy().to_lowercase();
+    let mut best: Option<(u32, PathBuf)> = None;
+    for e in std::fs::read_dir(&folder).ok()?.flatten() {
+        let n = e.file_name().to_string_lossy().to_lowercase();
+        let Some(rest) = n.strip_prefix(&format!("{stem}.")) else {
+            continue;
+        };
+        let Some(q) = rest.strip_suffix(".png") else {
+            continue;
+        };
+        let rank = match q {
+            "targetsize-48" => 0,
+            "targetsize-48_altform-unplated" => 1,
+            "targetsize-64" | "targetsize-32" => 2,
+            "scale-100" => 4,
+            "scale-200" => 5,
+            "scale-150" | "scale-125" => 6,
+            q if q.starts_with("targetsize-") && !q.contains("contrast") => 7,
+            q if q.starts_with("scale-") && !q.contains("contrast") => 8,
+            _ => continue,
+        };
+        if best.as_ref().is_none_or(|(r, _)| rank < *r) {
+            best = Some((rank, e.path()));
+        }
+    }
+    match best {
+        Some((r, p)) if r < 3 => Some(p),
+        _ if exact.is_file() => Some(exact),
+        Some((_, p)) => Some(p),
+        None => None,
+    }
 }
 
 /// A readable name from a package name: `Microsoft.WindowsNotepad_11.2_x64__8wekyb` gives
@@ -685,11 +741,18 @@ mod windows {
             if xml.contains("<Framework>true</Framework>") {
                 continue;
             }
-            for (name, exe) in manifest_apps(&xml, &package_name(&pkg)) {
+            for app in manifest_apps(&xml, &package_name(&pkg)) {
+                // A Store program file holds a plain icon; the tile logo is the one the user knows.
+                let icon = app
+                    .logo
+                    .as_deref()
+                    .and_then(|l| logo_file(Path::new(&root), l))
+                    .and_then(|f| f.to_str().and_then(icons::read_png))
+                    .map(Arc::new);
                 found.push(FoundApp {
-                    name,
-                    path: Path::new(&root).join(exe).to_string_lossy().into_owned(),
-                    icon: None,
+                    name: app.name,
+                    path: Path::new(&root).join(app.exe).to_string_lossy().into_owned(),
+                    icon,
                 });
             }
         }
@@ -964,7 +1027,8 @@ mod tests {
     fn store_manifests_name_their_programs() {
         let xml = r#"<Package><Applications>
             <Application Id="App" Executable="WhatsApp.exe" EntryPoint="x">
-              <uap:VisualElements DisplayName="WhatsApp" Square150x150Logo="a.png"/>
+              <uap:VisualElements DisplayName="WhatsApp" Square150x150Logo="a.png"
+                Square44x44Logo="Assets/Small.png"/>
             </Application>
             <Application Id="Two" Executable="bin/Tool.exe">
               <uap:VisualElements DisplayName="ms-resource:AppName"/>
@@ -977,21 +1041,52 @@ mod tests {
               <uap:VisualElements DisplayName="Solitaire &amp; Casual Games"/>
             </Application>
         </Applications></Package>"#;
+        let app = |name: &str, exe: &str, logo: Option<&str>| StoreApp {
+            name: name.into(),
+            exe: exe.into(),
+            logo: logo.map(Into::into),
+        };
         assert_eq!(
             manifest_apps(xml, "Fallback"),
             vec![
-                ("WhatsApp".to_string(), "WhatsApp.exe".to_string()),
-                ("Fallback".to_string(), r"bin\Tool.exe".to_string()),
-                (
-                    "Solitaire & Casual Games".to_string(),
-                    "cards.exe".to_string()
-                ),
+                app("WhatsApp", "WhatsApp.exe", Some(r"Assets\Small.png")),
+                app("Fallback", r"bin\Tool.exe", None),
+                app("Solitaire & Casual Games", "cards.exe", None),
             ]
         );
         assert_eq!(
             package_name("Microsoft.WindowsNotepad_11.2_x64__8wekyb"),
             "Windows Notepad"
         );
+    }
+
+    #[test]
+    fn a_store_logo_picks_its_48_px_copy_then_the_plain_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("Assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        for f in [
+            "Small.scale-200.png",
+            "Small.targetsize-48.png",
+            "Small.targetsize-48_contrast-black.png",
+            "Other.png",
+        ] {
+            std::fs::write(assets.join(f), b"x").unwrap();
+        }
+        assert_eq!(
+            logo_file(dir.path(), r"Assets/Small.png"),
+            Some(assets.join("Small.targetsize-48.png"))
+        );
+        assert_eq!(
+            logo_file(dir.path(), "Assets/Other.png"),
+            Some(assets.join("Other.png"))
+        );
+        std::fs::remove_file(assets.join("Small.targetsize-48.png")).unwrap();
+        assert_eq!(
+            logo_file(dir.path(), "Assets/Small.png"),
+            Some(assets.join("Small.scale-200.png"))
+        );
+        assert_eq!(logo_file(dir.path(), "Assets/Gone.png"), None);
     }
 
     #[test]
