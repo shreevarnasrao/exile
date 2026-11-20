@@ -87,11 +87,14 @@ A saved schedule cannot be removed. It counts as a block that is "scheduled", so
 
 ## Settings
 
-- **Use the 24-hour clock.**
-- **Block Task Manager while a block runs** and **Block the Settings app while a block runs**.
-- **Protection on**: Lockdown restarts itself and cannot be stopped.
+Each setting is one row with a switch or a box on the right. A change works at once.
+
+- **What happens to a blocked app**: Minimize hides its window; Close ends it.
+- **Block Task Manager** and **Block the Settings app** while a block runs.
+- **Protection**: Lockdown restarts itself and cannot be stopped.
 - **Chrome**: Lockdown blocks Chrome during every block, except the Chrome installs you allow here.
-- **Notifications**: a notice when a block starts or ends, when a break or allowance starts or ends, and when an app is blocked. Turning a notice off does not weaken the block.
+- **Notifications**: a switch each for a block that starts, a block that ends, a break or allowance that starts, one that ends, and an app that is blocked. Turning a notice off does not weaken the block.
+- **Use the 24-hour clock.**
 
 While a block is active or scheduled, a change that makes Lockdown weaker waits until every block has ended. A change that makes it stricter works at once.
 
