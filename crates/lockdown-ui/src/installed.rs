@@ -499,6 +499,7 @@ mod linux {
 mod windows {
     use super::*;
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
@@ -508,7 +509,6 @@ mod windows {
         HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, RRF_RT_REG_EXPAND_SZ,
         RRF_RT_REG_SZ,
     };
-    use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
@@ -878,8 +878,14 @@ mod tests {
             "Microsoft Visual C++ 2015-2022 Redistributable (x64)",
             r"C:\x\vcredist.exe"
         ));
-        assert!(is_junk("Microsoft Edge WebView2 Runtime", r"C:\x\msedgewebview2.exe"));
-        assert!(is_junk("Power Automate Desktop Updater", r"C:\x\PAD.Updater.exe"));
+        assert!(is_junk(
+            "Microsoft Edge WebView2 Runtime",
+            r"C:\x\msedgewebview2.exe"
+        ));
+        assert!(is_junk(
+            "Power Automate Desktop Updater",
+            r"C:\x\PAD.Updater.exe"
+        ));
         assert!(!is_junk("T3 Code", r"C:\x\T3 Code.exe"));
         assert!(!is_junk("Firefox", "/usr/lib/firefox/firefox"));
     }
