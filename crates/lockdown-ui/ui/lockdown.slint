@@ -5,7 +5,7 @@
 // only show state: every save goes out as an ipc::Request through a callback, and the
 // service judges.
 
-import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, DatePickerPopup } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, Switch, DatePickerPopup } from "std-widgets.slint";
 
 export struct AppRow {
     name: string,
@@ -108,14 +108,14 @@ global Theme {
 }
 
 component Heading inherits Text {
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 600;
     color: Theme.text;
     vertical-stretch: 0;
 }
 
 component PageTitle inherits Text {
-    font-size: 24px;
+    font-size: 28px;
     font-weight: 600;
     color: Theme.text;
     vertical-stretch: 0;
@@ -141,7 +141,7 @@ component Card inherits Rectangle {
     background: Theme.card;
     border-color: Theme.line;
     border-width: 1px;
-    border-radius: Theme.r-panel;
+    border-radius: Theme.r-control;
     vertical-stretch: 0;
     VerticalLayout {
         padding: root.pad;
@@ -183,6 +183,86 @@ component Glyph inherits Path {
     stroke: tint;
     stroke-width: 1.4px;
     fill: transparent;
+}
+
+// The line icons of the window, as SVG paths on a 16 by 16 grid.
+global Icons {
+    out property <string> plus: "M 8 2.5 L 8 13.5 M 2.5 8 L 13.5 8";
+    out property <string> list: "M 5.5 4 L 13.5 4 M 5.5 8 L 13.5 8 M 5.5 12 L 13.5 12 M 2.5 4 L 3 4 M 2.5 8 L 3 8 M 2.5 12 L 3 12";
+    out property <string> calendar: "M 2.5 3.5 L 13.5 3.5 L 13.5 13.5 L 2.5 13.5 Z M 2.5 6.5 L 13.5 6.5 M 5.5 2 L 5.5 4.5 M 10.5 2 L 10.5 4.5";
+    out property <string> pulse: "M 1.5 8.5 L 4.5 8.5 L 6.5 3.5 L 9.5 12.5 L 11.5 8.5 L 14.5 8.5";
+    out property <string> gear: "M 10.5 8 A 2.5 2.5 0 1 1 5.5 8 A 2.5 2.5 0 1 1 10.5 8 Z M 8 1.5 L 8 3 M 8 13 L 8 14.5 M 1.5 8 L 3 8 M 13 8 L 14.5 8 M 3.4 3.4 L 4.5 4.5 M 11.5 11.5 L 12.6 12.6 M 3.4 12.6 L 4.5 11.5 M 11.5 4.5 L 12.6 3.4";
+    out property <string> grid: "M 2.5 2.5 L 6.5 2.5 L 6.5 6.5 L 2.5 6.5 Z M 9.5 2.5 L 13.5 2.5 L 13.5 6.5 L 9.5 6.5 Z M 2.5 9.5 L 6.5 9.5 L 6.5 13.5 L 2.5 13.5 Z M 9.5 9.5 L 13.5 9.5 L 13.5 13.5 L 9.5 13.5 Z";
+    out property <string> clock: "M 14 8 A 6 6 0 1 1 2 8 A 6 6 0 1 1 14 8 Z M 8 4.5 L 8 8 L 10.5 9.5";
+    out property <string> cup: "M 3 6 L 11 6 L 11 10 A 3 3 0 0 1 8 13 L 6 13 A 3 3 0 0 1 3 10 Z M 11 7 L 12.5 7 A 1.5 1.5 0 0 1 12.5 10 L 11 10 M 5.5 2.5 L 5.5 4 M 8.5 2.5 L 8.5 4";
+    out property <string> shield: "M 8 1.5 L 13.5 3.5 L 13.5 8 C 13.5 11 11 13.5 8 14.5 C 5 13.5 2.5 11 2.5 8 L 2.5 3.5 Z";
+    out property <string> bell: "M 4 11.5 L 4 7 A 4 4 0 0 1 12 7 L 12 11.5 Z M 2.5 11.5 L 13.5 11.5 M 6.5 13.5 L 9.5 13.5";
+    out property <string> globe: "M 14 8 A 6 6 0 1 1 2 8 A 6 6 0 1 1 14 8 Z M 2 8 L 14 8 M 8 2 C 5.5 4.5 5.5 11.5 8 14 C 10.5 11.5 10.5 4.5 8 2";
+    out property <string> window: "M 2 3 L 14 3 L 14 13 L 2 13 Z M 2 5.5 L 14 5.5";
+    out property <string> share: "M 8 2 L 8 10 M 5 5 L 8 2 L 11 5 M 3 9 L 3 13.5 L 13 13.5 L 13 9";
+    out property <string> lock: "M 4 7 L 12 7 L 12 13.5 L 4 13.5 Z M 5.5 7 L 5.5 5 A 2.5 2.5 0 0 1 10.5 5 L 10.5 7";
+    out property <string> hand: "M 3 8 L 13 8 M 8 3 L 8 13 M 3.8 3.8 L 12.2 12.2";
+    out property <string> stop: "M 14 8 A 6 6 0 1 1 2 8 A 6 6 0 1 1 14 8 Z M 3.8 3.8 L 12.2 12.2";
+}
+
+// The building blocks of a Windows 11 settings page: a section header in Body Strong, and a
+// setting surface (4 px corners, 16 px inside) whose first row is a SettingHeader: an icon, the
+// setting's name and one line that says what it does, and its control on the right.
+component GroupHeader inherits Text {
+    font-size: 14px;
+    font-weight: 600;
+    color: Theme.text;
+    vertical-stretch: 0;
+}
+
+component SettingSurface inherits Rectangle {
+    background: Theme.card;
+    border-color: Theme.line;
+    border-width: 1px;
+    border-radius: Theme.r-control;
+    vertical-stretch: 0;
+    VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 12px;
+        @children
+    }
+}
+
+component SettingHeader inherits HorizontalLayout {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> description;
+    spacing: 16px;
+    min-height: 44px;
+    vertical-stretch: 0;
+    if root.icon != "": VerticalLayout {
+        alignment: center;
+        Glyph { commands: root.icon; width: 20px; height: 20px; }
+    }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        spacing: 1px;
+        Text { text: root.title; font-size: 14px; color: Theme.text; overflow: elide; }
+        if root.description != "": Text { text: root.description; font-size: 12px; color: Theme.muted; overflow: elide; }
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        @children
+    }
+}
+
+// A row inside a setting surface, under its header: the same 36 px inset as the header's text.
+component SettingSub inherits HorizontalLayout {
+    padding-left: 36px;
+    spacing: 8px;
+    alignment: start;
+    vertical-stretch: 0;
+    @children
 }
 
 // One sidebar item, as the Windows 11 navigation pane draws it: an icon, the name, and a short
@@ -754,12 +834,12 @@ export component LockdownUI inherits Window {
                     }
                 }
                 Rectangle { height: 8px; }
-                SideItem { label: "New block"; icon: "M 8 2.5 L 8 13.5 M 2.5 8 L 13.5 8"; selected: root.tab-index >= 2 && root.tab-index <= 4; clicked => { root.go(4); } }
-                SideItem { label: "Lists"; icon: "M 5.5 4 L 13.5 4 M 5.5 8 L 13.5 8 M 5.5 12 L 13.5 12 M 2.5 4 L 3 4 M 2.5 8 L 3 8 M 2.5 12 L 3 12"; selected: root.tab-index == 1; clicked => { root.go(1); } }
-                SideItem { label: "Schedules"; icon: "M 2.5 3.5 L 13.5 3.5 L 13.5 13.5 L 2.5 13.5 Z M 2.5 6.5 L 13.5 6.5 M 5.5 2 L 5.5 4.5 M 10.5 2 L 10.5 4.5"; selected: root.tab-index == 5; clicked => { root.go(5); } }
-                SideItem { label: "Status"; icon: "M 1.5 8.5 L 4.5 8.5 L 6.5 3.5 L 9.5 12.5 L 11.5 8.5 L 14.5 8.5"; selected: root.tab-index == 6; clicked => { root.go(6); } }
+                SideItem { label: "New block"; icon: Icons.plus; selected: root.tab-index >= 2 && root.tab-index <= 4; clicked => { root.go(4); } }
+                SideItem { label: "Lists"; icon: Icons.list; selected: root.tab-index == 1; clicked => { root.go(1); } }
+                SideItem { label: "Schedules"; icon: Icons.calendar; selected: root.tab-index == 5; clicked => { root.go(5); } }
+                SideItem { label: "Status"; icon: Icons.pulse; selected: root.tab-index == 6; clicked => { root.go(6); } }
                 Rectangle { height: 14px; }
-                SideItem { label: "Settings"; icon: "M 10.5 8 A 2.5 2.5 0 1 1 5.5 8 A 2.5 2.5 0 1 1 10.5 8 Z M 8 1.5 L 8 3 M 8 13 L 8 14.5 M 1.5 8 L 3 8 M 13 8 L 14.5 8 M 3.4 3.4 L 4.5 4.5 M 11.5 11.5 L 12.6 12.6 M 3.4 12.6 L 4.5 11.5 M 11.5 4.5 L 12.6 3.4"; selected: root.tab-index == 0; clicked => { root.go(0); } }
+                SideItem { label: "Settings"; icon: Icons.gear; selected: root.tab-index == 0; clicked => { root.go(0); } }
                 Rectangle { vertical-stretch: 1; }
                 // The lock state, in words.
                 Rectangle {
@@ -820,84 +900,90 @@ export component LockdownUI inherits Window {
             }
         }
 
-        // ---- Settings ----
+        // ---- Settings: one setting per row, as Windows 11 Settings lays them out ----
         if root.tab-index == 0: ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
-                padding: 20px;
+                padding: 24px;
+                padding-top: 20px;
                 // A readable column: a wide window keeps the page at most 900 px wide.
-                padding-right: max(20px, root.width - 213px - 900px);
-                spacing: 12px;
+                padding-right: max(24px, root.width - 213px - 900px);
+                spacing: 4px;
                 PageTitle { text: "Settings"; }
+                Rectangle { height: 12px; }
                 if root.service-locked: Banner {
-                    text: "A block is active or scheduled, so the looser switches wait until every block ends.";
+                    text: "A block is active or scheduled, so a switch that makes Lockdown weaker waits until every block ends.";
                 }
-                Section {
-                    Heading { text: "Preferences"; }
-                    CheckBox {
-                        text: "Use the 24-hour clock";
-                        checked <=> root.use-24h;
-                        toggled => { root.save-settings(); }
-                    }
-                }
-                Section {
-                    Heading { text: "Blocking"; }
-                    FieldRow {
-                        label: "Blocked apps";
+                if root.service-locked: Rectangle { height: 8px; }
+                GroupHeader { text: "Blocking"; }
+                Rectangle { height: 4px; }
+                SettingSurface {
+                    SettingHeader {
+                        icon: Icons.stop;
+                        title: "What happens to a blocked app";
+                        description: "Minimize hides its window. Close ends it.";
                         ComboBox {
+                            width: 160px;
                             model: root.action-list;
                             current-index <=> root.action-index;
                             enabled: !(root.service-locked && root.action-index == 1);
                             selected => { root.save-settings(); }
                         }
-                        Rectangle { }
-                    }
-                    CheckBox {
-                        text: "Block Task Manager while a block runs";
-                        checked <=> root.block-task-manager;
-                        enabled: !(root.service-locked && root.block-task-manager);
-                        toggled => { root.save-settings(); }
-                    }
-                    CheckBox {
-                        text: "Block the Settings app while a block runs";
-                        checked <=> root.block-settings;
-                        enabled: !(root.service-locked && root.block-settings);
-                        toggled => { root.save-settings(); }
-                    }
-                    CheckBox {
-                        text: "Protection on (Lockdown restarts itself and cannot be stopped)";
-                        checked <=> root.protection-on;
-                        enabled: !(root.service-locked && root.protection-on);
-                        toggled => { root.save-settings(); }
                     }
                 }
-                Section {
-                    Heading { text: "Chrome"; }
-                    Muted {
-                        text: "Lockdown always blocks Chrome during a block, except the installs you allow here.";
-                    }
-                    for p[i] in root.chrome-paths: HorizontalLayout {
-                        spacing: 8px;
-                        min-height: 32px;
-                        Text {
-                            text: p;
-                            font-size: 13px;
-                            color: Theme.text;
-                            overflow: elide;
-                            vertical-alignment: center;
-                        }
-                        Rectangle { }
-                        Button {
-                            text: "Remove";
-                            clicked => { root.remove-chrome(i); }
+                SettingSurface {
+                    SettingHeader {
+                        icon: Icons.window;
+                        title: "Block Task Manager";
+                        description: "While a block runs, Task Manager cannot open.";
+                        Switch {
+                            checked <=> root.block-task-manager;
+                            enabled: !(root.service-locked && root.block-task-manager);
+                            toggled => { root.save-settings(); }
                         }
                     }
-                    if root.chrome-paths.length == 0: Muted { text: "No Chrome install is allowed."; }
-                    HorizontalLayout {
-                        spacing: 8px;
+                }
+                SettingSurface {
+                    SettingHeader {
+                        icon: Icons.gear;
+                        title: "Block the Settings app";
+                        description: "While a block runs, Windows Settings cannot open.";
+                        Switch {
+                            checked <=> root.block-settings;
+                            enabled: !(root.service-locked && root.block-settings);
+                            toggled => { root.save-settings(); }
+                        }
+                    }
+                }
+                SettingSurface {
+                    SettingHeader {
+                        icon: Icons.shield;
+                        title: "Protection";
+                        description: "Lockdown restarts itself and cannot be stopped.";
+                        Switch {
+                            checked <=> root.protection-on;
+                            enabled: !(root.service-locked && root.protection-on);
+                            toggled => { root.save-settings(); }
+                        }
+                    }
+                }
+                SettingSurface {
+                    SettingHeader {
+                        icon: Icons.globe;
+                        title: "Chrome";
+                        description: "Lockdown blocks Chrome in every block, except the installs allowed here.";
+                    }
+                    for p[i] in root.chrome-paths: SettingSub {
+                        alignment: stretch;
+                        Text { text: p; font-size: 13px; color: Theme.text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                        Button { text: "Remove"; clicked => { root.remove-chrome(i); } }
+                    }
+                    SettingSub {
+                        alignment: stretch;
                         LineEdit {
+                            horizontal-stretch: 1;
                             text <=> root.chrome-path;
-                            placeholder-text: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+                            placeholder-text: "Path to chrome.exe";
                         }
                         if root.has-dialogs: Button {
                             text: "Browse…";
@@ -911,13 +997,51 @@ export component LockdownUI inherits Window {
                         }
                     }
                 }
-                Section {
-                    Heading { text: "Notifications"; }
-                    CheckBox { text: "When a block starts"; checked <=> root.notify-block-start; toggled => { root.save-settings(); } }
-                    CheckBox { text: "When a block ends"; checked <=> root.notify-block-end; toggled => { root.save-settings(); } }
-                    CheckBox { text: "When a break or an allowance starts"; checked <=> root.notify-break-start; toggled => { root.save-settings(); } }
-                    CheckBox { text: "When a break or an allowance ends"; checked <=> root.notify-break-end; toggled => { root.save-settings(); } }
-                    CheckBox { text: "When an app is blocked"; checked <=> root.notify-app-blocked; toggled => { root.save-settings(); } }
+                Rectangle { height: 20px; }
+                GroupHeader { text: "Notifications"; }
+                Rectangle { height: 4px; }
+                SettingSurface {
+                    SettingHeader {
+                        icon: Icons.bell;
+                        title: "Show a notice";
+                        description: "Turning a notice off never weakens a block.";
+                    }
+                    SettingSub {
+                        alignment: stretch;
+                        Text { text: "When a block starts"; font-size: 14px; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { checked <=> root.notify-block-start; toggled => { root.save-settings(); } }
+                    }
+                    SettingSub {
+                        alignment: stretch;
+                        Text { text: "When a block ends"; font-size: 14px; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { checked <=> root.notify-block-end; toggled => { root.save-settings(); } }
+                    }
+                    SettingSub {
+                        alignment: stretch;
+                        Text { text: "When a break or an allowance starts"; font-size: 14px; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { checked <=> root.notify-break-start; toggled => { root.save-settings(); } }
+                    }
+                    SettingSub {
+                        alignment: stretch;
+                        Text { text: "When a break or an allowance ends"; font-size: 14px; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { checked <=> root.notify-break-end; toggled => { root.save-settings(); } }
+                    }
+                    SettingSub {
+                        alignment: stretch;
+                        Text { text: "When an app is blocked"; font-size: 14px; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { checked <=> root.notify-app-blocked; toggled => { root.save-settings(); } }
+                    }
+                }
+                Rectangle { height: 20px; }
+                GroupHeader { text: "Time"; }
+                Rectangle { height: 4px; }
+                SettingSurface {
+                    SettingHeader {
+                        icon: Icons.clock;
+                        title: "Use the 24-hour clock";
+                        description: "Times show as 14:30 instead of 2:30 PM. All times are IST.";
+                        Switch { checked <=> root.use-24h; toggled => { root.save-settings(); } }
+                    }
                 }
                 Rectangle { vertical-stretch: 1; }
             }
@@ -1138,59 +1262,69 @@ export component LockdownUI inherits Window {
             }
         }
 
-        // ---- Block: one page, as Micromanager has it: the apps, how long, the breaks, and
-        // Start. Duration (2) and Breaks (3) open this page too.
+        // ---- New block: one page, as Micromanager has it, in the Windows 11 settings pattern:
+        // the apps, the duration, the breaks; Start sits in the bar under it. Duration (2) and
+        // Breaks (3) open this page too.
         if root.tab-index >= 2 && root.tab-index <= 4: ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
-                padding: 20px;
+                padding: 24px;
+                padding-top: 20px;
                 // A readable column: a wide window keeps the page at most 900 px wide.
-                padding-right: max(20px, root.width - 213px - 900px);
-                spacing: 14px;
+                padding-right: max(24px, root.width - 213px - 900px);
+                spacing: 4px;
                 PageTitle { text: "New block"; }
-                Muted { text: "Pick the apps, how long, and start. Times are IST."; }
+                Rectangle { height: 12px; }
 
-                // 1. The apps.
-                if root.lists.length == 0: Card {
-                    Heading { text: "Make your first list"; }
-                    FieldRow {
-                        label: "Name";
+                // No list yet: the first list's form.
+                if root.lists.length == 0: SettingSurface {
+                    SettingHeader {
+                        icon: Icons.list;
+                        title: "Make your first list";
+                        description: "A list holds the apps a block works on.";
+                    }
+                    SettingSub {
+                        alignment: stretch;
                         LineEdit {
+                            horizontal-stretch: 1;
                             text <=> root.new-list-name;
-                            placeholder-text: "for example Games, or Distractions";
+                            placeholder-text: "Name, for example Games";
                             accepted => { root.do-new-list(root.new-list-name, root.new-list-kind); }
                         }
                     }
-                    HorizontalLayout {
-                        spacing: 10px;
+                    SettingSub {
+                        alignment: stretch;
                         ChoiceCard {
                             title: "Block these apps";
-                            help: "The apps on the list cannot run. Every other app can.";
+                            help: "The apps on the list cannot run.";
                             selected: root.new-list-kind == 1;
                             picked => { root.new-list-kind = 1; }
                         }
                         ChoiceCard {
                             title: "Allow only these apps";
-                            help: "Only the apps on the list can run.";
+                            help: "Every other app is closed.";
                             selected: root.new-list-kind == 0;
                             picked => { root.new-list-kind = 0; }
                         }
                     }
-                    HorizontalLayout {
-                        alignment: end;
-                        AccentButton {
+                    SettingSub {
+                        Button {
                             text: "Make the list";
+                            primary: true;
                             clicked => { root.do-new-list(root.new-list-name, root.new-list-kind); }
                         }
                     }
                 }
-                if root.lists.length > 0: Card {
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Heading { text: "Apps"; vertical-alignment: center; }
-                        Rectangle { }
+
+                if root.lists.length > 0: GroupHeader { text: "Apps"; }
+                if root.lists.length > 0: Rectangle { height: 4px; }
+                if root.lists.length > 0: SettingSurface {
+                    SettingHeader {
+                        icon: Icons.list;
+                        title: "List";
+                        description: root.chosen-kind;
                         ComboBox {
-                            width: 220px;
+                            width: 200px;
                             model: root.start-names;
                             current-index <=> root.start-index;
                             selected => { root.start-picked(self.current-index); }
@@ -1200,23 +1334,21 @@ export component LockdownUI inherits Window {
                             clicked => { root.go(1); }
                         }
                     }
-                    Muted { text: root.chosen-kind; }
-                    if root.app-model.length == 0: Rectangle {
-                        height: 64px;
-                        border-radius: 8px;
-                        background: Theme.page;
-                        Text {
-                            text: "No apps yet. Press Add apps to pick them from this computer.";
-                            font-size: 13px;
-                            color: Theme.muted;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                }
+                if root.lists.length > 0: SettingSurface {
+                    SettingHeader {
+                        icon: Icons.grid;
+                        title: root.app-model.length == 0 ? "No apps on this list" : (root.app-model.length == 1 ? "1 app" : root.app-model.length + " apps");
+                        description: "Pick from the apps installed on this computer.";
+                        Button {
+                            text: "Add apps";
+                            clicked => { root.browse-app(); }
                         }
                     }
-                    for app[i] in root.app-model: HorizontalLayout {
-                        spacing: 10px;
+                    for app[i] in root.app-model: SettingSub {
+                        alignment: stretch;
                         height: 36px;
-                        VerticalLayout { alignment: center; AppIcon { icon: app.icon; initial: app.initial; size: 28px; } }
+                        VerticalLayout { alignment: center; AppIcon { icon: app.icon; initial: app.initial; size: 24px; } }
                         Text {
                             text: app.name;
                             font-size: 14px;
@@ -1226,7 +1358,7 @@ export component LockdownUI inherits Window {
                             horizontal-stretch: 1;
                         }
                         rm := TouchArea {
-                            width: 70px;
+                            width: 64px;
                             clicked => { root.remove-app(i); }
                             Text {
                                 text: "Remove";
@@ -1237,44 +1369,36 @@ export component LockdownUI inherits Window {
                             }
                         }
                     }
-                    HorizontalLayout {
-                        alignment: start;
-                        AccentButton {
-                            text: "Add apps";
-                            clicked => { root.browse-app(); }
-                        }
-                    }
                 }
 
-                // 2. How long.
-                Card {
-                    Heading { text: "Duration"; }
-                    HorizontalLayout {
-                        alignment: start;
+                Rectangle { height: 20px; }
+                GroupHeader { text: "Duration"; }
+                Rectangle { height: 4px; }
+                SettingSurface {
+                    SettingHeader {
+                        icon: Icons.clock;
+                        title: "Ends";
+                        description: root.start-until;
                         Segments {
-                            Pill { label: "For a time"; selected: root.start-end-kind == 0; clicked => { root.start-end-kind = 0; root.start-end-changed(0); } }
-                            Pill { label: "Until a date and time"; selected: root.start-end-kind == 1; clicked => { root.start-end-kind = 1; root.start-end-changed(1); } }
-                            Pill { label: "Until restart"; selected: root.start-end-kind == 2; clicked => { root.start-end-kind = 2; root.start-end-changed(2); } }
+                            Pill { label: "After a time"; selected: root.start-end-kind == 0; clicked => { root.start-end-kind = 0; root.start-end-changed(0); } }
+                            Pill { label: "At a time"; selected: root.start-end-kind == 1; clicked => { root.start-end-kind = 1; root.start-end-changed(1); } }
+                            Pill { label: "At restart"; selected: root.start-end-kind == 2; clicked => { root.start-end-kind = 2; root.start-end-changed(2); } }
                         }
                     }
-                    Rule { }
-                    if root.start-end-kind == 0: HorizontalLayout {
-                        alignment: start;
+                    if root.start-end-kind == 0: SettingSub {
                         Segments {
                             Pill { label: "5 min"; selected: root.preset-minutes == 5; clicked => { root.preset-picked(5); } }
                             Pill { label: "15 min"; selected: root.preset-minutes == 15; clicked => { root.preset-picked(15); } }
                             Pill { label: "30 min"; selected: root.preset-minutes == 30; clicked => { root.preset-picked(30); } }
-                            Pill { label: "1 hour"; selected: root.preset-minutes == 60; clicked => { root.preset-picked(60); } }
-                            Pill { label: "2 hours"; selected: root.preset-minutes == 120; clicked => { root.preset-picked(120); } }
-                            Pill { label: "4 hours"; selected: root.preset-minutes == 240; clicked => { root.preset-picked(240); } }
-                            Pill { label: "8 hours"; selected: root.preset-minutes == 480; clicked => { root.preset-picked(480); } }
+                            Pill { label: "1 h"; selected: root.preset-minutes == 60; clicked => { root.preset-picked(60); } }
+                            Pill { label: "2 h"; selected: root.preset-minutes == 120; clicked => { root.preset-picked(120); } }
+                            Pill { label: "4 h"; selected: root.preset-minutes == 240; clicked => { root.preset-picked(240); } }
+                            Pill { label: "8 h"; selected: root.preset-minutes == 480; clicked => { root.preset-picked(480); } }
                             Pill { label: "1 day"; selected: root.preset-minutes == 1440; clicked => { root.preset-picked(1440); } }
                         }
                     }
-                    if root.start-end-kind == 0: HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        Text { text: "Or exactly"; font-size: 13px; color: Theme.muted; vertical-alignment: center; }
+                    if root.start-end-kind == 0: SettingSub {
+                        Text { text: "Or exactly"; font-size: 14px; color: Theme.muted; vertical-alignment: center; }
                         LineEdit {
                             text <=> root.start-lasts-h;
                             width: 64px;
@@ -1290,9 +1414,7 @@ export component LockdownUI inherits Window {
                         }
                         Text { text: "min"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
                     }
-                    if root.start-end-kind == 1: HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
+                    if root.start-end-kind == 1: SettingSub {
                         LineEdit {
                             text <=> root.start-end-date;
                             width: 130px;
@@ -1310,24 +1432,23 @@ export component LockdownUI inherits Window {
                             edited => { root.start-end-time-changed(self.text); }
                         }
                     }
-                    if root.start-end-kind == 2: Muted { text: "The block holds until the computer restarts. A shutdown and a new start count as a restart."; }
                 }
 
-                // 3. Breaks.
-                Card {
-                    Heading { text: "Breaks"; }
-                    HorizontalLayout {
-                        alignment: start;
+                Rectangle { height: 20px; }
+                GroupHeader { text: "Breaks"; }
+                Rectangle { height: 4px; }
+                SettingSurface {
+                    SettingHeader {
+                        icon: Icons.cup;
+                        title: "Breaks";
+                        description: root.break-mode == 0 ? "The block holds from start to end." : (root.break-mode == 1 ? "A short break after every work span." : "Free minutes you spend from Status, in pieces.");
                         Segments {
-                            Pill { label: "No breaks"; selected: root.break-mode == 0; clicked => { root.break-mode = 0; root.break-mode-changed(0); } }
+                            Pill { label: "None"; selected: root.break-mode == 0; clicked => { root.break-mode = 0; root.break-mode-changed(0); } }
                             Pill { label: "Pomodoro"; selected: root.break-mode == 1; clicked => { root.break-mode = 1; root.break-mode-changed(1); } }
                             Pill { label: "Allowance"; selected: root.break-mode == 2; clicked => { root.break-mode = 2; root.break-mode-changed(2); } }
                         }
                     }
-                    if root.break-mode == 0: Muted { text: "The block holds from start to end."; }
-                    if root.break-mode == 1: HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
+                    if root.break-mode == 1: SettingSub {
                         Text { text: "Work"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
                         LineEdit {
                             text <=> root.work-min;
@@ -1342,18 +1463,16 @@ export component LockdownUI inherits Window {
                         }
                         Text { text: "min"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
                     }
-                    if root.break-mode == 2: HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
+                    if root.break-mode == 2: SettingSub {
                         LineEdit {
                             text <=> root.allowance-min;
                             width: 64px;
                             edited => { root.allowance-min-changed(self.text); }
                         }
-                        Text { text: "free minutes in the block. Use them from Status, in pieces."; font-size: 14px; color: Theme.text; vertical-alignment: center; }
+                        Text { text: "free minutes in the block"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
                     }
                 }
-
+                if root.start-warning != "": Rectangle { height: 12px; }
                 if root.start-warning != "": Banner { text: root.start-warning; }
                 Rectangle { vertical-stretch: 1; }
             }
