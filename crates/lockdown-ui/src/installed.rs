@@ -5,6 +5,8 @@
 //! Uninstall keys of the registry, the Store apps, and the apps that run now. Linux: the
 //! `.desktop` files of the desktop's app menu. The scan only finds files; the service still
 //! judges every list change.
+// Each system uses its own half of the parsers below; the tests run both halves everywhere.
+#![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
