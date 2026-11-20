@@ -751,7 +751,10 @@ mod windows {
                     .map(Arc::new);
                 found.push(FoundApp {
                     name: app.name,
-                    path: Path::new(&root).join(app.exe).to_string_lossy().into_owned(),
+                    path: Path::new(&root)
+                        .join(app.exe)
+                        .to_string_lossy()
+                        .into_owned(),
                     icon,
                 });
             }
