@@ -619,6 +619,8 @@ component SchedCell inherits Text {
 
 export component LockdownUI inherits Window {
     title: "Lockdown";
+    // Dark is Lockdown's look (owner, 20 Nov 2026): the std widgets and the Theme tokens follow.
+    init => { Palette.color-scheme = ColorScheme.dark; }
     icon: @image-url("assets/lockdown-icon.png");
     preferred-width: 980px;
     preferred-height: 600px;
