@@ -150,6 +150,20 @@ component Card inherits Rectangle {
     }
 }
 
+// A table: a header row and rows with hairlines between them, no gaps.
+component TableCard inherits Rectangle {
+    background: Theme.card;
+    border-color: Theme.line;
+    border-width: 1px;
+    border-radius: Theme.r-control;
+    clip: true;
+    vertical-stretch: 0;
+    VerticalLayout {
+        spacing: 0px;
+        @children
+    }
+}
+
 // A thin line between rows.
 component Rule inherits Rectangle {
     height: 1px;
@@ -1053,7 +1067,8 @@ export component LockdownUI inherits Window {
         // ---- Lists ----
         if root.tab-index == 1: HorizontalLayout {
             vertical-stretch: 1;
-            padding: 20px;
+            padding: 24px;
+            padding-top: 20px;
             spacing: 16px;
             // The left column: the lists and New list.
             VerticalLayout {
@@ -1485,18 +1500,17 @@ export component LockdownUI inherits Window {
         if root.tab-index == 5: ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
-                padding: 20px;
+                padding: 24px;
+                padding-top: 20px;
                 // A readable column: a wide window keeps the page at most 900 px wide.
-                padding-right: max(20px, root.width - 213px - 900px);
+                padding-right: max(24px, root.width - 213px - 900px);
                 spacing: 12px;
                 PageTitle { text: "Schedules"; }
                 Muted { text: "Blocks that start by themselves. Times are IST."; }
-                Card {
-                    pad: 0px;
+                TableCard {
                     Rectangle {
                         height: 36px;
-                        background: Theme.page;
-                        border-radius: 10px;
+                        background: Theme.subtle;
                         SchedCell { text: "List"; x: 12px; width: parent.width * 0.22 - 16px; font-weight: 600; }
                         SchedCell { text: "Starts"; x: parent.width * 0.22 + 6px; width: parent.width * 0.22 - 12px; font-weight: 600; }
                         SchedCell { text: "Ends"; x: parent.width * 0.44 + 6px; width: parent.width * 0.22 - 12px; font-weight: 600; }
