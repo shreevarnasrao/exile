@@ -1111,7 +1111,7 @@ export component LockdownUI inherits Window {
             ScrollView {
                 horizontal-stretch: 1;
                 VerticalLayout {
-                    spacing: 12px;
+                    spacing: 4px;
                     if root.new-list-open || root.lists.length == 0: Card {
                         Heading { text: "New list"; }
                         FieldRow {
@@ -1151,25 +1151,23 @@ export component LockdownUI inherits Window {
                             }
                         }
                     }
-                    if !root.new-list-open && root.lists.length > 0: Card {
-                        HorizontalLayout {
-                            spacing: 8px;
-                            VerticalLayout {
-                                Heading { text: root.chosen-name; }
-                                Muted { text: root.chosen-kind; }
-                            }
-                            Rectangle { }
+                    if !root.new-list-open && root.lists.length > 0: SettingSurface {
+                        SettingHeader {
+                            icon: Icons.list;
+                            title: root.chosen-name;
+                            description: root.chosen-kind;
                             Button {
                                 text: "Delete list";
                                 enabled: !root.service-locked;
                                 clicked => { root.delete-list(); }
                             }
                         }
-                        HorizontalLayout {
-                            spacing: 8px;
+                        SettingSub {
+                            alignment: stretch;
                             LineEdit {
+                                horizontal-stretch: 1;
                                 text <=> root.rename-text;
-                                placeholder-text: "new name";
+                                placeholder-text: "New name";
                                 accepted => { root.rename-list(root.rename-text); }
                             }
                             Button {
@@ -1178,53 +1176,44 @@ export component LockdownUI inherits Window {
                             }
                         }
                     }
-                    if !root.new-list-open && root.lists.length > 0: Card {
-                        Heading { text: "Apps on this list"; }
-                        if root.app-model.length == 0: Muted { text: "No app is on this list yet. Add one below."; }
-                        for app[i] in root.app-model: VerticalLayout {
-                            spacing: 6px;
-                            HorizontalLayout {
-                                spacing: 10px;
-                                min-height: 40px;
-                                VerticalLayout { alignment: center; AppIcon { icon: app.icon; initial: app.initial; size: 32px; } }
-                                VerticalLayout {
-                                    alignment: center;
-                                    horizontal-stretch: 1;
-                                    Text {
-                                        text: app.name;
-                                        font-size: 14px;
-                                        font-weight: 600;
-                                        color: Theme.text;
-                                        overflow: elide;
-                                    }
-                                    Text {
-                                        text: app.path;
-                                        font-size: 12px;
-                                        color: Theme.muted;
-                                        overflow: elide;
-                                    }
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    horizontal-stretch: 0;
-                                    Button {
-                                        text: "Remove";
-                                        clicked => { root.remove-app(i); }
-                                    }
-                                }
-                            }
-                            Rule { }
-                        }
-                        Heading { text: "Add an app"; }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            AccentButton {
+                    if !root.new-list-open && root.lists.length > 0: SettingSurface {
+                        SettingHeader {
+                            icon: Icons.grid;
+                            title: root.app-model.length == 0 ? "No apps on this list" : (root.app-model.length == 1 ? "1 app" : root.app-model.length + " apps");
+                            description: "Pick from the apps installed on this computer.";
+                            Button {
                                 text: "Add apps";
                                 clicked => { root.browse-app(); }
                             }
+                        }
+                        for app[i] in root.app-model: SettingSub {
+                            alignment: stretch;
+                            height: 44px;
+                            VerticalLayout { alignment: center; AppIcon { icon: app.icon; initial: app.initial; size: 24px; } }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                Text { text: app.name; font-size: 14px; color: Theme.text; overflow: elide; }
+                                Text { text: app.path; font-size: 12px; color: Theme.muted; overflow: elide; }
+                            }
+                            lrm := TouchArea {
+                                width: 64px;
+                                clicked => { root.remove-app(i); }
+                                Text {
+                                    text: "Remove";
+                                    font-size: 12px;
+                                    color: lrm.has-hover ? Theme.danger : Theme.muted;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        SettingSub {
+                            alignment: stretch;
                             LineEdit {
+                                horizontal-stretch: 1;
                                 text <=> root.exe-path;
-                                placeholder-text: "or type a name or path";
+                                placeholder-text: "Or type a name, for example notepad, or a full path";
                                 accepted => { root.add-by-name(root.exe-path); }
                             }
                             Button {
@@ -1232,35 +1221,25 @@ export component LockdownUI inherits Window {
                                 clicked => { root.add-by-name(root.exe-path); }
                             }
                         }
-                        if root.recent-apps.length > 0: HorizontalLayout {
-                            spacing: 8px;
-                            Text {
-                                text: "Recently opened";
-                                font-size: 14px;
-                                color: Theme.text;
-                                vertical-alignment: center;
-                            }
+                        if root.recent-apps.length > 0: SettingSub {
+                            alignment: stretch;
+                            Text { text: "Recently opened"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
                             ComboBox {
                                 horizontal-stretch: 1;
                                 model: root.recent-apps;
                                 selected => { root.recent-picked(self.current-index); }
                             }
                             Button {
-                                text: "Add this app";
+                                text: "Add";
                                 clicked => { root.add-recent-app(); }
                             }
                         }
                     }
-                    if !root.new-list-open && root.lists.length > 0: Card {
-                        Heading { text: "Share the list"; }
-                        Muted { text: "Save this list to a file, or load one."; }
-                        if !root.has-dialogs: LineEdit {
-                            text <=> root.io-path;
-                            placeholder-text: "path to the list file";
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
+                    if !root.new-list-open && root.lists.length > 0: SettingSurface {
+                        SettingHeader {
+                            icon: Icons.share;
+                            title: "Share the list";
+                            description: "Save this list to a file, or load one.";
                             Button {
                                 text: root.has-dialogs ? "Import…" : "Import";
                                 clicked => {
@@ -1272,6 +1251,14 @@ export component LockdownUI inherits Window {
                                 clicked => {
                                     if (root.has-dialogs) { root.browse-export(); } else { root.do-export(root.io-path); }
                                 }
+                            }
+                        }
+                        if !root.has-dialogs: SettingSub {
+                            alignment: stretch;
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                text <=> root.io-path;
+                                placeholder-text: "Path to the list file";
                             }
                         }
                     }
