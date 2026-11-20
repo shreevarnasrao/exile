@@ -18,36 +18,35 @@ A portable zip also exists. It needs `install-service.cmd`, run as administrator
 
 Without apt, use the AppImage: run it once with `--install-service` (it asks for your password) to install the service, then run it with no option to open Lockdown.
 
-On Linux, Lockdown closes a blocked app (a system service cannot minimize your windows). "Add app..." opens your desktop's file picker; without a desktop session, type the app's path instead.
+On Linux, Lockdown closes a blocked app (a system service cannot minimize your windows). **+ Add apps** lists the apps of your desktop's app menu. **Browse for a file…** opens your desktop's file picker; without a desktop session, type the app's path on the Lists page instead.
 
-## Make a block in four steps
+## Make a block
 
-The sidebar shows the four steps under "New block". The button at the bottom right of each step goes to the next one.
+Lockdown opens on **New block**. One page holds everything, from top to bottom. The bar at the bottom says what the block will do and holds **Start block** and **Test mode**.
 
-### 1. Lists
+### 1. Lists and apps
 
 A list is the set of apps a block works on.
 
-- **Block list**: these apps cannot run during the block. Everything else runs.
-- **Allow list**: only these apps run during the block. Everything else is closed. Windows itself keeps running.
+- **Block these apps** (a block list): these apps cannot run during the block. Everything else runs.
+- **Allow only these apps** (an allow list): only these apps run during the block. Everything else is closed. Windows itself keeps running.
 
-To make a list, press **New list**, type a name, pick Block list or Allow list, and press **Make the list**.
+The first time, the page asks for a name and the kind, then **Make the list**. Later, pick a list in the box at the top right of "1. Apps". **Edit lists** opens the Lists page, where you make, rename, delete, import and export lists.
 
-To add an app:
+To add apps, press **+ Add apps**. Lockdown shows the apps installed on this computer: the Start menu apps, the Store apps, and the apps that run now.
 
-- press **Add app...** and pick its `.exe`, or
-- type its name (for example `notepad`) or its full path and press **Add**.
+1. Type part of a name in the search box, for example `t3` or `steam`.
+2. Tick each app you want. Apps already on the list show "On the list".
+3. Press **Add**.
+
+An app that is not in the list: press **Browse for a file…** and pick its `.exe`. On the Lists page you can also type a name (for example `notepad`) or a full path and press **Add**.
 
 Lockdown remembers each app by its path, its file details and a fingerprint of the file. A renamed or moved copy of a blocked game is still blocked.
 
-**Import...** and **Export...** load or save a list as a file.
+### 2. How long
 
-### 2. Duration
-
-How long the block lasts:
-
-- **Timer**: a length from now. Pick 5 min to 1 day, or type hours and minutes.
-- **This date and time**: until a set moment.
+- **For a time**: pick 5 min to 1 day, or type hours and minutes.
+- **Until a date and time**: until a set moment.
 - **Until restart**: until the computer restarts.
 
 All times are India time (IST).
@@ -62,12 +61,10 @@ Free time inside a block. A break never moves the end of the block.
 
 ### 4. Start
 
-Start shows what will happen: the apps, the end time and the breaks.
-
 - **Start block** asks you to confirm, then starts the block. You cannot stop it.
 - **Test mode** runs the same list for 5 to 10 minutes. You can end a test at any time from Status with **End test**. Use it to check a new list.
 
-If the list has no apps, Start warns you first. An empty allow list means only Windows itself can run.
+If the list has no apps, the page warns you first. An empty allow list means only Windows itself can run.
 
 ## Status
 
@@ -84,17 +81,20 @@ The box at the bottom of the sidebar shows the state at a glance: **Not locked**
 
 ## Schedules
 
-A schedule starts a block by itself. Pick the list, the start date and time, the end, and a repeat (none, every day, or chosen weekdays, up to a last date). Breaks and allowance come from the Breaks page. One repeat lasts at most 24 hours.
+A schedule starts a block by itself. Pick the list, the start date and time, the end, and a repeat (none, every day, or chosen weekdays, up to a last date). Breaks and allowance come from the New block page. One repeat lasts at most 24 hours.
 
 A saved schedule cannot be removed. It counts as a block that is "scheduled", so the lock rules below apply from the moment you save it.
 
 ## Settings
 
-- **Use the 24-hour clock.**
-- **Block Task Manager while a block runs** and **Block the Settings app while a block runs**.
-- **Protection on**: Lockdown restarts itself and cannot be stopped.
+Each setting is one row with a switch or a box on the right. A change works at once.
+
+- **What happens to a blocked app**: Minimize hides its window; Close ends it.
+- **Block Task Manager** and **Block the Settings app** while a block runs.
+- **Protection**: Lockdown restarts itself and cannot be stopped.
 - **Chrome**: Lockdown blocks Chrome during every block, except the Chrome installs you allow here.
-- **Notifications**: a notice when a block starts or ends, when a break or allowance starts or ends, and when an app is blocked. Turning a notice off does not weaken the block.
+- **Notifications**: a switch each for a block that starts, a block that ends, a break or allowance that starts, one that ends, and an app that is blocked. Turning a notice off does not weaken the block.
+- **Use the 24-hour clock.**
 
 While a block is active or scheduled, a change that makes Lockdown weaker waits until every block has ended. A change that makes it stricter works at once.
 

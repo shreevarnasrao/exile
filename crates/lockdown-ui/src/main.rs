@@ -8,13 +8,20 @@
 
 mod backend;
 mod dialogs;
+mod icons;
+mod installed;
 mod notices;
 mod resolve;
 mod vm;
 
 slint::include_modules!();
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{
+    cell::RefCell,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 
 use lockdown_core::model::{
     AppEntry, AppList, BlockAction, Breaks, EndRule, ListKind, Repeat, Schedule, Settings, State,
@@ -50,6 +57,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match a.as_str() {
             "--fake" => fake = true,
             "--background" => background = true,
+            // The apps Add apps would show, one `name<TAB>path` line each, then the end.
+            "--list-apps" => {
+                for a in installed::scan() {
+                    println!("{}\t{}", a.name, a.path);
+                }
+                return Ok(());
+            }
             "--screenshot" => {
                 let Some(dir) = args.next() else {
                     return Err("--screenshot needs a directory".into());
@@ -76,7 +90,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Rc::new(RefCell::new(AppVM::new(backend, state)));
     app.borrow_mut().os_notices = notices::claim_os_notices();
     {
-        // The window opens on Status while a block runs, else on its first step.
+        // The window opens on Status while a block runs, else on New block.
         let mut vm = app.borrow_mut();
         vm.refresh();
         vm.follow_last_block();
@@ -84,18 +98,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .status
             .as_ref()
             .is_some_and(|st| !st.enforcing_ids.is_empty() || !st.in_break_ids.is_empty());
-        let tab = if running {
-            6
-        } else if vm.state.lists.is_empty() {
-            1
-        } else {
-            4
-        };
+        // New block is one page; with no list yet it starts with the first list's form.
+        let tab = if running { 6 } else { 4 };
         vm.open_tab(tab);
+    }
+    // The installed apps for the Add apps picker: found once, off the window's thread, so the
+    // window opens at once and the list is ready by the time the user asks for it.
+    let found: Arc<Mutex<Option<Vec<installed::FoundApp>>>> = Arc::new(Mutex::new(None));
+    if fake {
+        app.borrow_mut().installed = Some(demo_apps());
+    } else {
+        let found = found.clone();
+        std::thread::spawn(move || {
+            let apps = installed::scan();
+            if let Ok(mut f) = found.lock() {
+                *f = Some(apps);
+            }
+        });
     }
     let ui = LockdownUI::new()?;
     store(&app, &ui);
     wire(&app, &ui);
+    let scan_timer = slint::Timer::default();
+    {
+        let app = app.clone();
+        let ui_weak = ui.as_weak();
+        scan_timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(250),
+            move || {
+                let Some(apps) = found.lock().ok().and_then(|mut f| f.take()) else {
+                    return;
+                };
+                let Some(ui) = ui_weak.upgrade() else { return };
+                if let Ok(mut vm) = app.try_borrow_mut() {
+                    vm.installed = Some(apps);
+                } else if let Ok(mut f) = found.lock() {
+                    // The window is busy: try again on the next tick.
+                    *f = Some(apps);
+                    return;
+                }
+                store(&app, &ui);
+            },
+        );
+    }
     // The 2 s poll (R14, R37): a new status becomes notices and a fresh Status tab. The map is
     // the only place that sends GetStatus by itself (R34, R42).
     let timer = slint::Timer::default();
@@ -165,6 +211,7 @@ fn run_screenshots(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Erro
     // AppVM::new copies the demo state into the fake, so the poll answers with the demo data
     // and the Status tab shows the running block, the schedule, and the frozen app.
     let app: App = Rc::new(RefCell::new(AppVM::new(backend, demo_state())));
+    app.borrow_mut().installed = Some(demo_apps());
     // The weekday checkboxes of the repeat picker sit open in the Schedules shot (R46).
     app.borrow_mut().set_repeat_kind(2);
     let ui = LockdownUI::new()?;
@@ -205,6 +252,26 @@ fn run_screenshots(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Erro
                         break;
                     }
                 }
+                // The Add apps picker, open on the Block page with two apps ticked.
+                if failure.borrow().is_none() {
+                    {
+                        let mut vm = app.borrow_mut();
+                        vm.open_tab(4);
+                        vm.open_picker();
+                        vm.toggle_pick(1);
+                        vm.toggle_pick(5);
+                    }
+                    store(&app, &ui);
+                    let file = dir.join("07-add-apps.png");
+                    let saved = ui
+                        .window()
+                        .take_snapshot()
+                        .map_err(|e| e.to_string())
+                        .and_then(|shot| write_png(&file, &shot).map_err(|e| e.to_string()));
+                    if let Err(e) = saved {
+                        *failure.borrow_mut() = Some(format!("{}: {e}", file.display()));
+                    }
+                }
                 let _ = ui.hide();
             },
         );
@@ -235,6 +302,46 @@ fn now_millis() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// The installed apps of `--fake` and the screenshots: no scan of the real computer.
+fn demo_apps() -> Vec<installed::FoundApp> {
+    [
+        (
+            "Discord",
+            r"C:\Users\me\AppData\Local\Discord\app-1.0\Discord.exe",
+        ),
+        (
+            "Google Chrome",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        ),
+        ("Notepad", r"C:\Windows\System32\notepad.exe"),
+        (
+            "Spotify",
+            r"C:\Users\me\AppData\Roaming\Spotify\Spotify.exe",
+        ),
+        ("Steam", r"C:\Program Files (x86)\Steam\steam.exe"),
+        (
+            "T3 Code",
+            r"C:\Users\me\AppData\Local\Programs\T3 Code\T3 Code.exe",
+        ),
+        (
+            "Visual Studio Code",
+            r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+        ),
+        ("VLC media player", r"C:\Program Files\VideoLAN\VLC\vlc.exe"),
+        (
+            "WhatsApp",
+            r"C:\Program Files\WindowsApps\WhatsApp\WhatsApp.exe",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, path)| installed::FoundApp {
+        name: name.into(),
+        path: path.into(),
+        icon: None,
+    })
+    .collect()
 }
 
 /// The demo data of `--fake`, and of the screenshots (T16B 8): two lists, a running block, a
@@ -362,6 +469,53 @@ fn action_from(i: i32) -> BlockAction {
     }
 }
 
+thread_local! {
+    // The app icons as window images, by program file, so each icon is read and copied once.
+    static ICONS: RefCell<std::collections::HashMap<String, slint::Image>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// The icon of the program file `path`: the one the scan read, else the file's own (Windows),
+/// else an empty image, and the row shows the app's first letter.
+fn app_image(vm: &AppVM, path: &str, icon: Option<&icons::Icon>) -> slint::Image {
+    let key = if cfg!(windows) {
+        path.to_lowercase()
+    } else {
+        path.to_string()
+    };
+    if let Some(img) = ICONS.with(|c| c.borrow().get(&key).cloned()) {
+        return img;
+    }
+    let found = icon
+        .cloned()
+        .or_else(|| {
+            vm.installed.as_ref().and_then(|apps| {
+                apps.iter()
+                    .find(|a| {
+                        if cfg!(windows) {
+                            a.path.eq_ignore_ascii_case(path)
+                        } else {
+                            a.path == path
+                        }
+                    })
+                    .and_then(|a| a.icon.as_deref().cloned())
+            })
+        })
+        .or_else(|| icons::of_file(path));
+    let img = found
+        .map(|i| {
+            slint::Image::from_rgba8(
+                slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&i.rgba, i.w, i.h),
+            )
+        })
+        .unwrap_or_default();
+    // No icon before the scan ends may still come from the scan, so only then is it final.
+    if img.size().width > 0 || vm.installed.is_some() {
+        ICONS.with(|c| c.borrow_mut().insert(key, img.clone()));
+    }
+    img
+}
+
 /// The one-way store: view-model into the window, after every change. A time goes through `ist`
 /// (R13) only when it exists.
 fn store(app: &App, ui: &LockdownUI) {
@@ -454,11 +608,38 @@ fn store(app: &App, ui: &LockdownUI) {
                         .unwrap_or_default()
                         .into(),
                     name: label.into(),
+                    icon: app_image(&vm, &e.path, None),
                     path: e.path.clone().into(),
                 }
             })
             .collect::<Vec<AppRow>>(),
     ))));
+    // The Add apps picker: the installed apps that match the search, and the ticked count.
+    ui.set_picker_open(vm.picker_open);
+    ui.set_picker_loading(vm.installed.is_none());
+    ui.set_picker_query(vm.picker_query.clone().into());
+    ui.set_picker_ticked(vm.picker_ticked.len() as i32);
+    if vm.picker_open {
+        ui.set_picker_rows(ModelRc::from(Rc::new(VecModel::from(
+            vm.picker_rows()
+                .into_iter()
+                .map(|r| PickRow {
+                    initial: r
+                        .name
+                        .chars()
+                        .next()
+                        .map(|c| c.to_uppercase().to_string())
+                        .unwrap_or_default()
+                        .into(),
+                    icon: app_image(&vm, &r.path, r.icon.as_deref()),
+                    name: r.name.into(),
+                    path: r.path.into(),
+                    ticked: r.ticked,
+                    on_list: r.on_list,
+                })
+                .collect::<Vec<PickRow>>(),
+        ))));
+    }
     // The recent apps of the last session as the picker's rows (R3, issue 6 of UX round 2).
     ui.set_recent_apps(ModelRc::from(Rc::new(VecModel::from(
         vm.recent_labels()
@@ -935,8 +1116,19 @@ fn wire(app: &App, ui: &LockdownUI) {
             ui.set_exe_path("".into());
         }
     }));
-    ui.on_browse_app(on0(app, ui, |vm, _ui| {
+    ui.on_browse_app(on0(app, ui, |vm, _ui| vm.open_picker()));
+    ui.on_picker_close(on0(app, ui, |vm, _ui| vm.close_picker()));
+    ui.on_picker_search(on1_str(app, ui, |vm, _ui, q| {
+        vm.set_picker_query(q.to_string())
+    }));
+    ui.on_picker_toggle(on1_i32(app, ui, |vm, _ui, i| {
+        vm.toggle_pick(i.clamp(0, 100_000) as usize)
+    }));
+    ui.on_picker_add(on0(app, ui, |vm, _ui| vm.add_picked()));
+    // The picker's way out for a program it did not find: the system's file dialog.
+    ui.on_picker_browse(on0(app, ui, |vm, _ui| {
         if let Some(p) = dialogs::pick_app("Add an app to the list") {
+            vm.close_picker();
             vm.add_exe_path(&p);
         }
     }));

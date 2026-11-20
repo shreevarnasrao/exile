@@ -19,6 +19,7 @@ use lockdown_core::{
 };
 
 use crate::backend::{Backend, FakeBackend};
+use crate::installed::FoundApp;
 use crate::notices::notices;
 
 /// One IST day in milliseconds.
@@ -94,12 +95,10 @@ pub fn tab_titles() -> [&'static str; 7] {
 }
 
 /// The tab the window opens on (R50): Start when a list exists, else Lists.
-pub fn initial_tab(state: &State) -> Tab {
-    if state.lists.is_empty() {
-        Tab::Lists
-    } else {
-        Tab::Start
-    }
+/// New block holds the apps, the duration, the breaks and Start on one page, and with no
+/// list yet it shows the first list's form, so the window always opens there.
+pub fn initial_tab(_state: &State) -> Tab {
+    Tab::Start
 }
 
 /// Minutes: a whole count from 1 to 120.
@@ -315,7 +314,25 @@ pub struct AppVM {
     pub message: Option<String>,
     /// True when this process shows the OS notifications (notices::claim_os_notices).
     pub os_notices: bool,
+    /// The apps installed on this computer, for the Add apps picker; `None` while the scan
+    /// still runs.
+    pub installed: Option<Vec<FoundApp>>,
+    /// The Add apps picker: open or not, its search text, and the ticked program files.
+    pub picker_open: bool,
+    pub picker_query: String,
+    pub picker_ticked: Vec<String>,
     pending: Option<Request>,
+}
+
+/// One row of the Add apps picker: the app, whether it is ticked, and whether the chosen
+/// list already holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickRow {
+    pub name: String,
+    pub path: String,
+    pub icon: Option<std::sync::Arc<crate::icons::Icon>>,
+    pub ticked: bool,
+    pub on_list: bool,
 }
 
 impl AppVM {
@@ -430,6 +447,10 @@ impl AppVM {
             enforcing_apps: Vec::new(),
             message: None,
             os_notices: false,
+            installed: None,
+            picker_open: false,
+            picker_query: String::new(),
+            picker_ticked: Vec::new(),
             pending: None,
         }
     }
@@ -819,6 +840,113 @@ impl AppVM {
         self.change_list(|l| l.apps.push(entry));
     }
 
+    // ---- The Add apps picker ----
+
+    /// Open the picker on the chosen list, with nothing ticked and no search.
+    pub fn open_picker(&mut self) {
+        if self.selected_list().is_none() {
+            self.message = Some("Make a list first".to_string());
+            return;
+        }
+        self.picker_open = true;
+        self.picker_query.clear();
+        self.picker_ticked.clear();
+    }
+
+    pub fn close_picker(&mut self) {
+        self.picker_open = false;
+        self.picker_ticked.clear();
+    }
+
+    pub fn set_picker_query(&mut self, q: String) {
+        self.picker_query = q;
+    }
+
+    fn same_path(a: &str, b: &str) -> bool {
+        if cfg!(windows) {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    }
+
+    /// The rows the picker shows now: the installed apps that match the search.
+    pub fn picker_rows(&self) -> Vec<PickRow> {
+        let Some(apps) = &self.installed else {
+            return Vec::new();
+        };
+        let on: Vec<&str> = self
+            .selected_list()
+            .map(|l| l.apps.iter().map(|a| a.path.as_str()).collect())
+            .unwrap_or_default();
+        crate::installed::filter(apps, &self.picker_query)
+            .into_iter()
+            .map(|a| PickRow {
+                name: a.name.clone(),
+                path: a.path.clone(),
+                icon: a.icon.clone(),
+                ticked: self
+                    .picker_ticked
+                    .iter()
+                    .any(|t| Self::same_path(t, &a.path)),
+                on_list: on.iter().any(|p| Self::same_path(p, &a.path)),
+            })
+            .collect()
+    }
+
+    /// Tick or untick row `i` of the rows shown now. A row already on the list stays as it is.
+    pub fn toggle_pick(&mut self, i: usize) {
+        let Some(row) = self.picker_rows().into_iter().nth(i) else {
+            return;
+        };
+        if row.on_list {
+            return;
+        }
+        if row.ticked {
+            self.picker_ticked
+                .retain(|t| !Self::same_path(t, &row.path));
+        } else {
+            self.picker_ticked.push(row.path);
+        }
+    }
+
+    /// The ticked apps join the chosen list in one change, and the picker closes. A file that
+    /// cannot be read is left out and named.
+    pub fn add_picked(&mut self) {
+        if self.picker_ticked.is_empty() {
+            self.message = Some("Tick the apps to add first".to_string());
+            return;
+        }
+        self.message = None;
+        let mut entries = Vec::new();
+        let mut bad = Vec::new();
+        for p in &self.picker_ticked {
+            match lockdown_client::app_entry(p) {
+                Ok(e) => entries.push(e),
+                Err(_) => bad.push(p.rsplit(['\\', '/']).next().unwrap_or(p).to_string()),
+            }
+        }
+        let n = entries.len();
+        if n > 0 {
+            self.change_list(|l| {
+                for e in entries {
+                    if !l.apps.iter().any(|a| Self::same_path(&a.path, &e.path)) {
+                        l.apps.push(e);
+                    }
+                }
+            });
+        }
+        if self.message.is_none() {
+            self.message = Some(if bad.is_empty() {
+                format!("Added {n} app{}", if n == 1 { "" } else { "s" })
+            } else {
+                format!("Added {n}. Cannot read: {}", bad.join(", "))
+            });
+        }
+        self.picker_open = false;
+        self.picker_ticked.clear();
+    }
+
     /// R5: import a list from a file. A bad file shows a note and does not change the saved list.
     pub fn import_from(&mut self, path: &str) {
         let text = match std::fs::read_to_string(path) {
@@ -1043,7 +1171,7 @@ impl AppVM {
                 format!("Only these apps can run ({})", l.name)
             }
             Some(l) => format!("These apps are blocked ({})", l.name),
-            None => "Make a list first, on the Lists page.".to_string(),
+            None => "Make a list first.".to_string(),
         }
     }
 
@@ -1052,11 +1180,11 @@ impl AppVM {
     pub fn start_warning(&self) -> String {
         match self.state.lists.get(self.start_index) {
             Some(l) if l.kind == ListKind::Allow && l.apps.is_empty() => format!(
-                "{} has no apps. During the block only Windows itself can run: add the apps you need on the Lists page first.",
+                "{} has no apps. During the block only Windows itself can run: add the apps you need first.",
                 l.name
             ),
             Some(l) if l.kind == ListKind::Block && l.apps.is_empty() => format!(
-                "{} has no apps, so the block closes nothing but Chrome. Add apps on the Lists page first.",
+                "{} has no apps, so the block closes nothing but Chrome. Add apps first.",
                 l.name
             ),
             _ => String::new(),
@@ -1089,7 +1217,7 @@ impl AppVM {
                     "Until {}.",
                     friendly(ist::from_ist(y, mo, d, h, mi), now, use_24h)
                 ),
-                _ => "Pick the end date and time on the Duration page.".to_string(),
+                _ => "Pick the end date and time.".to_string(),
             },
             _ => match self.start_lasts_minutes() {
                 Some(m) => format!(
@@ -1097,7 +1225,7 @@ impl AppVM {
                     length_words(m),
                     friendly(now + i64::from(m) * 60_000, now, use_24h)
                 ),
-                None => "Pick the length on the Duration page.".to_string(),
+                None => "Pick the length.".to_string(),
             },
         }
     }
@@ -1281,6 +1409,8 @@ impl AppVM {
             return;
         }
         self.start_index = (i.clamp(0, 128) as usize).min(self.state.lists.len() - 1);
+        // One chosen list: the Block page's pick is also the list that Add apps changes.
+        self.list_index = self.start_index;
     }
 
     // The Ends row of the Start tab (issue 1 of UX round 3): the same three choices the
@@ -1832,9 +1962,9 @@ mod tests {
                 "Status"
             ]
         );
-        // The window opens on Start when a list exists (R50), else on Lists.
+        // The window opens on New block (the Start tab), which also makes the first list.
         assert_eq!(initial_tab(&state_one_list()), Tab::Start);
-        assert_eq!(initial_tab(&State::default()), Tab::Lists);
+        assert_eq!(initial_tab(&State::default()), Tab::Start);
         let vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
         assert_eq!(vm.tab, Tab::Start);
         assert_eq!(vm.selected_list().map(|l| l.apps.len()), Some(0));
@@ -3133,5 +3263,125 @@ mod tests {
             })
             .count();
         assert_eq!(cancels, 1);
+    }
+
+    fn sent_lists(vm: &mut AppVM) -> Vec<AppList> {
+        let fake = vm
+            .backend
+            .as_any_mut()
+            .downcast_ref::<FakeBackend>()
+            .unwrap();
+        fake.sent
+            .iter()
+            .filter_map(|r| match r {
+                Request::Change {
+                    change: Change::UpdateList { list },
+                } => Some(list.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ux_add_apps_ticks_installed_apps_and_saves_them_in_one_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |n: &str| {
+            let p = dir.path().join(n);
+            std::fs::write(&p, n.as_bytes()).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let (t3, steam, chrome) = (file("T3 Code.exe"), file("steam.exe"), file("chrome.exe"));
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        vm.installed = Some(vec![
+            FoundApp {
+                name: "Google Chrome".into(),
+                path: chrome.clone(),
+                icon: None,
+            },
+            FoundApp {
+                name: "Steam".into(),
+                path: steam.clone(),
+                icon: None,
+            },
+            FoundApp {
+                name: "T3 Code".into(),
+                path: t3.clone(),
+                icon: None,
+            },
+        ]);
+        vm.open_picker();
+        assert!(vm.picker_open);
+        assert_eq!(vm.picker_rows().len(), 3);
+        // The search finds T3 Code by part of its name, in any case.
+        vm.set_picker_query("t3".into());
+        let rows = vm.picker_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "T3 Code");
+        vm.toggle_pick(0);
+        assert!(vm.picker_rows()[0].ticked);
+        // A tick stays while the search changes.
+        vm.set_picker_query(String::new());
+        vm.toggle_pick(1);
+        assert_eq!(vm.picker_ticked.len(), 2);
+        vm.add_picked();
+        assert!(!vm.picker_open);
+        let sent = sent_lists(&mut vm);
+        assert_eq!(sent.len(), 1, "one change for all the ticked apps");
+        let paths: Vec<&str> = sent[0].apps.iter().map(|a| a.path.as_str()).collect();
+        assert_eq!(paths, vec![t3.as_str(), steam.as_str()]);
+        assert!(sent[0].apps.iter().all(|a| a.sha256.is_some()));
+        assert_eq!(vm.message.as_deref(), Some("Added 2 apps"));
+    }
+
+    #[test]
+    fn ux_add_apps_marks_the_apps_already_on_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("game.exe");
+        std::fs::write(&p, b"game").unwrap();
+        let path = p.to_string_lossy().into_owned();
+        let mut state = state_one_list();
+        state.lists[0]
+            .apps
+            .push(lockdown_client::app_entry(&path).unwrap());
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state);
+        vm.installed = Some(vec![FoundApp {
+            name: "Game".into(),
+            path,
+            icon: None,
+        }]);
+        vm.open_picker();
+        assert!(vm.picker_rows()[0].on_list);
+        // Ticking it does nothing, and Add with no tick says what to do and sends nothing.
+        vm.toggle_pick(0);
+        assert!(vm.picker_ticked.is_empty());
+        vm.add_picked();
+        assert_eq!(vm.message.as_deref(), Some("Tick the apps to add first"));
+        assert!(sent_lists(&mut vm).is_empty());
+        assert!(vm.picker_open, "the picker stays open to tick an app");
+    }
+
+    #[test]
+    fn ux_add_apps_needs_a_list_and_waits_for_the_scan() {
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), State::default());
+        vm.open_picker();
+        assert!(!vm.picker_open);
+        assert_eq!(vm.message.as_deref(), Some("Make a list first"));
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        vm.open_picker();
+        assert!(vm.picker_open);
+        assert!(vm.installed.is_none());
+        assert!(vm.picker_rows().is_empty(), "no rows until the scan ends");
+    }
+
+    #[test]
+    fn ux_the_block_page_list_is_the_list_add_apps_changes() {
+        let mut state = state_one_list();
+        let mut second = state.lists[0].clone();
+        second.id = "l2".into();
+        second.name = "Games".into();
+        state.lists.push(second);
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state);
+        vm.set_start_list(1);
+        assert_eq!(vm.selected_list().map(|l| l.name.as_str()), Some("Games"));
     }
 }
