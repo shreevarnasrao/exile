@@ -1,8 +1,9 @@
 //! The apps installed on this computer, for the "Add apps" picker: the user ticks apps from a
 //! list instead of looking for an .exe file.
 //!
-//! Windows: the Start menu shortcuts (for every user and for this user), the App Paths and
-//! Uninstall keys of the registry, the Store apps, and the apps that run now. Linux: the
+//! Windows: the Start menu and desktop shortcuts (for every user and for this user), the Store
+//! apps the Start menu lists, the Uninstall keys of the registry, and the apps that show a
+//! window now. Linux: the
 //! `.desktop` files of the desktop's app menu. The scan only finds files; the service still
 //! judges every list change.
 // Each system uses its own half of the parsers below; the tests run both halves everywhere.
@@ -39,10 +40,11 @@ pub fn scan() -> Vec<FoundApp> {
     apps
 }
 
-/// Drop junk rows and repeats: one row per file (the first name wins, so a scan adds its
-/// best sources first), only files that exist, sorted by name.
+/// Drop junk rows and repeats: one row per file and one per name (the first wins, so a scan
+/// adds its best sources first), only files that exist, sorted by name.
 pub fn tidy(found: Vec<FoundApp>) -> Vec<FoundApp> {
     let mut seen: HashMap<String, ()> = HashMap::new();
+    let mut names: HashMap<String, ()> = HashMap::new();
     let mut out = Vec::new();
     for app in found {
         let key = if cfg!(windows) {
@@ -50,13 +52,19 @@ pub fn tidy(found: Vec<FoundApp>) -> Vec<FoundApp> {
         } else {
             app.path.clone()
         };
-        if app.name.trim().is_empty() || is_junk(&app.name, &app.path) || seen.contains_key(&key) {
+        let name_key = app.name.trim().to_lowercase();
+        if name_key.is_empty()
+            || is_junk(&app.name, &app.path)
+            || seen.contains_key(&key)
+            || names.contains_key(&name_key)
+        {
             continue;
         }
         if !Path::new(&app.path).is_file() {
             continue;
         }
         seen.insert(key, ());
+        names.insert(name_key, ());
         out.push(app);
     }
     out.sort_by_key(|a| a.name.to_lowercase());
@@ -70,6 +78,9 @@ pub fn is_junk(name: &str, path: &str) -> bool {
     let words = [
         "uninstall",
         "uninst",
+        "updater",
+        "redistributable",
+        "runtime",
         "unins0",
         "remove ",
         "setup",
@@ -290,15 +301,25 @@ fn attr(tag: &str, name: &str) -> Option<String> {
         let v = start + key.len();
         if ok {
             let end = tag[v..].find('"')?;
-            return Some(tag[v..v + end].to_string());
+            return Some(unescape(&tag[v..v + end]));
         }
         from = v;
     }
     None
 }
 
+/// XML text with its five named characters written out.
+fn unescape(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
 /// The apps of one Store package: `(display name, exe relative to the package folder)`.
-/// Names that point at a resource (`ms-resource:`) fall back to `fallback`.
+/// Names that point at a resource (`ms-resource:`) fall back to `fallback`. Programs the Start
+/// menu does not list (`AppListEntry="none"`: helpers, updaters, background parts) are left out.
 pub fn manifest_apps(xml: &str, fallback: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut rest = xml;
@@ -308,10 +329,13 @@ pub fn manifest_apps(xml: &str, fallback: &str) -> Vec<(String, String)> {
         let app = &body[..end];
         let tag_end = app.find('>').unwrap_or(app.len());
         if let Some(exe) = attr(&app[..tag_end], "Executable") {
-            if exe.to_lowercase().ends_with(".exe") && !exe.contains('$') {
-                let name = app
-                    .find("VisualElements")
-                    .and_then(|v| attr(&app[v..], "DisplayName"))
+            let visual = app.find("VisualElements").map(|v| &app[v..]);
+            let listed = visual
+                .and_then(|v| attr(v, "AppListEntry"))
+                .is_none_or(|e| !e.eq_ignore_ascii_case("none"));
+            if listed && exe.to_lowercase().ends_with(".exe") && !exe.contains('$') {
+                let name = visual
+                    .and_then(|v| attr(v, "DisplayName"))
                     .filter(|n| !n.starts_with("ms-resource:") && !n.is_empty())
                     .unwrap_or_else(|| fallback.to_string());
                 out.push((name, exe.replace('/', "\\")));
@@ -484,8 +508,13 @@ mod windows {
         HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, RRF_RT_REG_EXPAND_SZ,
         RRF_RT_REG_SZ,
     };
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible,
+        GW_OWNER,
     };
 
     fn wide(s: &str) -> Vec<u16> {
@@ -527,7 +556,6 @@ mod windows {
         }
         store_apps(found);
         uninstall_keys(found);
-        app_paths(found);
         running(found);
     }
 
@@ -635,31 +663,6 @@ mod windows {
         }
     }
 
-    fn app_paths(found: &mut Vec<FoundApp>) {
-        let path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
-        for (root, view) in [
-            (HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY),
-            (HKEY_CURRENT_USER, 0),
-        ] {
-            let Some(k) = open(root, path, view) else {
-                continue;
-            };
-            for sub in subkeys(&k) {
-                if let Some(exe) = value(&k, &sub, None).and_then(|v| exe_of(&v)) {
-                    let name = sub
-                        .trim_end_matches(".exe")
-                        .trim_end_matches(".EXE")
-                        .to_string();
-                    found.push(FoundApp {
-                        name,
-                        path: exe,
-                        icon: None,
-                    });
-                }
-            }
-        }
-    }
-
     /// The Store apps of this user: each package folder holds an AppxManifest.xml that names
     /// its programs. The WindowsApps folder cannot be listed, but its packages can be read.
     fn store_apps(found: &mut Vec<FoundApp>) {
@@ -692,8 +695,35 @@ mod windows {
         }
     }
 
-    /// The programs that run now, outside the Windows folder.
+    /// The processes that show a window on the taskbar now: a visible, titled window that
+    /// no other window owns. Background services and helpers show none.
+    fn window_pids() -> std::collections::HashSet<u32> {
+        unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> i32 {
+            // SAFETY: lp is the set passed to EnumWindows below, alive for the whole call.
+            let set = unsafe { &mut *(lp as *mut std::collections::HashSet<u32>) };
+            // SAFETY: hwnd comes from EnumWindows.
+            let shown = unsafe {
+                IsWindowVisible(hwnd) != 0
+                    && GetWindowTextLengthW(hwnd) > 0
+                    && GetWindow(hwnd, GW_OWNER).is_null()
+            };
+            if shown {
+                let mut pid = 0u32;
+                // SAFETY: pid receives the window's process id.
+                unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+                set.insert(pid);
+            }
+            1
+        }
+        let mut set = std::collections::HashSet::new();
+        // SAFETY: the callback only uses the set, which outlives this call.
+        unsafe { EnumWindows(Some(each), &mut set as *mut _ as LPARAM) };
+        set
+    }
+
+    /// The apps that show a window now, outside the Windows folder.
     fn running(found: &mut Vec<FoundApp>) {
+        let shown = window_pids();
         let windir = std::env::var("SystemRoot")
             .unwrap_or_else(|_| r"C:\Windows".into())
             .to_lowercase();
@@ -708,6 +738,11 @@ mod windows {
         // SAFETY: snap is valid and e is sized.
         let mut ok = unsafe { Process32FirstW(snap, &mut e) } != 0;
         while ok {
+            if !shown.contains(&e.th32ProcessID) {
+                // SAFETY: as below.
+                ok = unsafe { Process32NextW(snap, &mut e) } != 0;
+                continue;
+            }
             // SAFETY: a query-only handle, closed below.
             let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, e.th32ProcessID) };
             if !h.is_null() {
@@ -839,6 +874,12 @@ mod tests {
         assert!(is_junk("Steam", r"C:\Steam\unins000.exe"));
         assert!(is_junk("Python docs", r"C:\Python\Doc\python.chm"));
         assert!(is_junk("Visit the website", r"C:\x\site.url"));
+        assert!(is_junk(
+            "Microsoft Visual C++ 2015-2022 Redistributable (x64)",
+            r"C:\x\vcredist.exe"
+        ));
+        assert!(is_junk("Microsoft Edge WebView2 Runtime", r"C:\x\msedgewebview2.exe"));
+        assert!(is_junk("Power Automate Desktop Updater", r"C:\x\PAD.Updater.exe"));
         assert!(!is_junk("T3 Code", r"C:\x\T3 Code.exe"));
         assert!(!is_junk("Firefox", "/usr/lib/firefox/firefox"));
     }
@@ -848,6 +889,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("game.exe");
         std::fs::write(&exe, b"x").unwrap();
+        std::fs::write(dir.path().join("other.exe"), b"x").unwrap();
         let p = exe.to_string_lossy().into_owned();
         let rows = tidy(vec![
             FoundApp {
@@ -858,6 +900,11 @@ mod tests {
             FoundApp {
                 name: "game".into(),
                 path: p.clone(),
+                icon: None,
+            },
+            FoundApp {
+                name: "SPACE GAME".into(),
+                path: dir.path().join("other.exe").to_string_lossy().into(),
                 icon: None,
             },
             FoundApp {
@@ -917,12 +964,22 @@ mod tests {
               <uap:VisualElements DisplayName="ms-resource:AppName"/>
             </Application>
             <Application Id="Web" StartPage="index.html"></Application>
+            <Application Id="Helper" Executable="helper.exe">
+              <uap:VisualElements DisplayName="Helper" AppListEntry="none"/>
+            </Application>
+            <Application Id="Cards" Executable="cards.exe">
+              <uap:VisualElements DisplayName="Solitaire &amp; Casual Games"/>
+            </Application>
         </Applications></Package>"#;
         assert_eq!(
             manifest_apps(xml, "Fallback"),
             vec![
                 ("WhatsApp".to_string(), "WhatsApp.exe".to_string()),
                 ("Fallback".to_string(), r"bin\Tool.exe".to_string()),
+                (
+                    "Solitaire & Casual Games".to_string(),
+                    "cards.exe".to_string()
+                ),
             ]
         );
         assert_eq!(
