@@ -1649,7 +1649,7 @@ export component LockdownUI inherits Window {
         // It stays in view at the bottom, so Start never hides under the fold.
         if root.tab-index >= 2 && root.tab-index <= 4 && root.lists.length > 0: Rectangle {
             vertical-stretch: 0;
-            background: Theme.header;
+            background: Theme.card;
             height: 72px;
             Rule { y: 0; width: parent.width; }
             HorizontalLayout {
@@ -1836,7 +1836,6 @@ export component LockdownUI inherits Window {
                                         Text {
                                             text: r.name;
                                             font-size: 14px;
-                                            font-weight: 600;
                                             color: r.on-list ? Theme.muted : Theme.text;
                                             overflow: elide;
                                         }
