@@ -19,6 +19,7 @@ use lockdown_core::{
 };
 
 use crate::backend::{Backend, FakeBackend};
+use crate::installed::FoundApp;
 use crate::notices::notices;
 
 /// One IST day in milliseconds.
@@ -315,7 +316,24 @@ pub struct AppVM {
     pub message: Option<String>,
     /// True when this process shows the OS notifications (notices::claim_os_notices).
     pub os_notices: bool,
+    /// The apps installed on this computer, for the Add apps picker; `None` while the scan
+    /// still runs.
+    pub installed: Option<Vec<FoundApp>>,
+    /// The Add apps picker: open or not, its search text, and the ticked program files.
+    pub picker_open: bool,
+    pub picker_query: String,
+    pub picker_ticked: Vec<String>,
     pending: Option<Request>,
+}
+
+/// One row of the Add apps picker: the app, whether it is ticked, and whether the chosen
+/// list already holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickRow {
+    pub name: String,
+    pub path: String,
+    pub ticked: bool,
+    pub on_list: bool,
 }
 
 impl AppVM {
@@ -430,6 +448,10 @@ impl AppVM {
             enforcing_apps: Vec::new(),
             message: None,
             os_notices: false,
+            installed: None,
+            picker_open: false,
+            picker_query: String::new(),
+            picker_ticked: Vec::new(),
             pending: None,
         }
     }
@@ -817,6 +839,108 @@ impl AppVM {
             }
         };
         self.change_list(|l| l.apps.push(entry));
+    }
+
+    // ---- The Add apps picker ----
+
+    /// Open the picker on the chosen list, with nothing ticked and no search.
+    pub fn open_picker(&mut self) {
+        if self.selected_list().is_none() {
+            self.message = Some("Make a list first".to_string());
+            return;
+        }
+        self.picker_open = true;
+        self.picker_query.clear();
+        self.picker_ticked.clear();
+    }
+
+    pub fn close_picker(&mut self) {
+        self.picker_open = false;
+        self.picker_ticked.clear();
+    }
+
+    pub fn set_picker_query(&mut self, q: String) {
+        self.picker_query = q;
+    }
+
+    fn same_path(a: &str, b: &str) -> bool {
+        if cfg!(windows) {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    }
+
+    /// The rows the picker shows now: the installed apps that match the search.
+    pub fn picker_rows(&self) -> Vec<PickRow> {
+        let Some(apps) = &self.installed else {
+            return Vec::new();
+        };
+        let on: Vec<&str> = self
+            .selected_list()
+            .map(|l| l.apps.iter().map(|a| a.path.as_str()).collect())
+            .unwrap_or_default();
+        crate::installed::filter(apps, &self.picker_query)
+            .into_iter()
+            .map(|a| PickRow {
+                name: a.name.clone(),
+                path: a.path.clone(),
+                ticked: self.picker_ticked.iter().any(|t| Self::same_path(t, &a.path)),
+                on_list: on.iter().any(|p| Self::same_path(p, &a.path)),
+            })
+            .collect()
+    }
+
+    /// Tick or untick row `i` of the rows shown now. A row already on the list stays as it is.
+    pub fn toggle_pick(&mut self, i: usize) {
+        let Some(row) = self.picker_rows().into_iter().nth(i) else {
+            return;
+        };
+        if row.on_list {
+            return;
+        }
+        if row.ticked {
+            self.picker_ticked.retain(|t| !Self::same_path(t, &row.path));
+        } else {
+            self.picker_ticked.push(row.path);
+        }
+    }
+
+    /// The ticked apps join the chosen list in one change, and the picker closes. A file that
+    /// cannot be read is left out and named.
+    pub fn add_picked(&mut self) {
+        if self.picker_ticked.is_empty() {
+            self.message = Some("Tick the apps to add first".to_string());
+            return;
+        }
+        self.message = None;
+        let mut entries = Vec::new();
+        let mut bad = Vec::new();
+        for p in &self.picker_ticked {
+            match lockdown_client::app_entry(p) {
+                Ok(e) => entries.push(e),
+                Err(_) => bad.push(p.rsplit(['\\', '/']).next().unwrap_or(p).to_string()),
+            }
+        }
+        let n = entries.len();
+        if n > 0 {
+            self.change_list(|l| {
+                for e in entries {
+                    if !l.apps.iter().any(|a| Self::same_path(&a.path, &e.path)) {
+                        l.apps.push(e);
+                    }
+                }
+            });
+        }
+        if self.message.is_none() {
+            self.message = Some(if bad.is_empty() {
+                format!("Added {n} app{}", if n == 1 { "" } else { "s" })
+            } else {
+                format!("Added {n}. Cannot read: {}", bad.join(", "))
+            });
+        }
+        self.picker_open = false;
+        self.picker_ticked.clear();
     }
 
     /// R5: import a list from a file. A bad file shows a note and does not change the saved list.
@@ -1281,6 +1405,8 @@ impl AppVM {
             return;
         }
         self.start_index = (i.clamp(0, 128) as usize).min(self.state.lists.len() - 1);
+        // One chosen list: the Block page's pick is also the list that Add apps changes.
+        self.list_index = self.start_index;
     }
 
     // The Ends row of the Start tab (issue 1 of UX round 3): the same three choices the

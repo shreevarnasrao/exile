@@ -1,6 +1,6 @@
-// The Lockdown window (R34, R42): a native Slint window, no page engine inside. A header with
-// the wordmark and the lock state, one nav row in the R42 tab order, the page, and a wizard
-// footer on the four steps of a block (Lists, Duration, Breaks, Start). Every color comes from
+// The Lockdown window (R34, R42): a native Slint window, no page engine inside. A sidebar with
+// the wordmark, the pages and the lock state, and the page. New block is one page, as in
+// Micromanager: the apps, how long, the breaks, and Start. Every color comes from
 // the Theme tokens below, with one set for the light scheme and one for the dark. The pages
 // only show state: every save goes out as an ipc::Request through a callback, and the
 // service judges.
@@ -11,6 +11,16 @@ export struct AppRow {
     name: string,
     path: string,
     initial: string,
+}
+
+// One row of the Add apps picker: an installed app, ticked or not, and whether the list
+// already holds it.
+export struct PickRow {
+    name: string,
+    path: string,
+    initial: string,
+    ticked: bool,
+    on-list: bool,
 }
 
 export struct ListRow {
@@ -557,6 +567,18 @@ export component LockdownUI inherits Window {
     // The date picker's target: "start-end", "sched-start", "sched-end" or "repeat-until".
     in-out property <string> date-target;
 
+    // The Add apps picker.
+    in-out property <bool> picker-open;
+    in-out property <bool> picker-loading;
+    in-out property <string> picker-query;
+    in-out property <int> picker-ticked;
+    in-out property <[PickRow]> picker-rows;
+    callback picker-close();
+    callback picker-search(string);
+    callback picker-toggle(int);
+    callback picker-add();
+    callback picker-browse();
+
     callback tab-picked(int);
     callback restart-app(int);
     callback remove-app(int);
@@ -672,22 +694,12 @@ export component LockdownUI inherits Window {
                     }
                 }
                 Rectangle { height: 8px; }
-                SideItem { label: "Settings"; selected: root.tab-index == 0; clicked => { root.go(0); } }
-                Rectangle { height: 14px; }
-                Text {
-                    text: "New block";
-                    font-size: 12px;
-                    color: Theme.muted;
-                    vertical-stretch: 0;
-                }
-                Rectangle { height: 4px; }
-                SideItem { step: "1"; label: "Lists"; selected: root.tab-index == 1; clicked => { root.go(1); } }
-                SideItem { step: "2"; label: "Duration"; selected: root.tab-index == 2; clicked => { root.go(2); } }
-                SideItem { step: "3"; label: "Breaks"; selected: root.tab-index == 3; clicked => { root.go(3); } }
-                SideItem { step: "4"; label: "Start"; selected: root.tab-index == 4; clicked => { root.go(4); } }
-                Rectangle { height: 14px; }
+                SideItem { label: "New block"; selected: root.tab-index >= 2 && root.tab-index <= 4; clicked => { root.go(4); } }
+                SideItem { label: "Lists"; selected: root.tab-index == 1; clicked => { root.go(1); } }
                 SideItem { label: "Schedules"; selected: root.tab-index == 5; clicked => { root.go(5); } }
                 SideItem { label: "Status"; selected: root.tab-index == 6; clicked => { root.go(6); } }
+                Rectangle { height: 14px; }
+                SideItem { label: "Settings"; selected: root.tab-index == 0; clicked => { root.go(0); } }
                 Rectangle { vertical-stretch: 1; }
                 // The lock state, in words.
                 Rectangle {
@@ -1018,8 +1030,8 @@ export component LockdownUI inherits Window {
                         Heading { text: "Add an app"; }
                         HorizontalLayout {
                             spacing: 8px;
-                            if root.has-dialogs: AccentButton {
-                                text: "Add app…";
+                            AccentButton {
+                                text: "+ Add apps";
                                 clicked => { root.browse-app(); }
                             }
                             LineEdit {
@@ -1080,40 +1092,140 @@ export component LockdownUI inherits Window {
             }
         }
 
-        // ---- Duration ----
-        if root.tab-index == 2: ScrollView {
+        // ---- Block: one page, as Micromanager has it: the apps, how long, the breaks, and
+        // Start. Duration (2) and Breaks (3) open this page too.
+        if root.tab-index >= 2 && root.tab-index <= 4: ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: 20px;
                 // A readable column: a wide window keeps the page at most 900 px wide.
                 padding-right: max(20px, root.width - 213px - 900px);
-                spacing: 12px;
-                PageTitle { text: "Duration"; }
-                Muted { text: "How long the block lasts. Times are IST."; }
-                HorizontalLayout {
-                    spacing: 10px;
-                    ChoiceCard {
-                        title: "Timer";
-                        help: "A set length from now.";
-                        selected: root.start-end-kind == 0;
-                        picked => { root.start-end-kind = 0; root.start-end-changed(0); }
+                spacing: 14px;
+                PageTitle { text: "New block"; }
+                Muted { text: "Pick the apps, how long, and start. Times are IST."; }
+
+                // 1. The apps.
+                if root.lists.length == 0: Card {
+                    Heading { text: "1. Make your first list"; }
+                    FieldRow {
+                        label: "Name";
+                        LineEdit {
+                            text <=> root.new-list-name;
+                            placeholder-text: "for example Games, or Distractions";
+                            accepted => { root.do-new-list(root.new-list-name, root.new-list-kind); }
+                        }
                     }
-                    ChoiceCard {
-                        title: "This date and time";
-                        help: "Until a set moment.";
-                        selected: root.start-end-kind == 1;
-                        picked => { root.start-end-kind = 1; root.start-end-changed(1); }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        ChoiceCard {
+                            title: "Block these apps";
+                            help: "The apps on the list cannot run. Every other app can.";
+                            selected: root.new-list-kind == 1;
+                            picked => { root.new-list-kind = 1; }
+                        }
+                        ChoiceCard {
+                            title: "Allow only these apps";
+                            help: "Only the apps on the list can run.";
+                            selected: root.new-list-kind == 0;
+                            picked => { root.new-list-kind = 0; }
+                        }
                     }
-                    ChoiceCard {
-                        title: "Until restart";
-                        help: "Until the computer restarts.";
-                        selected: root.start-end-kind == 2;
-                        picked => { root.start-end-kind = 2; root.start-end-changed(2); }
+                    HorizontalLayout {
+                        alignment: end;
+                        AccentButton {
+                            text: "Make the list";
+                            clicked => { root.do-new-list(root.new-list-name, root.new-list-kind); }
+                        }
                     }
                 }
-                if root.start-end-kind == 0: Card {
-                    Heading { text: "Length"; }
+                if root.lists.length > 0: Card {
                     HorizontalLayout {
+                        spacing: 8px;
+                        Heading { text: "1. Apps"; vertical-alignment: center; }
+                        Rectangle { }
+                        ComboBox {
+                            width: 220px;
+                            model: root.start-names;
+                            current-index <=> root.start-index;
+                            selected => { root.start-picked(self.current-index); }
+                        }
+                        Button {
+                            text: "Edit lists";
+                            clicked => { root.go(1); }
+                        }
+                    }
+                    Muted { text: root.chosen-kind; }
+                    if root.app-model.length == 0: Rectangle {
+                        height: 64px;
+                        border-radius: 8px;
+                        background: Theme.page;
+                        Text {
+                            text: "No apps yet. Press Add apps to pick them from this computer.";
+                            font-size: 13px;
+                            color: Theme.muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    for app[i] in root.app-model: HorizontalLayout {
+                        spacing: 10px;
+                        height: 36px;
+                        Rectangle {
+                            width: 28px;
+                            height: 28px;
+                            y: 4px;
+                            border-radius: 7px;
+                            background: Theme.accent-soft;
+                            Text {
+                                text: app.initial;
+                                font-size: 13px;
+                                font-weight: 700;
+                                color: Theme.accent-strong;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Text {
+                            text: app.name;
+                            font-size: 14px;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        rm := TouchArea {
+                            width: 70px;
+                            clicked => { root.remove-app(i); }
+                            Text {
+                                text: "Remove";
+                                font-size: 12px;
+                                color: rm.has-hover ? Theme.danger : Theme.muted;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        AccentButton {
+                            text: "+ Add apps";
+                            clicked => { root.browse-app(); }
+                        }
+                    }
+                }
+
+                // 2. How long.
+                Card {
+                    Heading { text: "2. How long"; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Pill { label: "For a time"; selected: root.start-end-kind == 0; clicked => { root.start-end-kind = 0; root.start-end-changed(0); } }
+                        Pill { label: "Until a date and time"; selected: root.start-end-kind == 1; clicked => { root.start-end-kind = 1; root.start-end-changed(1); } }
+                        Pill { label: "Until restart"; selected: root.start-end-kind == 2; clicked => { root.start-end-kind = 2; root.start-end-changed(2); } }
+                    }
+                    Rule { }
+                    if root.start-end-kind == 0: HorizontalLayout {
                         spacing: 6px;
                         alignment: start;
                         Pill { label: "5 min"; selected: root.preset-minutes == 5; clicked => { root.preset-picked(5); } }
@@ -1125,32 +1237,31 @@ export component LockdownUI inherits Window {
                         Pill { label: "8 hours"; selected: root.preset-minutes == 480; clicked => { root.preset-picked(480); } }
                         Pill { label: "1 day"; selected: root.preset-minutes == 1440; clicked => { root.preset-picked(1440); } }
                     }
-                    FieldRow {
-                        label: "Or exactly";
+                    if root.start-end-kind == 0: HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Text { text: "Or exactly"; font-size: 13px; color: Theme.muted; vertical-alignment: center; }
                         LineEdit {
                             text <=> root.start-lasts-h;
-                            width: 80px;
-                            placeholder-text: "hours";
+                            width: 64px;
+                            placeholder-text: "0";
                             edited => { root.start-lasts-h-changed(self.text); }
                         }
-                        Text { text: "hours"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
+                        Text { text: "h"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
                         LineEdit {
                             text <=> root.start-lasts-m;
-                            width: 80px;
-                            placeholder-text: "minutes";
+                            width: 64px;
+                            placeholder-text: "0";
                             edited => { root.start-lasts-m-changed(self.text); }
                         }
-                        Text { text: "minutes"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
-                        Rectangle { }
+                        Text { text: "min"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
                     }
-                }
-                if root.start-end-kind == 1: Card {
-                    Heading { text: "Ends at"; }
-                    FieldRow {
-                        label: "Date";
+                    if root.start-end-kind == 1: HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
                         LineEdit {
                             text <=> root.start-end-date;
-                            width: 140px;
+                            width: 130px;
                             placeholder-text: "YYYY-MM-DD";
                             edited => { root.start-end-date-changed(self.text); }
                         }
@@ -1158,162 +1269,91 @@ export component LockdownUI inherits Window {
                             text: "Pick a date…";
                             clicked => { root.open-date("start-end"); }
                         }
-                        Rectangle { }
-                    }
-                    FieldRow {
-                        label: "Time";
                         LineEdit {
                             text <=> root.start-end-time;
-                            width: 140px;
-                            placeholder-text: "HH:MM, 24-hour";
+                            width: 90px;
+                            placeholder-text: "HH:MM";
                             edited => { root.start-end-time-changed(self.text); }
                         }
-                        Rectangle { }
                     }
+                    if root.start-end-kind == 2: Muted { text: "The block holds until the computer restarts. A shutdown and a new start count as a restart."; }
                 }
-                if root.start-end-kind == 2: Card {
-                    Body { text: "The block holds until the computer restarts. A shutdown and a new start count as a restart."; }
-                }
-                Body { text: root.start-until; color: Theme.muted; }
-                Rectangle { vertical-stretch: 1; }
-            }
-        }
 
-        // ---- Breaks ----
-        if root.tab-index == 3: ScrollView {
-            vertical-stretch: 1;
-            VerticalLayout {
-                padding: 20px;
-                // A readable column: a wide window keeps the page at most 900 px wide.
-                padding-right: max(20px, root.width - 213px - 900px);
-                spacing: 12px;
-                PageTitle { text: "Breaks"; }
-                Muted { text: "Free time inside a block. Breaks never move the end."; }
-                HorizontalLayout {
-                    spacing: 10px;
-                    ChoiceCard {
-                        title: "No breaks";
-                        help: "The block holds from start to end.";
-                        selected: root.break-mode == 0;
-                        picked => { root.break-mode = 0; root.break-mode-changed(0); }
+                // 3. Breaks.
+                Card {
+                    Heading { text: "3. Breaks"; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Pill { label: "No breaks"; selected: root.break-mode == 0; clicked => { root.break-mode = 0; root.break-mode-changed(0); } }
+                        Pill { label: "Pomodoro"; selected: root.break-mode == 1; clicked => { root.break-mode = 1; root.break-mode-changed(1); } }
+                        Pill { label: "Allowance"; selected: root.break-mode == 2; clicked => { root.break-mode = 2; root.break-mode-changed(2); } }
                     }
-                    ChoiceCard {
-                        title: "Pomodoro";
-                        help: "A short break after every work span.";
-                        selected: root.break-mode == 1;
-                        picked => { root.break-mode = 1; root.break-mode-changed(1); }
-                    }
-                    ChoiceCard {
-                        title: "Allowance";
-                        help: "Free minutes you use when you want, in pieces.";
-                        selected: root.break-mode == 2;
-                        picked => { root.break-mode = 2; root.break-mode-changed(2); }
-                    }
-                }
-                if root.break-mode == 1: Card {
-                    Heading { text: "Pomodoro"; }
-                    FieldRow {
-                        label: "Work";
+                    if root.break-mode == 0: Muted { text: "The block holds from start to end."; }
+                    if root.break-mode == 1: HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Text { text: "Work"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
                         LineEdit {
                             text <=> root.work-min;
-                            width: 80px;
+                            width: 64px;
                             edited => { root.work-min-changed(self.text); }
                         }
-                        Text { text: "minutes, then a break of"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
+                        Text { text: "min, then a break of"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
                         LineEdit {
                             text <=> root.break-min;
-                            width: 80px;
+                            width: 64px;
                             edited => { root.break-min-changed(self.text); }
                         }
-                        Text { text: "minutes"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
-                        Rectangle { }
+                        Text { text: "min"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
                     }
-                    Muted { text: "Work and break are 1 to 120 minutes each; the break is shorter than the work."; }
-                }
-                if root.break-mode == 2: Card {
-                    Heading { text: "Allowance"; }
-                    FieldRow {
-                        label: "Free time";
+                    if root.break-mode == 2: HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
                         LineEdit {
                             text <=> root.allowance-min;
-                            width: 80px;
+                            width: 64px;
                             edited => { root.allowance-min-changed(self.text); }
                         }
-                        Text { text: "minutes in each block"; font-size: 14px; color: Theme.text; vertical-alignment: center; }
-                        Rectangle { }
+                        Text { text: "free minutes in the block. Use them from Status, in pieces."; font-size: 14px; color: Theme.text; vertical-alignment: center; }
                     }
-                    Muted { text: "Spend it from the Status page: Use allowance starts the clock, End allowance stops it."; }
                 }
-                Rectangle { vertical-stretch: 1; }
-            }
-        }
 
-        // ---- Start ----
-        if root.tab-index == 4: ScrollView {
-            vertical-stretch: 1;
-            VerticalLayout {
-                padding: 20px;
-                // A readable column: a wide window keeps the page at most 900 px wide.
-                padding-right: max(20px, root.width - 213px - 900px);
-                spacing: 12px;
-                PageTitle { text: "Start"; }
-                FieldRow {
-                    label: "List";
-                    ComboBox {
-                        model: root.start-names;
-                        current-index <=> root.start-index;
-                        selected => { root.start-picked(self.current-index); }
-                    }
-                    Rectangle { }
-                }
+                // 4. Start: what the click will hold, in plain words.
                 if root.start-warning != "": Banner { text: root.start-warning; }
-                // The one bold element of the window: what the click will hold, in plain words.
-                Rectangle {
+                if root.lists.length > 0: Rectangle {
                     background: Theme.accent-soft;
                     border-color: Theme.accent;
-                    border-width: 2px;
-                    border-radius: 14px;
+                    border-width: 1px;
+                    border-radius: 12px;
                     vertical-stretch: 0;
                     VerticalLayout {
-                    padding: 22px;
-                    spacing: 10px;
-                    Text {
-                        text: root.start-heading;
-                        font-size: 22px;
-                        font-weight: 700;
-                        color: Theme.text;
-                        wrap: word-wrap;
-                    }
-                    if root.start-apps.length == 0: Muted { text: "The list has no apps yet."; }
-                    for a in root.start-apps: HorizontalLayout {
+                        padding: 18px;
                         spacing: 8px;
-                        Rectangle {
-                            width: 6px;
-                            height: 6px;
-                            y: 7px;
-                            border-radius: 3px;
-                            background: Theme.accent;
+                        Text {
+                            text: root.start-heading;
+                            font-size: 18px;
+                            font-weight: 700;
+                            color: Theme.text;
+                            wrap: word-wrap;
                         }
-                        Body { text: a; }
-                    }
-                    Rule { }
-                    Text { text: root.start-until; font-size: 18px; font-weight: 600; color: Theme.accent-strong; wrap: word-wrap; }
-                    Body { text: root.start-breaks; color: Theme.muted; }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    AccentButton {
-                        text: "Start block";
-                        clicked => { root.start-now(); }
-                    }
-                    Button {
-                        text: "Test mode";
-                        clicked => { root.start-test(); }
+                        Text { text: root.start-until; font-size: 15px; font-weight: 600; color: Theme.accent-strong; wrap: word-wrap; }
+                        if root.start-breaks != "": Body { text: root.start-breaks; color: Theme.muted; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            AccentButton {
+                                text: "Start block";
+                                clicked => { root.start-now(); }
+                            }
+                            Button {
+                                text: "Test mode";
+                                clicked => { root.start-test(); }
+                            }
+                        }
+                        Muted { text: "A block cannot be ended early. Test mode runs 5 to 10 minutes and you can end it."; }
                     }
                 }
-                Muted { text: "A block cannot be ended early. Test mode runs 5 to 10 minutes and you can end it."; }
                 Rectangle { vertical-stretch: 1; }
             }
         }
@@ -1622,35 +1662,6 @@ export component LockdownUI inherits Window {
             }
         }
 
-        // The wizard footer on Lists, Duration, Breaks and Start.
-        if root.tab-index >= 1 && root.tab-index <= 4: Rectangle {
-            vertical-stretch: 0;
-            background: Theme.header;
-            height: 56px;
-            Rule { y: 0; width: parent.width; }
-            HorizontalLayout {
-                // A fixed place in the bar: the bar does not size itself from this row.
-                x: 0;
-                y: 0;
-                width: parent.width;
-                height: parent.height;
-                padding-left: 20px;
-                // In line with the page column above (Lists keeps the full width).
-                padding-right: root.tab-index == 1 ? 20px : max(20px, root.width - 213px - 900px);
-                padding-top: 12px;
-                padding-bottom: 12px;
-                spacing: 8px;
-                if root.tab-index >= 2: Button {
-                    text: root.tab-index == 2 ? "Change list" : (root.tab-index == 3 ? "Change duration" : "Change breaks");
-                    clicked => { root.tab-index = root.tab-index - 1; root.tab-picked(root.tab-index); }
-                }
-                Rectangle { }
-                if root.tab-index <= 3: AccentButton {
-                    text: root.tab-index == 1 ? "Continue to duration" : (root.tab-index == 2 ? "Continue to breaks" : "Continue to start");
-                    clicked => { root.tab-index = root.tab-index + 1; root.tab-picked(root.tab-index); }
-                }
-            }
-        }
     }
 
     }
@@ -1662,6 +1673,170 @@ export component LockdownUI inherits Window {
             date-popup.close();
         }
         canceled => { date-popup.close(); }
+    }
+
+    // The Add apps picker: every app found on this computer, a search, and ticks.
+    if root.picker-open: Rectangle {
+        width: root.width;
+        height: root.height;
+        background: #000000.with-alpha(0.45);
+        TouchArea { }
+        Rectangle {
+            width: min(620px, root.width - 48px);
+            height: root.height - 48px;
+            background: Theme.card;
+            border-radius: 12px;
+            border-color: Theme.line;
+            border-width: 1px;
+            VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+                HorizontalLayout {
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            text: "Add apps to " + root.chosen-name;
+                            font-size: 18px;
+                            font-weight: 700;
+                            color: Theme.text;
+                            overflow: elide;
+                        }
+                        Muted { text: "Tick the apps, then press Add. These are the apps installed on this computer."; }
+                    }
+                }
+                search := LineEdit {
+                    text <=> root.picker-query;
+                    placeholder-text: "Search, for example chrome or steam";
+                    edited => { root.picker-search(self.text); }
+                    init => { self.focus(); }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 8px;
+                    border-color: Theme.line;
+                    border-width: 1px;
+                    clip: true;
+                    if root.picker-loading: Text {
+                        text: "Looking for the apps on this computer…";
+                        font-size: 14px;
+                        color: Theme.muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    if !root.picker-loading && root.picker-rows.length == 0: Text {
+                        text: root.picker-query == "" ? "No apps found. Use Browse to pick the program file." : "No app matches \"" + root.picker-query + "\". Use Browse to pick the program file.";
+                        font-size: 14px;
+                        color: Theme.muted;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    if !root.picker-loading: ScrollView {
+                        VerticalLayout {
+                            padding: 4px;
+                            for r[i] in root.picker-rows: Rectangle {
+                                height: 48px;
+                                border-radius: 6px;
+                                background: r.ticked ? Theme.accent-soft : (pt.has-hover && !r.on-list ? Theme.page : transparent);
+                                accessible-role: checkbox;
+                                accessible-label: r.name;
+                                accessible-checked: r.ticked || r.on-list;
+                                accessible-action-default => { root.picker-toggle(i); }
+                                pt := TouchArea {
+                                    enabled: !r.on-list;
+                                    clicked => { root.picker-toggle(i); }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 10px;
+                                    // The tick box.
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 18px;
+                                            height: 18px;
+                                            border-radius: 4px;
+                                            border-width: 2px;
+                                            border-color: r.ticked || r.on-list ? Theme.accent : Theme.muted;
+                                            background: r.ticked ? Theme.accent : (r.on-list ? Theme.accent-soft : transparent);
+                                            opacity: r.on-list ? 0.6 : 1.0;
+                                            Path {
+                                                width: 12px;
+                                                height: 12px;
+                                                viewbox-width: 12;
+                                                viewbox-height: 12;
+                                                commands: "M 2 6.5 L 5 9.5 L 10 3";
+                                                stroke: r.ticked ? Theme.on-accent : Theme.accent;
+                                                stroke-width: 2px;
+                                                visible: r.ticked || r.on-list;
+                                            }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 30px;
+                                            height: 30px;
+                                            border-radius: 7px;
+                                            background: Theme.accent-soft;
+                                            Text {
+                                                text: r.initial;
+                                                font-size: 13px;
+                                                font-weight: 700;
+                                                color: Theme.accent-strong;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 1;
+                                        Text {
+                                            text: r.name;
+                                            font-size: 14px;
+                                            font-weight: 600;
+                                            color: r.on-list ? Theme.muted : Theme.text;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: r.path;
+                                            font-size: 11px;
+                                            color: Theme.muted;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    if r.on-list: Text {
+                                        text: "On the list";
+                                        font-size: 12px;
+                                        color: Theme.muted;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if root.has-dialogs: Button {
+                        text: "Browse for a file…";
+                        clicked => { root.picker-browse(); }
+                    }
+                    Rectangle { }
+                    Button {
+                        text: "Cancel";
+                        clicked => { root.picker-close(); }
+                    }
+                    AccentButton {
+                        text: root.picker-ticked == 0 ? "Add" : (root.picker-ticked == 1 ? "Add 1 app" : "Add " + root.picker-ticked + " apps");
+                        enabled: root.picker-ticked > 0;
+                        clicked => { root.picker-add(); }
+                    }
+                }
+            }
+        }
     }
 
     if root.confirm-shown: Rectangle {

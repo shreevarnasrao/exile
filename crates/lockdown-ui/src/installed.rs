@@ -1,0 +1,853 @@
+//! The apps installed on this computer, for the "Add apps" picker: the user ticks apps from a
+//! list instead of looking for an .exe file.
+//!
+//! Windows: the Start menu shortcuts (for every user and for this user), the App Paths and
+//! Uninstall keys of the registry, the Store apps, and the apps that run now. Linux: the
+//! `.desktop` files of the desktop's app menu. The scan only finds files; the service still
+//! judges every list change.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// One app the picker shows: the name the user knows and the program file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundApp {
+    pub name: String,
+    pub path: String,
+}
+
+/// Every installed app found, one row per program file, sorted by name.
+pub fn scan() -> Vec<FoundApp> {
+    let mut found = Vec::new();
+    #[cfg(windows)]
+    windows::scan(&mut found);
+    #[cfg(target_os = "linux")]
+    linux::scan(&mut found);
+    tidy(found)
+}
+
+/// Drop junk rows and repeats: one row per file (the first name wins, so a scan adds its
+/// best sources first), only files that exist, sorted by name.
+pub fn tidy(found: Vec<FoundApp>) -> Vec<FoundApp> {
+    let mut seen: HashMap<String, ()> = HashMap::new();
+    let mut out = Vec::new();
+    for app in found {
+        let key = if cfg!(windows) {
+            app.path.to_lowercase()
+        } else {
+            app.path.clone()
+        };
+        if app.name.trim().is_empty() || is_junk(&app.name, &app.path) || seen.contains_key(&key)
+        {
+            continue;
+        }
+        if !Path::new(&app.path).is_file() {
+            continue;
+        }
+        seen.insert(key, ());
+        out.push(app);
+    }
+    out.sort_by_key(|a| a.name.to_lowercase());
+    out
+}
+
+/// Uninstallers, setup and update helpers, and files that are not programs.
+pub fn is_junk(name: &str, path: &str) -> bool {
+    let n = name.to_lowercase();
+    let file = path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    let words = [
+        "uninstall",
+        "uninst",
+        "unins0",
+        "remove ",
+        "setup",
+        "installer",
+        "readme",
+        "release notes",
+        "license",
+        "website",
+        "help",
+        "documentation",
+        "manual",
+        "crash report",
+        "bug report",
+    ];
+    if words.iter().any(|w| n.contains(w) || file.contains(w.trim())) {
+        return true;
+    }
+    // A Windows path: only programs, and not the Squirrel updater that starts another one.
+    if path.contains('\\') {
+        return !file.ends_with(".exe") || file == "update.exe";
+    }
+    false
+}
+
+/// The picker rows that match `query` (any case, any part of the name or the file name).
+pub fn filter<'a>(apps: &'a [FoundApp], query: &str) -> Vec<&'a FoundApp> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return apps.iter().collect();
+    }
+    apps.iter()
+        .filter(|a| {
+            a.name.to_lowercase().contains(&q)
+                || a.path
+                    .rsplit(['\\', '/'])
+                    .next()
+                    .is_some_and(|f| f.to_lowercase().contains(&q))
+        })
+        .collect()
+}
+
+// ---- Windows shortcut files (.lnk, MS-SHLLINK) ----
+
+fn u16_at(b: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
+}
+
+fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// A NUL-terminated single-byte string at `at` (the shortcut's ANSI path).
+fn cstr_at(b: &[u8], at: usize) -> Option<String> {
+    let rest = b.get(at..)?;
+    let end = rest.iter().position(|&c| c == 0)?;
+    Some(rest[..end].iter().map(|&c| c as char).collect())
+}
+
+/// A NUL-terminated UTF-16 string at `at`.
+fn wstr_at(b: &[u8], at: usize) -> Option<String> {
+    let mut units = Vec::new();
+    let mut i = at;
+    loop {
+        let u = u16_at(b, i)?;
+        if u == 0 {
+            break;
+        }
+        units.push(u);
+        i += 2;
+    }
+    Some(String::from_utf16_lossy(&units))
+}
+
+/// The target path of a shortcut file: the local path of its LinkInfo, else the path of its
+/// environment-variable block (for example `%windir%\notepad.exe`, expanded with `env`).
+/// `None` for a shortcut with neither, such as a web link or an advertised installer entry.
+pub fn lnk_target(b: &[u8], env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    if u32_at(b, 0)? != 0x4C {
+        return None;
+    }
+    let flags = u32_at(b, 0x14)?;
+    let unicode = flags & 0x80 != 0;
+    let mut at = 0x4Cusize;
+    if flags & 0x1 != 0 {
+        at += 2 + u16_at(b, at)? as usize;
+    }
+    let mut target = None;
+    if flags & 0x2 != 0 {
+        let info = at;
+        let size = u32_at(b, info)? as usize;
+        let header = u32_at(b, info + 4)? as usize;
+        let info_flags = u32_at(b, info + 8)?;
+        if info_flags & 0x1 != 0 {
+            let suffix_off = u32_at(b, info + 24)? as usize;
+            let (base, suffix) = if header >= 0x24 {
+                let base_w = u32_at(b, info + 28)? as usize;
+                let suffix_w = u32_at(b, info + 32)? as usize;
+                (
+                    wstr_at(b, info + base_w),
+                    if suffix_w != 0 {
+                        wstr_at(b, info + suffix_w)
+                    } else {
+                        None
+                    },
+                )
+            } else {
+                let base_off = u32_at(b, info + 16)? as usize;
+                (cstr_at(b, info + base_off), cstr_at(b, info + suffix_off))
+            };
+            if let Some(base) = base.filter(|s| !s.is_empty()) {
+                let suffix = suffix.unwrap_or_default();
+                target = Some(if suffix.is_empty() {
+                    base
+                } else if base.ends_with('\\') {
+                    format!("{base}{suffix}")
+                } else {
+                    format!("{base}\\{suffix}")
+                });
+            }
+        }
+        at = info + size;
+    }
+    if target.is_some() {
+        return target;
+    }
+    // Skip the string data: name, relative path, working folder, arguments, icon.
+    for bit in [0x4, 0x8, 0x10, 0x20, 0x40] {
+        if flags & bit != 0 {
+            let n = u16_at(b, at)? as usize;
+            at += 2 + if unicode { n * 2 } else { n };
+        }
+    }
+    // The extra data blocks: the environment-variable block holds the target path.
+    loop {
+        let size = u32_at(b, at)? as usize;
+        if size < 8 {
+            return None;
+        }
+        if u32_at(b, at + 4)? == 0xA000_0001 {
+            let path = wstr_at(b, at + 8 + 260)
+                .filter(|s| !s.is_empty())
+                .or_else(|| cstr_at(b, at + 8))?;
+            return Some(expand_env(&path, env));
+        }
+        at += size;
+    }
+}
+
+/// `%NAME%` replaced by the value `env` gives (left as it is when unknown).
+pub fn expand_env(s: &str, env: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end) => {
+                let name = &after[..end];
+                match env(name) {
+                    Some(v) => out.push_str(&v),
+                    None => {
+                        out.push('%');
+                        out.push_str(name);
+                        out.push('%');
+                    }
+                }
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The `.lnk` files under `dir`, at any depth, with the shortcut's name (its file name).
+pub fn shortcuts_in(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
+            {
+                if let Some(stem) = p.file_stem() {
+                    out.push((stem.to_string_lossy().into_owned(), p.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
+// ---- Store app manifests (AppxManifest.xml) ----
+
+/// The value of `attr="..."` inside `tag`.
+fn attr(tag: &str, name: &str) -> Option<String> {
+    let key = format!("{name}=\"");
+    let mut from = 0;
+    while let Some(i) = tag[from..].find(&key) {
+        let start = from + i;
+        // Only a whole attribute name: `Executable`, not `uap:Executable` inside another.
+        let ok = start == 0
+            || tag[..start]
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_whitespace());
+        let v = start + key.len();
+        if ok {
+            let end = tag[v..].find('"')?;
+            return Some(tag[v..v + end].to_string());
+        }
+        from = v;
+    }
+    None
+}
+
+/// The apps of one Store package: `(display name, exe relative to the package folder)`.
+/// Names that point at a resource (`ms-resource:`) fall back to `fallback`.
+pub fn manifest_apps(xml: &str, fallback: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find("<Application ") {
+        let body = &rest[i..];
+        let end = body.find("</Application>").unwrap_or(body.len());
+        let app = &body[..end];
+        let tag_end = app.find('>').unwrap_or(app.len());
+        if let Some(exe) = attr(&app[..tag_end], "Executable") {
+            if exe.to_lowercase().ends_with(".exe") && !exe.contains('$') {
+                let name = app
+                    .find("VisualElements")
+                    .and_then(|v| attr(&app[v..], "DisplayName"))
+                    .filter(|n| !n.starts_with("ms-resource:") && !n.is_empty())
+                    .unwrap_or_else(|| fallback.to_string());
+                out.push((name, exe.replace('/', "\\")));
+            }
+        }
+        rest = &body[end.min(body.len())..];
+        if end == body.len() {
+            break;
+        }
+    }
+    out
+}
+
+/// A readable name from a package name: `Microsoft.WindowsNotepad_11.2_x64__8wekyb` gives
+/// `Windows Notepad`.
+pub fn package_name(pkg: &str) -> String {
+    let base = pkg.split('_').next().unwrap_or(pkg);
+    let last = base.rsplit('.').next().unwrap_or(base);
+    let mut out = String::new();
+    let mut prev_lower = false;
+    for c in last.chars() {
+        if c.is_uppercase() && prev_lower {
+            out.push(' ');
+        }
+        prev_lower = c.is_lowercase();
+        out.push(c);
+    }
+    out
+}
+
+// ---- Linux app menu files (.desktop) ----
+
+/// The name and program of a `.desktop` file, or `None` for a hidden entry, a non-app entry,
+/// or one that starts through a wrapper (flatpak, snap, env) that names no program of its own.
+pub fn desktop_entry(text: &str) -> Option<(String, String)> {
+    let mut in_main = false;
+    let (mut name, mut exec, mut kind) = (None, None, None);
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_main = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_main {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        match k.trim() {
+            "Name" => name = Some(v.trim().to_string()),
+            "Exec" => exec = Some(v.trim().to_string()),
+            "Type" => kind = Some(v.trim().to_string()),
+            "NoDisplay" | "Hidden" if v.trim() == "true" => return None,
+            _ => {}
+        }
+    }
+    if kind.as_deref().is_some_and(|k| k != "Application") {
+        return None;
+    }
+    let exec = exec?;
+    let prog = first_word(&exec)?;
+    let file = prog.rsplit('/').next().unwrap_or(&prog);
+    if ["env", "flatpak", "snap", "sh", "bash", "gtk-launch"].contains(&file) {
+        return None;
+    }
+    Some((name?, prog))
+}
+
+/// The first word of an Exec line, with its quotes removed.
+fn first_word(exec: &str) -> Option<String> {
+    let s = exec.trim();
+    if let Some(rest) = s.strip_prefix('"') {
+        return rest.split('"').next().map(str::to_string);
+    }
+    s.split_whitespace().next().map(str::to_string)
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+
+    pub fn scan(found: &mut Vec<FoundApp>) {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Some(h) = &home {
+            dirs.push(h.join(".local/share/applications"));
+        }
+        let data = std::env::var("XDG_DATA_DIRS")
+            .unwrap_or_else(|_| "/usr/local/share:/usr/share".to_string());
+        for d in data.split(':').filter(|d| !d.is_empty()) {
+            dirs.push(Path::new(d).join("applications"));
+        }
+        let path: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+        for d in dirs {
+            let Ok(rd) = std::fs::read_dir(&d) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().is_none_or(|x| x != "desktop") {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&p) else {
+                    continue;
+                };
+                let Some((name, prog)) = desktop_entry(&text) else {
+                    continue;
+                };
+                let full = if prog.starts_with('/') {
+                    Some(prog)
+                } else {
+                    path.iter()
+                        .map(|d| d.join(&prog))
+                        .find(|c| c.is_file())
+                        .map(|c| c.to_string_lossy().into_owned())
+                };
+                if let Some(full) = full {
+                    // A link such as /usr/bin/firefox resolves to the real program file.
+                    let real = std::fs::canonicalize(&full)
+                        .map(|c| c.to_string_lossy().into_owned())
+                        .unwrap_or(full);
+                    found.push(FoundApp { name, path: real });
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER,
+        HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, RRF_RT_REG_EXPAND_SZ,
+        RRF_RT_REG_SZ,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    fn env(name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
+
+    pub fn scan(found: &mut Vec<FoundApp>) {
+        // The Start menu first: its names are the ones the user sees.
+        let mut menus = Vec::new();
+        if let Ok(pd) = std::env::var("ProgramData") {
+            menus.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
+        }
+        if let Ok(ad) = std::env::var("APPDATA") {
+            menus.push(PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs"));
+        }
+        if let Ok(up) = std::env::var("USERPROFILE") {
+            menus.push(PathBuf::from(up).join("Desktop"));
+        }
+        if let Ok(pub_) = std::env::var("PUBLIC") {
+            menus.push(PathBuf::from(pub_).join("Desktop"));
+        }
+        for dir in menus {
+            for (name, lnk) in shortcuts_in(&dir) {
+                let Ok(bytes) = std::fs::read(&lnk) else {
+                    continue;
+                };
+                if let Some(target) = lnk_target(&bytes, &env) {
+                    found.push(FoundApp { name, path: target });
+                }
+            }
+        }
+        store_apps(found);
+        uninstall_keys(found);
+        app_paths(found);
+        running(found);
+    }
+
+    struct Key(HKEY);
+    impl Drop for Key {
+        fn drop(&mut self) {
+            // SAFETY: the handle came from RegOpenKeyExW and is closed once.
+            unsafe { RegCloseKey(self.0) };
+        }
+    }
+
+    fn open(root: HKEY, path: &str, view: u32) -> Option<Key> {
+        let mut h: HKEY = std::ptr::null_mut();
+        let p = wide(path);
+        // SAFETY: p is NUL-terminated; h receives the handle.
+        let rc = unsafe { RegOpenKeyExW(root, p.as_ptr(), 0, KEY_READ | view, &mut h) };
+        (rc == ERROR_SUCCESS).then_some(Key(h))
+    }
+
+    fn subkeys(k: &Key) -> Vec<String> {
+        let mut out = Vec::new();
+        for i in 0.. {
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as u32;
+            // SAFETY: buf holds len units; the other out values are not wanted.
+            let rc = unsafe {
+                RegEnumKeyExW(
+                    k.0,
+                    i,
+                    buf.as_mut_ptr(),
+                    &mut len,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if rc != ERROR_SUCCESS {
+                break;
+            }
+            out.push(String::from_utf16_lossy(&buf[..len as usize]));
+        }
+        out
+    }
+
+    fn value(k: &Key, sub: &str, name: Option<&str>) -> Option<String> {
+        let s = wide(sub);
+        let n = name.map(wide);
+        let mut buf = vec![0u16; 2048];
+        let mut len = (buf.len() * 2) as u32;
+        // SAFETY: the strings are NUL-terminated; buf holds len bytes.
+        let rc = unsafe {
+            RegGetValueW(
+                k.0,
+                s.as_ptr(),
+                n.as_ref().map_or(std::ptr::null(), |n| n.as_ptr()),
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut len,
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            return None;
+        }
+        let n = (len as usize / 2).min(buf.len());
+        let v = String::from_utf16_lossy(&buf[..n]);
+        let v = v.trim_end_matches('\0').trim().to_string();
+        (!v.is_empty()).then_some(v)
+    }
+
+    /// `"C:\x\app.exe",0` or `C:\x\app.exe` gives `C:\x\app.exe`.
+    fn exe_of(v: &str) -> Option<String> {
+        let v = v.trim();
+        let v = v.strip_prefix('"').map_or(v, |r| r.split('"').next().unwrap_or(r));
+        let lower = v.to_lowercase();
+        let end = lower.find(".exe")? + 4;
+        Some(expand_env(&v[..end], &env))
+    }
+
+    fn uninstall_keys(found: &mut Vec<FoundApp>) {
+        let path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+        for (root, view) in [
+            (HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY),
+            (HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY),
+            (HKEY_CURRENT_USER, 0),
+        ] {
+            let Some(k) = open(root, path, view) else {
+                continue;
+            };
+            for sub in subkeys(&k) {
+                let Some(name) = value(&k, &sub, Some("DisplayName")) else {
+                    continue;
+                };
+                if let Some(exe) = value(&k, &sub, Some("DisplayIcon")).and_then(|v| exe_of(&v)) {
+                    found.push(FoundApp { name, path: exe });
+                }
+            }
+        }
+    }
+
+    fn app_paths(found: &mut Vec<FoundApp>) {
+        let path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
+        for (root, view) in [(HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY), (HKEY_CURRENT_USER, 0)] {
+            let Some(k) = open(root, path, view) else {
+                continue;
+            };
+            for sub in subkeys(&k) {
+                if let Some(exe) = value(&k, &sub, None).and_then(|v| exe_of(&v)) {
+                    let name = sub.trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
+                    found.push(FoundApp { name, path: exe });
+                }
+            }
+        }
+    }
+
+    /// The Store apps of this user: each package folder holds an AppxManifest.xml that names
+    /// its programs. The WindowsApps folder cannot be listed, but its packages can be read.
+    fn store_apps(found: &mut Vec<FoundApp>) {
+        let path = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+        let Some(k) = open(HKEY_CURRENT_USER, path, 0) else {
+            return;
+        };
+        for pkg in subkeys(&k) {
+            let Some(root) = value(&k, &pkg, Some("PackageRootFolder")) else {
+                continue;
+            };
+            // Windows parts, frameworks and system apps are not apps a user blocks.
+            let lower = root.to_lowercase();
+            if lower.contains(r"\systemapps\") || lower.contains(r"\windows\") {
+                continue;
+            }
+            let Ok(xml) = std::fs::read_to_string(Path::new(&root).join("AppxManifest.xml"))
+            else {
+                continue;
+            };
+            if xml.contains("<Framework>true</Framework>") {
+                continue;
+            }
+            for (name, exe) in manifest_apps(&xml, &package_name(&pkg)) {
+                found.push(FoundApp {
+                    name,
+                    path: Path::new(&root).join(exe).to_string_lossy().into_owned(),
+                });
+            }
+        }
+    }
+
+    /// The programs that run now, outside the Windows folder.
+    fn running(found: &mut Vec<FoundApp>) {
+        let windir = std::env::var("SystemRoot")
+            .unwrap_or_else(|_| r"C:\Windows".into())
+            .to_lowercase();
+        // SAFETY: a snapshot handle, closed below.
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snap == INVALID_HANDLE_VALUE {
+            return;
+        }
+        // SAFETY: PROCESSENTRY32W is plain data; dwSize is set before the first call.
+        let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        // SAFETY: snap is valid and e is sized.
+        let mut ok = unsafe { Process32FirstW(snap, &mut e) } != 0;
+        while ok {
+            // SAFETY: a query-only handle, closed below.
+            let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, e.th32ProcessID) };
+            if !h.is_null() {
+                let mut buf = [0u16; 1024];
+                let mut len = buf.len() as u32;
+                // SAFETY: buf holds len units.
+                if unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) } != 0 {
+                    let p = String::from_utf16_lossy(&buf[..len as usize]);
+                    if !p.to_lowercase().starts_with(&windir) {
+                        let name = Path::new(&p)
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        found.push(FoundApp { name, path: p });
+                    }
+                }
+                // SAFETY: h came from OpenProcess.
+                unsafe { CloseHandle(h) };
+            }
+            // SAFETY: as above.
+            ok = unsafe { Process32NextW(snap, &mut e) } != 0;
+        }
+        // SAFETY: snap came from CreateToolhelp32Snapshot.
+        unsafe { CloseHandle(snap) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn no_env(_: &str) -> Option<String> {
+        None
+    }
+
+    /// A shortcut with a LinkInfo that holds the ANSI local path, as Windows writes it.
+    fn lnk_with_linkinfo(path: &str, unicode_info: bool) -> Vec<u8> {
+        let mut b = vec![0u8; 0x4C];
+        b[0..4].copy_from_slice(&0x4Cu32.to_le_bytes());
+        b[0x14..0x18].copy_from_slice(&(0x2u32 | 0x80).to_le_bytes());
+        let header: u32 = if unicode_info { 0x24 } else { 0x1C };
+        let mut info = vec![0u8; header as usize];
+        let base_off = info.len() as u32;
+        info.extend(path.bytes());
+        info.push(0);
+        let suffix_off = info.len() as u32;
+        info.push(0);
+        let mut base_w = 0;
+        let mut suffix_w = 0;
+        if unicode_info {
+            base_w = info.len() as u32;
+            for u in path.encode_utf16() {
+                info.extend(u.to_le_bytes());
+            }
+            info.extend([0, 0]);
+            suffix_w = info.len() as u32;
+            info.extend([0, 0]);
+        }
+        let size = info.len() as u32;
+        info[0..4].copy_from_slice(&size.to_le_bytes());
+        info[4..8].copy_from_slice(&header.to_le_bytes());
+        info[8..12].copy_from_slice(&1u32.to_le_bytes());
+        info[16..20].copy_from_slice(&base_off.to_le_bytes());
+        info[24..28].copy_from_slice(&suffix_off.to_le_bytes());
+        if unicode_info {
+            info[28..32].copy_from_slice(&base_w.to_le_bytes());
+            info[32..36].copy_from_slice(&suffix_w.to_le_bytes());
+        }
+        b.extend(info);
+        b.extend([0u8; 4]);
+        b
+    }
+
+    #[test]
+    fn a_shortcut_gives_its_program_path() {
+        let p = r"C:\Users\me\AppData\Local\Programs\T3 Code\T3 Code.exe";
+        assert_eq!(lnk_target(&lnk_with_linkinfo(p, false), &no_env).as_deref(), Some(p));
+        assert_eq!(lnk_target(&lnk_with_linkinfo(p, true), &no_env).as_deref(), Some(p));
+    }
+
+    #[test]
+    fn a_shortcut_with_only_an_environment_path_is_expanded() {
+        let mut b = vec![0u8; 0x4C];
+        b[0..4].copy_from_slice(&0x4Cu32.to_le_bytes());
+        // HasName, unicode, and HasExpString; no LinkInfo.
+        b[0x14..0x18].copy_from_slice(&(0x4u32 | 0x80 | 0x200).to_le_bytes());
+        let name: Vec<u16> = "Notepad".encode_utf16().collect();
+        b.extend((name.len() as u16).to_le_bytes());
+        for u in name {
+            b.extend(u.to_le_bytes());
+        }
+        let mut block = vec![0u8; 0x314];
+        block[0..4].copy_from_slice(&0x314u32.to_le_bytes());
+        block[4..8].copy_from_slice(&0xA000_0001u32.to_le_bytes());
+        for (i, u) in r"%windir%\notepad.exe".encode_utf16().enumerate() {
+            block[8 + 260 + i * 2..8 + 262 + i * 2].copy_from_slice(&u.to_le_bytes());
+        }
+        b.extend(block);
+        b.extend([0u8; 4]);
+        let env = |n: &str| (n == "windir").then(|| r"C:\Windows".to_string());
+        assert_eq!(
+            lnk_target(&b, &env).as_deref(),
+            Some(r"C:\Windows\notepad.exe")
+        );
+    }
+
+    #[test]
+    fn a_broken_or_foreign_file_gives_no_path() {
+        assert_eq!(lnk_target(b"not a shortcut", &no_env), None);
+        assert_eq!(lnk_target(&[0x4C, 0, 0, 0], &no_env), None);
+        let mut cut = lnk_with_linkinfo(r"C:\a.exe", false);
+        cut.truncate(0x50);
+        assert_eq!(lnk_target(&cut, &no_env), None);
+    }
+
+    #[test]
+    fn uninstallers_and_helpers_are_left_out() {
+        assert!(is_junk("Uninstall T3 Code", r"C:\x\Uninstall T3 Code.exe"));
+        assert!(is_junk("Steam", r"C:\Steam\unins000.exe"));
+        assert!(is_junk("Python docs", r"C:\Python\Doc\python.chm"));
+        assert!(is_junk("Visit the website", r"C:\x\site.url"));
+        assert!(!is_junk("T3 Code", r"C:\x\T3 Code.exe"));
+        assert!(!is_junk("Firefox", "/usr/lib/firefox/firefox"));
+    }
+
+    #[test]
+    fn tidy_keeps_one_row_per_file_with_the_first_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("game.exe");
+        std::fs::write(&exe, b"x").unwrap();
+        let p = exe.to_string_lossy().into_owned();
+        let rows = tidy(vec![
+            FoundApp { name: "Space Game".into(), path: p.clone() },
+            FoundApp { name: "game".into(), path: p.clone() },
+            FoundApp { name: "Gone".into(), path: dir.path().join("gone.exe").to_string_lossy().into() },
+        ]);
+        assert_eq!(rows, vec![FoundApp { name: "Space Game".into(), path: p }]);
+    }
+
+    #[test]
+    fn the_search_matches_the_name_or_the_file_in_any_case() {
+        let apps = vec![
+            FoundApp { name: "T3 Code".into(), path: r"C:\a\T3 Code.exe".into() },
+            FoundApp { name: "Discord".into(), path: r"C:\b\Update.exe".into() },
+            FoundApp { name: "Steam".into(), path: r"C:\c\steam.exe".into() },
+        ];
+        let names = |q: &str| filter(&apps, q).iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names("t3"), vec!["T3 Code"]);
+        assert_eq!(names("STEAM"), vec!["Steam"]);
+        assert_eq!(names("update"), vec!["Discord"]);
+        assert_eq!(names("  ").len(), 3);
+    }
+
+    #[test]
+    fn store_manifests_name_their_programs() {
+        let xml = r#"<Package><Applications>
+            <Application Id="App" Executable="WhatsApp.exe" EntryPoint="x">
+              <uap:VisualElements DisplayName="WhatsApp" Square150x150Logo="a.png"/>
+            </Application>
+            <Application Id="Two" Executable="bin/Tool.exe">
+              <uap:VisualElements DisplayName="ms-resource:AppName"/>
+            </Application>
+            <Application Id="Web" StartPage="index.html"></Application>
+        </Applications></Package>"#;
+        assert_eq!(
+            manifest_apps(xml, "Fallback"),
+            vec![
+                ("WhatsApp".to_string(), "WhatsApp.exe".to_string()),
+                ("Fallback".to_string(), r"bin\Tool.exe".to_string()),
+            ]
+        );
+        assert_eq!(package_name("Microsoft.WindowsNotepad_11.2_x64__8wekyb"), "Windows Notepad");
+    }
+
+    #[test]
+    fn desktop_files_give_the_menu_name_and_program() {
+        let firefox = "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\n[Desktop Action new]\nName=New window\nExec=firefox --new-window\n";
+        assert_eq!(
+            desktop_entry(firefox),
+            Some(("Firefox".into(), "firefox".into()))
+        );
+        let quoted = "[Desktop Entry]\nName=My App\nExec=\"/opt/My App/app\" --x\n";
+        assert_eq!(
+            desktop_entry(quoted),
+            Some(("My App".into(), "/opt/My App/app".into()))
+        );
+        assert_eq!(desktop_entry("[Desktop Entry]\nName=H\nExec=h\nNoDisplay=true\n"), None);
+        assert_eq!(desktop_entry("[Desktop Entry]\nName=F\nExec=flatpak run org.x\n"), None);
+        assert_eq!(desktop_entry("[Desktop Entry]\nType=Link\nName=L\nExec=l\n"), None);
+    }
+
+    #[test]
+    fn environment_names_expand_and_unknown_ones_stay() {
+        let env = |n: &str| (n == "A").then(|| "x".to_string());
+        assert_eq!(expand_env("%A%\\b", &env), "x\\b");
+        assert_eq!(expand_env("%Z%\\b", &env), "%Z%\\b");
+        assert_eq!(expand_env("50% off", &env), "50% off");
+    }
+}
