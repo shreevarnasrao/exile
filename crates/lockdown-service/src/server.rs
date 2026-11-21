@@ -13,7 +13,7 @@ use lockdown_core::model::Millis;
 use lockdown_core::model::{AppEntry, EndRule, ListKind, Os, ProcessInfo};
 use lockdown_core::policy::{decide, Verdict};
 
-use crate::engine::Engine;
+use crate::engine::{Caller, Engine};
 use crate::platform::api::Platform;
 
 #[cfg(feature = "dev-escape")]
@@ -32,8 +32,16 @@ pub fn check_hello(req: &Request, token: &str) -> bool {
     }
 }
 
-/// Answer one request against the engine.
+/// Answer one request against the engine, from a caller the transport could not identify
+/// (the Linux socket, tests). Such a caller's window reports are refused.
 pub fn handle<P: Platform>(e: &mut Engine<P>, req: Request) -> Response {
+    handle_from(e, req, &Caller::default())
+}
+
+/// Answer one request against the engine. `caller` is what the transport read from the OS
+/// about the client when it connected (R45 addendum, 22 Nov 2026: only the desktop app may
+/// report windows).
+pub fn handle_from<P: Platform>(e: &mut Engine<P>, req: Request, caller: &Caller) -> Response {
     match req {
         // The transport checked the token before calling handle (R34).
         Request::Hello { .. } => Response::Ok,
@@ -48,14 +56,13 @@ pub fn handle<P: Platform>(e: &mut Engine<P>, req: Request) -> Response {
         Request::ReportWindows {
             pids,
             minimize_failed,
-        } => {
-            let minimize = e.report_windows(pids, minimize_failed);
-            if minimize.is_empty() {
-                Response::Ok
-            } else {
-                Response::Minimize { pids: minimize }
-            }
-        }
+        } => match e.report_windows(pids, minimize_failed, caller) {
+            Ok(minimize) if minimize.is_empty() => Response::Ok,
+            Ok(minimize) => Response::Minimize { pids: minimize },
+            Err(refused) => Response::Error {
+                message: refused.to_string(),
+            },
+        },
         Request::Health => {
             let (window_reports, window_report_age_ms) = e.window_health();
             Response::Health {
@@ -363,21 +370,31 @@ mod tests {
         );
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
+        let game = r"C:\Games\game.exe";
         save_seed(&dir, |st| {
-            st.lists
-                .push(testutil::block_list("l1", &["/opt/games/game"]));
+            st.lists.push(testutil::block_list("l1", &[game]));
             st.schedules
                 .push(testutil::at_schedule("s1", "l1", T0, T0 + 30 * MIN));
             st.settings.action = lockdown_core::model::BlockAction::Minimize;
             st.last_trusted = Some(T0);
         });
-        let mut e = engine_with(&dir, BOOT1, vec![proc(61, "/opt/games/game")]);
+        let mut plat = testutil::FakePlatform::new(Os::Windows, BOOT1);
+        plat.procs = vec![proc(61, game)];
+        let (store, load) = open_store(&dir);
+        let install = r"C:\Program Files\Lockdown";
+        let mut e = Engine::new(plat, store, load, install);
         e.use_window_reports();
         anchor_now(&mut e, T0);
+        // The real desktop app in session 1 (R45 addendum: only it may report).
+        let app = Caller {
+            path: Some(format!(r"{install}\lockdown.exe")),
+            session: Some(1),
+        };
         let report = |failed: Vec<u32>| Request::ReportWindows {
             pids: vec![61],
             minimize_failed: failed,
         };
+        let handle = |e: &mut Engine<testutil::FakePlatform>, req| handle_from(e, req, &app);
 
         assert_eq!(handle(&mut e, report(Vec::new())), Response::Ok);
         e.tick();
