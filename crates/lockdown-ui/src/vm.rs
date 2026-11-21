@@ -2408,8 +2408,10 @@ mod tests {
             vm.chrome_locked(),
             "the service refuses AllowChrome during a test"
         );
-        // Past the test's end: usable again.
+        // Past the test's end: usable again. The trusted now is what may_enforce reads,
+        // so it moves past the end too.
         vm.backend_fake().now = Some(now + 6 * 60_000);
+        vm.backend_fake().state.last_trusted = Some(now + 6 * 60_000);
         vm.refresh();
         assert!(!vm.chrome_locked());
         // No trusted time: fail closed, a running test still counts (R26, R27).
