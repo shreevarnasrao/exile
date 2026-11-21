@@ -37,6 +37,8 @@ The user can add an app from a list of apps opened in the last session.
 
 Test: `r03_add_recent_app`.
 
+Addendum (22 Nov 2026): one file joins a list once. Adding by path (R4) and adding a recent app skip a file the list already holds, with the same case-insensitive compare the picker uses (R43), and say "That app is already on the list" instead. Remove still takes every same-path copy an imported list may hold. Test: `ux_one_file_joins_the_list_once`.
+
 ### R4 Pick an exe
 
 On Windows the user can browse to an `.exe`. On Linux the user can browse to an executable file.
@@ -113,11 +115,15 @@ The user can save any number of lists. Each list has a name. Example names: Codi
 
 Test: `r15_named_lists`.
 
+Addendum (22 Nov 2026): the Delete button of one list waits only when that list is used by a running or scheduled block — the service's own rule (`list_in_use`) — not while any block on another list runs.
+
 ### R16 Schedule fields
 
 A schedule has a list, a start date and time, an end date and time, and an optional repeat. The length may be minutes or months. The repeat is daily, or a set of weekdays.
 
 Test: `r16_schedule_fields`.
+
+Addendum (22 Nov 2026): every schedule id is unique — the start, the list, and a counter when both repeat. Two schedules that share one start save both (R17). The Schedules form's own list pick reaches the view-model at once, so the 2-second poll writes the same list back and Save blocks the picked list; a stale pick clamps to the last list like the Lists and Start picks. Tests: `ux_two_schedules_of_one_start_save_both`, `ux_the_schedules_list_pick_stays_over_polls`.
 
 ### R17 Overlap
 
@@ -138,6 +144,8 @@ Addendum (21 Nov 2026, owner's choice: stricter edits only): a one-time block wi
 Before a save that cannot be undone, the UI shows the words "this cannot be undone" and waits for a second confirm.
 
 Test: `r19_confirm_before_save`.
+
+Addendum (22 Nov 2026): the confirm never opens over a save the core would refuse. When the end is not after the start (new block: an "Ends at" in the past; Schedules: an end before its start), the UI shows "The end is not after the start. Pick a later end time." at once and sends nothing. Test: `ux_a_past_end_never_opens_the_confirm`.
 
 ### R20 Stricter only
 
@@ -311,6 +319,8 @@ The window has the tabs Settings, Lists, Duration, Breaks, and Start, in that or
 
 Test: `r42_ui_tabs`.
 
+Addendum (22 Nov 2026): the Add apps picker shows one row per program file. Two programs that share a display name — a desktop install and its Store package, say — both stay, told apart by the path each row shows; no row hides behind another's name. Tests: `the_picker_keeps_same_name_apps_of_different_files`, `tidy_keeps_one_row_per_file_two_rows_for_two_files_of_one_name`.
+
 ### R43 App matching
 
 An app entry stores the exe path, the file name, and on Windows the PE `OriginalFilename` and `ProductName`, and a SHA-256 of the file.
@@ -422,6 +432,8 @@ Test: `focus_again_repeats_the_last_block_after_the_confirm`.
 Before Start, the page shows the end time big, the list, what else a block blocks (Chrome, Task Manager, the Settings app, from the settings), and for an allow list "Every other app closes" with the names of the open apps that will close. The confirm shows the same lines. A quick end time (12 PM, 5 PM, 9 PM, Tomorrow 9 AM) and a date and a time picker replace the typed date and time fields.
 
 Tests: `focus_start_summary_names_what_else_closes`, `focus_quick_end_times_and_pickers`.
+
+Addendum (22 Nov 2026): the open apps come from the ApplicationFrameHost-aware desktop window pids (`desktop_window_pids`, the set the service's own window rule uses), so an open Store (UWP) app is named too: its window belongs to ApplicationFrameHost, and the app inside the frame counts. Tests: `running_names_store_apps_the_frame_host_holds`, `running_rows` over `desktop_window_pids` (`ci-windows`).
 
 ### R56 Focus numbers
 

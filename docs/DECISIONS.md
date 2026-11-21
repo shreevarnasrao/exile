@@ -176,3 +176,16 @@ The owner asked to edit a block and its list during the block or once it is sche
 - Repeating blocks are left out: their end is the last day of the repeat, not today's end, so "later" would mean more days, not more minutes. A new block covers that case.
 - The window asks the R19 confirm first, because the change cannot be undone.
 - A dev build refuses any extension (R40), so a dev block never runs past 5 minutes.
+## 22 Nov 2026: the ui-lists review fixes (findings 1, 2, 3, 4, 5, 7, 8)
+
+The red-team review of the New block page, the Lists page and the Add apps picker found seven real flaws. All are fixed on their own rules' addenda in `docs/SPEC.md`.
+
+- The Schedules form's list picker now reaches the view-model, so the 2-second poll does not reset it and Save schedules the picked list (R16 addendum).
+- Schedule ids hold the start, the list and a counter, so two schedules at one start save both (R16, R17).
+- One file joins a list once: add by path, add from recent apps and the picker all dedupe with the same case-insensitive compare, and Remove takes every same-path copy (R3 addendum).
+- The "will close" line of Start and the confirm counts open Store (UWP) apps, through the ApplicationFrameHost-aware `desktop_window_pids` the service itself uses (R55 addendum).
+- The Delete button of one list waits only while that list is used by a running or scheduled block, exactly the service rule; other lists stay deletable (R15 addendum).
+- The Add apps picker keeps a second program file that shares a display name (one row per file), told apart by the path on the row (R42 addendum).
+- An end not after the start shows its message at once and never opens the "This cannot be undone." confirm (R19 addendum).
+
+Finding 6 (Squirrel `--processStart` shortcuts missing from the scan) was not part of this task and stays open.

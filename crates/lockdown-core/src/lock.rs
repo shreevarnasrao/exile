@@ -110,9 +110,11 @@ fn may_enforce(s: &Schedule, now: Option<Millis>, boot_id: &str) -> bool {
     }
 }
 
-/// True when a schedule that has not ended uses this list. With trusted time unknown every
-/// schedule that was not cancelled counts (fail closed).
-fn list_in_use(state: &State, list_id: &str, now: Option<Millis>, boot_id: &str) -> bool {
+/// True when a schedule that has not ended uses this list — the rule of `DeleteList` and the
+/// stricter-edit rule of `UpdateList`. With trusted time unknown every schedule that was
+/// not cancelled counts (fail closed). The window reads it too, so its Delete button shows
+/// exactly the service's rule.
+pub fn list_in_use(state: &State, list_id: &str, now: Option<Millis>, boot_id: &str) -> bool {
     state.schedules.iter().any(|s| {
         s.list_id == list_id
             && match now {
