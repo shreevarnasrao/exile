@@ -364,7 +364,9 @@ impl<P: Platform> Engine<P> {
         let at = self.platform.mono_ms();
         self.window_report = Some((at, pids.into_iter().collect()));
         self.minimize_refused.extend(minimize_failed);
-        std::mem::take(&mut self.minimize_queue).into_keys().collect()
+        std::mem::take(&mut self.minimize_queue)
+            .into_keys()
+            .collect()
     }
 
     /// The latest window report's pids, when it is at most [`WINDOW_REPORT_MAX_AGE_MS`] old.
