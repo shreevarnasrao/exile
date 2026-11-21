@@ -447,7 +447,10 @@ impl AppVM {
     // ---- the confirm dialog (R19) ----
 
     fn save(&mut self, change: Change) {
-        if matches!(change, Change::StartNow { .. } | Change::AddSchedule { .. }) {
+        if matches!(
+            change,
+            Change::StartNow { .. } | Change::AddSchedule { .. } | Change::TightenSchedule { .. }
+        ) {
             self.pending = Some(Request::Change { change });
         } else {
             self.send(Request::Change { change });
@@ -491,6 +494,25 @@ impl AppVM {
                 allowance_min: None,
                 intention: None,
             }),
+            // R18 addendum: the block as it will be after the change, so the dialog says
+            // the new end.
+            Request::Change {
+                change:
+                    Change::TightenSchedule {
+                        id,
+                        start_now,
+                        add_minutes,
+                    },
+            } => {
+                let mut s = self.state.schedules.iter().find(|s| s.id == *id)?.clone();
+                if *start_now && s.start > now {
+                    s.start = now;
+                }
+                if let EndRule::At { end } = &mut s.end {
+                    *end += i64::from(*add_minutes) * 60_000;
+                }
+                Some(s)
+            }
             _ => None,
         }
     }
@@ -529,6 +551,9 @@ impl AppVM {
                 Request::Change {
                     change: Change::AddSchedule { schedule },
                 } => schedule.id.starts_with("now-"),
+                Request::Change {
+                    change: Change::TightenSchedule { start_now, .. },
+                } => *start_now,
                 _ => false,
             };
             // One call only: the window polls right after (main.rs), so the tab fills at once.
@@ -1815,6 +1840,21 @@ impl AppVM {
         }
     }
 
+    /// R18 addendum: make a one-time block stricter: start it now, and/or end it `minutes`
+    /// later, after the confirm. The service judges it (it refuses anything looser).
+    pub fn tighten_block(&mut self, id: String, start_now: bool, minutes: i32) {
+        let add_minutes = u32::try_from(minutes).unwrap_or(0).min(24 * 60);
+        if !start_now && add_minutes == 0 {
+            return;
+        }
+        // The confirm (R19) asks first: the change cannot be undone.
+        self.save(Change::TightenSchedule {
+            id,
+            start_now,
+            add_minutes,
+        });
+    }
+
     // ---- allowance (Status tab) ----
 
     /// One row per enforcing block with an allowance: the list's name, the minutes left and
@@ -1993,6 +2033,46 @@ mod tests {
         assert_eq!(vm.tab, Tab::Start);
         assert_eq!(vm.selected_list().map(|l| l.apps.len()), Some(0));
         assert_eq!(vm.selected_list().map(|l| l.id.as_str()), Some("l1"));
+    }
+
+    /// R18 addendum: "+15 min" waits for the confirm, which names the new end; Yes sends one
+    /// TightenSchedule.
+    #[test]
+    fn tighten_block_waits_for_the_confirm() {
+        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
+        vm.start_now();
+        vm.confirm();
+        vm.refresh();
+        let id = vm.state.schedules[0].id.clone();
+        let EndRule::At { end } = vm.state.schedules[0].end else {
+            panic!("expected an end time");
+        };
+        vm.tighten_block(id.clone(), false, 15);
+        assert!(vm.confirm_needed());
+        let pending = vm
+            .pending_schedule(end - 60_000)
+            .expect("the block after the change");
+        assert_eq!(
+            pending.end,
+            EndRule::At {
+                end: end + 15 * 60_000
+            }
+        );
+        vm.cancel();
+        assert_eq!(vm.sent_changes().len(), 1);
+        vm.tighten_block(id.clone(), false, 15);
+        vm.confirm();
+        assert_eq!(
+            vm.sent_changes().last(),
+            Some(&Change::TightenSchedule {
+                id,
+                start_now: false,
+                add_minutes: 15
+            })
+        );
+        // Nothing to change: nothing waits.
+        vm.tighten_block("x".to_string(), false, 0);
+        assert!(!vm.confirm_needed());
     }
 
     #[test]

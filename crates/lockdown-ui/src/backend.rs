@@ -179,6 +179,21 @@ impl FakeBackend {
             Change::DeleteList { id } => self.state.lists.retain(|l| l.id != id),
             Change::AddSchedule { schedule } => self.state.schedules.push(schedule),
             Change::RemoveSchedule { id } => self.state.schedules.retain(|s| s.id != id),
+            Change::TightenSchedule {
+                id,
+                start_now,
+                add_minutes,
+            } => {
+                let t = now.unwrap_or_else(now_millis);
+                if let Some(sc) = self.state.schedules.iter_mut().find(|s| s.id == id) {
+                    if start_now && sc.start > t {
+                        sc.start = t;
+                    }
+                    if let EndRule::At { end } = &mut sc.end {
+                        *end += i64::from(add_minutes) * 60_000;
+                    }
+                }
+            }
             Change::StartNow {
                 list_id,
                 minutes,

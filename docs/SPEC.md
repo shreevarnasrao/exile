@@ -131,6 +131,8 @@ After the user saves a schedule, Lockdown rejects an edit, a shorter end, or a d
 
 Test: `r18_saved_schedule_is_fixed`.
 
+Addendum (21 Nov 2026, owner's choice: stricter edits only): a one-time block with an end time may still be made stricter, while it runs or before it starts. It may end later, and a block that has not started may start now. The Status page offers "+15 min" and "+1 hour" on the running block, "+15 min" on the other active blocks, and "Start now" and "+15 min" on each scheduled block, each after the R19 confirm. A repeating block, a test block and a block until restart cannot be changed. A block lasts at most one year. Tests: `r18_running_block_can_end_later`, `r18_scheduled_block_can_start_now_and_end_later`, `r18_tighten_refuses_what_it_cannot_do`.
+
 ### R19 Confirm
 
 Before a save that cannot be undone, the UI shows the words "this cannot be undone" and waits for a second confirm.

@@ -20,7 +20,8 @@ use crate::icons::Icon;
 use crate::vm::{friendly, friendly_date, AppVM, CONFIRM_TEXT};
 use crate::{
     AllowRow, AppRow, AppState, BlockRow, BlockedRow, ChipRow, DateValue, DayRow, HealthRow,
-    HeroRow, ListRow, LockdownUI, PickRow, SchedRow, StatsRow, StatusRow, TimeValue, TimedRow,
+    HeroRow, ListRow, LockdownUI, NextRow, PickRow, SchedRow, StatsRow, StatusRow, TimeValue,
+    TimedRow,
 };
 
 fn now_millis() -> Millis {
@@ -48,6 +49,8 @@ pub struct PickSnap {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeroSnap {
     pub shown: bool,
+    pub id: String,
+    pub can_extend: bool,
     pub list: String,
     pub kind: String,
     pub is_test: bool,
@@ -150,8 +153,10 @@ pub struct Snapshot {
     // Status
     pub hero: HeroSnap,
     pub stats: [String; 3],
-    pub block_rows: Vec<(String, String, String, bool, bool)>,
-    pub scheduled_next: Vec<String>,
+    /// id, can end later, name, ends, left, in break, is test.
+    pub block_rows: Vec<(String, bool, String, String, String, bool, bool)>,
+    /// id, words, can start now or end later.
+    pub scheduled_next: Vec<(String, String, bool)>,
     pub notice_rows: Vec<(String, String)>,
     pub enforcing_apps: Vec<String>,
     pub allow_rows: Vec<(String, String, bool, bool)>,
@@ -441,6 +446,13 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
     out.hero = match &hero {
         Some(h) => HeroSnap {
             shown: true,
+            id: h.id.clone(),
+            can_extend: vm.status.as_ref().is_some_and(|st| {
+                st.state
+                    .schedules
+                    .iter()
+                    .any(|sc| sc.id == h.id && lockdown_core::lock::can_tighten(sc))
+            }),
             list: h.list.clone(),
             kind: if h.allow { "Allow list" } else { "Block list" }.to_string(),
             is_test: h.is_test,
@@ -479,6 +491,8 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
                 EndRule::UntilRestart { .. } => ("restart".to_string(), String::new()),
             };
             out.block_rows.push((
+                id.to_string(),
+                lockdown_core::lock::can_tighten(sc),
                 crate::notices::label(&st.state, id),
                 ends,
                 left,
@@ -494,10 +508,14 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
                 continue;
             }
             if let Some(ns) = next_start(sc, now) {
-                out.scheduled_next.push(format!(
-                    "{}, starts {}",
-                    crate::notices::label(&st.state, &sc.id),
-                    friendly(ns, now, use_24h)
+                out.scheduled_next.push((
+                    sc.id.clone(),
+                    format!(
+                        "{}, starts {}",
+                        crate::notices::label(&st.state, &sc.id),
+                        friendly(ns, now, use_24h)
+                    ),
+                    lockdown_core::lock::can_tighten(sc),
                 ));
             }
         }
@@ -599,6 +617,8 @@ fn time(v: (i32, i32)) -> TimeValue {
 pub fn hero_row(h: &HeroSnap, left_ms: Option<Millis>) -> HeroRow {
     HeroRow {
         shown: h.shown,
+        id: h.id.clone().into(),
+        can_extend: h.can_extend,
         list: h.list.clone().into(),
         kind: h.kind.clone().into(),
         is_test: h.is_test,
@@ -871,18 +891,31 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
         g.set_block_rows(model(
             new.block_rows
                 .iter()
-                .map(|(name, ends, left, in_break, is_test)| BlockRow {
-                    name: name.into(),
-                    ends: ends.into(),
-                    left: left.into(),
-                    in_break: *in_break,
-                    is_test: *is_test,
-                })
+                .map(
+                    |(id, can_extend, name, ends, left, in_break, is_test)| BlockRow {
+                        id: id.into(),
+                        can_extend: *can_extend,
+                        name: name.into(),
+                        ends: ends.into(),
+                        left: left.into(),
+                        in_break: *in_break,
+                        is_test: *is_test,
+                    },
+                )
                 .collect(),
         ));
     }
     if changed(&|o| o.scheduled_next == new.scheduled_next) {
-        g.set_scheduled_next(strings(&new.scheduled_next));
+        g.set_scheduled_next(model(
+            new.scheduled_next
+                .iter()
+                .map(|(id, text, can_tighten)| NextRow {
+                    id: id.into(),
+                    text: text.into(),
+                    can_tighten: *can_tighten,
+                })
+                .collect(),
+        ));
     }
     if changed(&|o| o.notice_rows == new.notice_rows) {
         g.set_notice_rows(model(

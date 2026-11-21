@@ -141,6 +141,7 @@ fn allowed_while_tampered(change: &Change) -> bool {
             | Change::StartTest { .. }
             | Change::CancelTest { .. }
             | Change::StopAllowance { .. }
+            | Change::TightenSchedule { .. }
     )
 }
 
@@ -245,6 +246,9 @@ fn dev_block_too_long(change: &Change) -> bool {
             EndRule::At { end } => end - schedule.start > DEV_MAX_BLOCK_MS,
             EndRule::UntilRestart { .. } => true,
         },
+        // The longer block is judged by the service before it applies (R40): any extension
+        // in a dev build is refused, so a dev block never runs past 5 minutes.
+        Change::TightenSchedule { add_minutes, .. } => *add_minutes > 0,
         _ => false,
     }
 }
