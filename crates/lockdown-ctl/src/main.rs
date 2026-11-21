@@ -148,6 +148,9 @@ fn ask(cmd: Command, client: &mut Client) -> Result<Response, String> {
         Command::RemoveSchedule { id } => Request::Change {
             change: Change::RemoveSchedule { id },
         },
+        Command::DeleteList { id } => Request::Change {
+            change: Change::DeleteList { id },
+        },
         Command::Settings(pairs) => Request::Change {
             change: Change::UpdateSettings {
                 settings: saved_settings(pairs)?,
@@ -158,7 +161,15 @@ fn ask(cmd: Command, client: &mut Client) -> Result<Response, String> {
             let Some(mut list) = status.state.lists.into_iter().find(|l| l.id == *list_id) else {
                 return Err(format!("the service has no saved list {list_id:?}"));
             };
-            list.apps.push(app_of(&path)?);
+            let entry = app_of(&path)?;
+            // A second add of the same program changes nothing (Windows paths ignore case).
+            if !list
+                .apps
+                .iter()
+                .any(|e| e.path.eq_ignore_ascii_case(&entry.path))
+            {
+                list.apps.push(entry);
+            }
             Request::Change {
                 change: Change::UpdateList { list },
             }
@@ -256,6 +267,9 @@ enum Command {
     RemoveSchedule {
         id: String,
     },
+    DeleteList {
+        id: String,
+    },
     Settings(Vec<(String, String)>),
 }
 
@@ -312,6 +326,9 @@ fn parse(args: &[String]) -> Result<Command, String> {
         }),
         "remove-schedule" => Ok(Command::RemoveSchedule {
             id: one_word(rest, "the schedule id")?,
+        }),
+        "delete-list" => Ok(Command::DeleteList {
+            id: one_word(rest, "the list id")?,
         }),
         "add-app" | "remove-app" => {
             if rest.len() != 2 {
@@ -590,6 +607,18 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn delete_list_parses_one_id() {
+        assert_eq!(
+            parse(&args(&["delete-list", "lst1"])).expect("delete-list"),
+            Command::DeleteList {
+                id: "lst1".to_string()
+            }
+        );
+        assert!(parse(&args(&["delete-list"])).is_err());
+        assert!(parse(&args(&["delete-list", "a", "b"])).is_err());
     }
 
     #[test]
