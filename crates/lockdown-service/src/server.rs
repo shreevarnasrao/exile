@@ -45,6 +45,10 @@ pub fn handle<P: Platform>(e: &mut Engine<P>, req: Request) -> Response {
         },
         Request::Change { change } => apply_change(e, change),
         Request::RestartApp { entry } => restart_app(e, entry),
+        Request::ReportWindows { pids } => {
+            e.report_windows(pids);
+            Response::Ok
+        }
         #[cfg(feature = "dev-escape")]
         Request::DevEscape => dev_escape(e),
     }

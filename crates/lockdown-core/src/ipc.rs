@@ -25,6 +25,12 @@ pub enum Request {
     },
     /// R3: apps seen in this session.
     Recent,
+    /// Windows: the pids that own a visible top-level window on the user's desktop. The
+    /// user-session part of the app sends it every second; the service, in session 0, sees
+    /// no user windows itself (allow-list background rule, R45 addendum).
+    ReportWindows {
+        pids: Vec<u32>,
+    },
     /// R40, R47: cancel every block that started less than 5 minutes ago (dev builds only).
     #[cfg(feature = "dev-escape")]
     DevEscape,
