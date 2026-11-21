@@ -452,6 +452,57 @@ fn r28_chrome_blocked_by_default() {
     assert_eq!(decide(&ip3, &chrome), Verdict::Allow);
 }
 
+/// The Health check's test block blocks only its test app: Chrome, Task Manager and Settings
+/// stay open (21 Nov 2026: the check closed Chrome). A real block, or a test block of the
+/// owner's, still closes them.
+#[test]
+fn self_check_block_starts_no_global_rule() {
+    let chrome = with_pe(
+        with_sha(
+            proc(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            CHROME_SHA,
+        ),
+        "chrome.exe",
+        "Google Chrome",
+    );
+    let taskmgr = with_pe(
+        proc(r"C:\Windows\System32\taskmgr.exe"),
+        "taskmgr.exe",
+        "Microsoft® Windows® Operating System",
+    );
+    let probe = proc(r"C:\Users\u\AppData\Local\Temp\lockdown-check-1\lockdown-check.exe");
+    let decide_at = |st: &State, p: &ProcessInfo| {
+        let mut ip = input(st);
+        ip.now = Some(at(10, 0));
+        decide(&ip, p)
+    };
+    let mut st = state();
+    st.settings.block_task_manager = true;
+    st.lists.push(block_list(
+        "check-1",
+        &[r"C:\Users\u\AppData\Local\Temp\lockdown-check-1\lockdown-check.exe"],
+    ));
+    let mut check = sched("check-1-test", "check-1", at(9, 0), at(12, 0));
+    check.test_mode = true;
+    st.schedules.push(check);
+    assert_eq!(decide_at(&st, &probe), Verdict::Block);
+    assert_eq!(decide_at(&st, &chrome), Verdict::Allow);
+    assert_eq!(decide_at(&st, &taskmgr), Verdict::Allow);
+
+    // The same id on a real block counts as a real block.
+    let mut real = st.clone();
+    real.schedules[0].test_mode = false;
+    assert_eq!(decide_at(&real, &chrome), Verdict::Block);
+    assert_eq!(decide_at(&real, &taskmgr), Verdict::Block);
+
+    // Another test block next to the check: the global rules hold.
+    let mut both = st.clone();
+    let mut other = sched("t2", "check-1", at(9, 0), at(12, 0));
+    other.test_mode = true;
+    both.schedules.push(other);
+    assert_eq!(decide_at(&both, &chrome), Verdict::Block);
+}
+
 /// R29: copies of Chrome are blocked even when Chrome itself is allowed elsewhere.
 #[test]
 fn r29_chrome_copies_blocked() {

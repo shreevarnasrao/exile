@@ -124,14 +124,23 @@ fn decide_one(input: &PolicyInput, p: &ProcessInfo) -> Decision {
         return Decision::Allow;
     }
     let settings = &input.state.settings;
+    // Steps 3 and 4 hold during every real block, not during the Health check's test block
+    // alone, which blocks only its own test app.
+    let real_block = input
+        .state
+        .schedules
+        .iter()
+        .any(|s| !s.is_self_check() && schedule_enforcing(s, input));
     // 3. Task Manager / settings app with the switch on: Block (R10, R11).
-    if (settings.block_task_manager && is_task_manager(p, input.os))
-        || (settings.block_settings && is_settings_app(p, input.os))
+    if real_block
+        && ((settings.block_task_manager && is_task_manager(p, input.os))
+            || (settings.block_settings && is_settings_app(p, input.os)))
     {
         return Decision::Block;
     }
     // 4. Chrome not allowed in settings: Block (R28, R29).
-    if is_chrome(p, input.chrome_hashes, input.os)
+    if real_block
+        && is_chrome(p, input.chrome_hashes, input.os)
         && !chrome_is_allowed(p, &settings.chrome_allowed, input.os)
     {
         return Decision::Block;

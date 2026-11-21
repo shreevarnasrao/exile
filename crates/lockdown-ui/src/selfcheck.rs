@@ -20,8 +20,9 @@ pub const PROBE_FILE: &str = if cfg!(windows) {
 } else {
     "lockdown-check"
 };
-/// The start of the ids of the check's list and test block.
-const CHECK_ID_PREFIX: &str = "check-";
+/// The start of the ids of the check's list and test block; the service knows its test block
+/// by it and starts no Chrome, Task Manager or Settings rule for it.
+const CHECK_ID_PREFIX: &str = lockdown_core::model::SELF_CHECK_ID_PREFIX;
 /// How long the service has to close the copy.
 const CLOSE_WITHIN: Duration = Duration::from_secs(10);
 
