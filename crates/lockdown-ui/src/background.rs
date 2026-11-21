@@ -45,6 +45,12 @@ mod win {
     use super::*;
     use crate::focus::CardNote;
     use crate::BlockedCard;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetForegroundWindow, GetWindowLongPtrW, SetForegroundWindow,
+        SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_APPWINDOW,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    };
 
     /// How long one card stays.
     const CARD_SHOWN: Duration = Duration::from_secs(4);
@@ -122,8 +128,12 @@ mod win {
             let cards: Vec<_> = vm
                 .cards
                 .drain(..)
-                .map(|c| {
+                .map(|mut c| {
                     let icon = crate::icons::of_file(&c.path);
+                    // The name the app gives itself (Paint, not Mspaint), when it has one.
+                    if let Some(name) = file_description(&c.path) {
+                        c.title = format!("{name} blocked");
+                    }
                     (c, icon)
                 })
                 .collect();
@@ -175,8 +185,11 @@ mod win {
                 .unwrap_or_default(),
             );
             place(card);
+            // SAFETY: plain reads of the window that has the keyboard now.
+            let before = unsafe { GetForegroundWindow() };
             card.show().ok()?;
             place(card);
+            quiet(before);
             Some(())
         });
         if made.is_none() {
@@ -191,6 +204,80 @@ mod win {
                 });
             });
         });
+    }
+
+    /// Keep the card off the taskbar and out of the way: a tool window that never takes the
+    /// keyboard, and the window the user worked in gets it back.
+    fn quiet(before: HWND) {
+        let title: Vec<u16> = "Lockdown card".encode_utf16().chain(Some(0)).collect();
+        // SAFETY: the title is NUL-terminated; every call below takes the handle found here
+        // or the one read before the card showed, and a stale handle only fails the call.
+        unsafe {
+            let h = FindWindowW(std::ptr::null(), title.as_ptr());
+            if h.is_null() {
+                return;
+            }
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            let ex = (ex | WS_EX_TOOLWINDOW as isize | WS_EX_NOACTIVATE as isize)
+                & !(WS_EX_APPWINDOW as isize);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex);
+            // The taskbar reads the style when a window shows: show it again, without focus.
+            ShowWindow(h, SW_HIDE);
+            ShowWindow(h, SW_SHOWNOACTIVATE);
+            if !before.is_null() && before != h {
+                SetForegroundWindow(before);
+            }
+        }
+    }
+
+    /// The FileDescription of a program's version data (`Paint` for mspaint.exe), or `None`
+    /// when it has none or only a framework's name.
+    fn file_description(path: &str) -> Option<String> {
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+        };
+        let w: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+        let mut ignored = 0u32;
+        // SAFETY: w is NUL-terminated; the buffer is the size Windows asked for.
+        let size = unsafe { GetFileVersionInfoSizeW(w.as_ptr(), &mut ignored) };
+        if size == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        // SAFETY: buf holds size bytes.
+        if unsafe { GetFileVersionInfoW(w.as_ptr(), 0, size, buf.as_mut_ptr().cast()) } == 0 {
+            return None;
+        }
+        let query = |key: &str| -> Option<(*const u8, u32)> {
+            let k: Vec<u16> = key.encode_utf16().chain(Some(0)).collect();
+            let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+            let mut len = 0u32;
+            // SAFETY: buf is the version block GetFileVersionInfoW filled; ptr points into it.
+            let ok = unsafe { VerQueryValueW(buf.as_ptr().cast(), k.as_ptr(), &mut ptr, &mut len) };
+            (ok != 0 && !ptr.is_null() && len > 0).then_some((ptr as *const u8, len))
+        };
+        // The first language and code page the file names.
+        let (tp, tl) = query("\\VarFileInfo\\Translation")?;
+        if tl < 4 {
+            return None;
+        }
+        // SAFETY: the translation entry is at least 4 bytes, read above.
+        let (lang, cp) = unsafe {
+            let p = tp as *const u16;
+            (p.read_unaligned(), p.add(1).read_unaligned())
+        };
+        let (dp, dl) = query(&format!(
+            "\\StringFileInfo\\{lang:04x}{cp:04x}\\FileDescription"
+        ))?;
+        // SAFETY: dl UTF-16 units at dp, inside buf.
+        let units = unsafe { std::slice::from_raw_parts(dp as *const u16, dl as usize) };
+        let name = String::from_utf16_lossy(units)
+            .trim_end_matches('\0')
+            .trim()
+            .to_string();
+        let generic = ["electron", "application", ""];
+        (!generic.contains(&name.to_lowercase().as_str()) && name.chars().count() <= 40)
+            .then_some(name)
     }
 
     /// The card's place: the bottom right corner of the work area, above the taskbar.

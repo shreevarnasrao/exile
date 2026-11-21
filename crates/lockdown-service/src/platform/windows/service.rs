@@ -24,8 +24,6 @@ use std::time::{Duration, Instant};
 
 use lockdown_core::ipc::{self, Request, Response};
 use lockdown_core::lock::{self, Change};
-use lockdown_core::model::EndRule;
-use lockdown_core::schedule;
 
 use windows_service::define_windows_service;
 use windows_service::service::{
@@ -337,9 +335,8 @@ fn spawn_workers(
         let stop = Arc::clone(&stop);
         move || pipe_loop(engine, stop, token, ipc::WINDOWS_PIPE)
     });
-    spawn_worker(Arc::clone(&left), move || {
-        watchdog_loop(engine, stop, install)
-    });
+    drop(engine);
+    spawn_worker(Arc::clone(&left), move || watchdog_loop(stop, install));
     left
 }
 
@@ -514,10 +511,11 @@ fn pipe_loop(engine: EngineRef, stop: Arc<AtomicBool>, token: String, pipe_name:
     }
 }
 
-/// The UI watchdog (R36): every 10 s, while any schedule has not ended, start
-/// `<install>\lockdown.exe --background` in the active console session when it is not
-/// running there. Never in session 0; skipped when no user is logged on.
-fn watchdog_loop(engine: EngineRef, stop: Arc<AtomicBool>, install: PathBuf) {
+/// The UI watchdog (R36): every 10 s, start `<install>\lockdown.exe --background` in the
+/// active console session when it is not running there. Never in session 0; skipped when no
+/// user is logged on. It runs whether or not a block is on (21 Nov 2026): the background
+/// process holds the tray icon, and an update that closes the old one gets the new one back.
+fn watchdog_loop(stop: Arc<AtomicBool>, install: PathBuf) {
     let folder = install.to_string_lossy().into_owned();
     // Fix 7: the watchdog's snapshot runs on its own platform with the engine lock free, and
     // reads no command-line files (it only needs names, paths and sessions).
@@ -527,9 +525,6 @@ fn watchdog_loop(engine: EngineRef, stop: Arc<AtomicBool>, install: PathBuf) {
         rest(&stop, WATCHDOG_MS);
         if stop.load(Ordering::SeqCst) {
             return;
-        }
-        if !any_schedule_alive(&lock_engine(&engine)) {
-            continue;
         }
         let session = unsafe { WTSGetActiveConsoleSessionId() };
         if session == 0 || session == u32::MAX {
@@ -561,28 +556,6 @@ fn path_in_folder(path: &str, folder: &str) -> bool {
     }
     prefix.push('\\');
     key.starts_with(&prefix)
-}
-
-/// True while any non-cancelled schedule has not ended (test-mode blocks included: they are
-/// blocks too). With no trusted time the same fail-closed shape the lock uses (R26, R27).
-fn any_schedule_alive<P: Platform>(engine: &Engine<P>) -> bool {
-    let boot = engine.platform.boot_id();
-    match engine.trusted_now() {
-        Some(t) => engine
-            .state
-            .schedules
-            .iter()
-            .any(|s| !s.cancelled && !schedule::has_ended(s, t, &boot)),
-        None => engine.state.schedules.iter().any(|s| {
-            if s.cancelled {
-                return false;
-            }
-            match &s.end {
-                EndRule::At { .. } => true,
-                EndRule::UntilRestart { boot_id: saved } => *saved == boot,
-            }
-        }),
-    }
 }
 
 /// Start the UI in `session` as the logged-on user (R36). Every failure is logged, never
@@ -743,54 +716,6 @@ mod tests {
             r"C:\Program Files\Lockdown\lockdown.exe",
             other
         ));
-    }
-
-    #[test]
-    fn r36_watchdog_wakes_for_live_schedules() {
-        let tmp = tempfile::tempdir().expect("temp dir");
-        let (store, load) = open_store(tmp.path());
-        let mut e = Engine::new(linux_platform(BOOT1, Vec::new()), store, load, INSTALL);
-        assert!(
-            !any_schedule_alive(&e),
-            "no schedules: nothing to keep alive"
-        );
-
-        // A block that has not ended keeps the watchdog busy.
-        e.state
-            .schedules
-            .push(at_schedule("s", "l", T0, T0 + 10 * MIN));
-        anchor_now(&mut e, T0);
-        assert!(any_schedule_alive(&e), "a running block is alive");
-
-        // Past the end it is no longer alive.
-        e.platform.mono += 11 * MIN;
-        assert!(!any_schedule_alive(&e), "an ended block is not alive");
-    }
-
-    #[test]
-    fn r36_watchdog_no_trusted_time_fails_closed() {
-        let tmp = tempfile::tempdir().expect("temp dir");
-        let (store, load) = open_store(tmp.path());
-        let mut e = Engine::new(linux_platform(BOOT1, Vec::new()), store, load, INSTALL);
-
-        // No trusted time (R26): an At block counts as alive.
-        e.state
-            .schedules
-            .push(at_schedule("s", "l", T0, T0 + 10 * MIN));
-        assert!(
-            any_schedule_alive(&e),
-            "no trusted time: an At block stays alive"
-        );
-
-        // An UntilRestart block from an older boot is provably over.
-        e.state.schedules.clear();
-        e.state
-            .schedules
-            .push(until_restart_schedule("s", "l", T0, "some-older-boot"));
-        assert!(
-            !any_schedule_alive(&e),
-            "no trusted time: an old UntilRestart block is over"
-        );
     }
 
     /// RT7W-02: a user process that holds the pipe name must not keep the UI's pipe down
