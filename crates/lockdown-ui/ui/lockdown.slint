@@ -3,7 +3,7 @@
 // components.slint (the controls); each page has its own file in pages/. The pages only show
 // state: every save goes out as an ipc::Request through a callback, and the service judges.
 
-import { DatePickerPopup, TimePickerPopup } from "std-widgets.slint";
+import { DatePickerPopup, TimePickerPopup, Date, Time } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { AppState } from "state.slint";
 import { InfoBar, InfoKind } from "components.slint";
@@ -33,6 +33,9 @@ export component LockdownUI inherits Window {
 
     // The field the open date or time picker writes.
     property <string> pick-target;
+    // The value the open picker starts on.
+    property <Date> pick-date;
+    property <Time> pick-time;
 
     public function open-date(target: string) {
         root.pick-target = target;
@@ -40,7 +43,7 @@ export component LockdownUI inherits Window {
             : target == "sched-start" ? AppState.sched-date
             : target == "sched-end" ? AppState.sched-end-date
             : AppState.repeat-until;
-        date-popup.date = { year: v.year, month: v.month, day: v.day };
+        root.pick-date = { year: v.year, month: v.month, day: v.day };
         date-popup.show();
     }
 
@@ -49,7 +52,7 @@ export component LockdownUI inherits Window {
         let v = target == "start-end" ? AppState.start-end-time
             : target == "sched-start" ? AppState.sched-time
             : AppState.sched-end-time;
-        time-popup.time = { hour: v.hour, minute: v.minute, second: 0 };
+        root.pick-time = { hour: v.hour, minute: v.minute, second: 0 };
         time-popup.show();
     }
 
@@ -114,6 +117,7 @@ export component LockdownUI inherits Window {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         title: "Pick a date";
+        date: root.pick-date;
         accepted(d) => {
             AppState.date-picked(root.pick-target, d.year, d.month, d.day);
             date-popup.close();
@@ -124,6 +128,7 @@ export component LockdownUI inherits Window {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         title: "Pick a time";
+        time: root.pick-time;
         use-24-hour-format: AppState.use-24h;
         accepted(t) => {
             AppState.time-picked(root.pick-target, t.hour, t.minute);

@@ -254,6 +254,8 @@ export component TextField inherits Rectangle {
             input := TextInput {
                 width: parent.width;
                 height: parent.height;
+                // The field itself tells the screen reader its text.
+                accessible-role: none;
                 single-line: true;
                 enabled: root.enabled;
                 input-type: root.input-type;

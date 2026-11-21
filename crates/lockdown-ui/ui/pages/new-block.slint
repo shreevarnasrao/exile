@@ -259,6 +259,10 @@ export component NewBlockPage inherits VerticalLayout {
             background: Theme.stroke;
         }
         HorizontalLayout {
+            // Placed, not laid out by the bar, so its padding may follow the page's width.
+            x: 0;
+            width: parent.width;
+            height: parent.height;
             padding-left: Theme.s6;
             padding-right: max(Theme.s6, root.width - Theme.page-max - Theme.s6);
             padding-top: Theme.s3;
