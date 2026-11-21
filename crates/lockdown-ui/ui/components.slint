@@ -1,0 +1,952 @@
+// The building blocks of every page: the text styles, the line icons, the controls (button,
+// text field, select, switch, check box, segmented choice) and the surfaces (card, setting
+// row, info bar, dialog). Each one takes its numbers and colors from Theme only. Every
+// control works from the keyboard: Tab reaches it, Space or Enter acts, and the focus ring
+// shows where the keyboard is (R50).
+
+import { Theme } from "theme.slint";
+
+// ---- text ----
+
+export component Caption inherits Text {
+    font-size: Theme.caption;
+    color: Theme.text-secondary;
+    vertical-stretch: 0;
+    wrap: word-wrap;
+}
+
+export component Body inherits Text {
+    font-size: Theme.body;
+    color: Theme.text;
+    vertical-stretch: 0;
+    wrap: word-wrap;
+}
+
+// Body text in the secondary color: a description under a title.
+export component Note inherits Text {
+    font-size: Theme.body;
+    color: Theme.text-secondary;
+    vertical-stretch: 0;
+    wrap: word-wrap;
+}
+
+export component Strong inherits Text {
+    font-size: Theme.body;
+    font-weight: Theme.semibold;
+    color: Theme.text;
+    vertical-stretch: 0;
+}
+
+export component Subtitle inherits Text {
+    font-size: Theme.subtitle;
+    font-weight: Theme.semibold;
+    color: Theme.text;
+    vertical-stretch: 0;
+    wrap: word-wrap;
+}
+
+export component Title inherits Text {
+    font-size: Theme.title;
+    font-weight: Theme.semibold;
+    color: Theme.text;
+    vertical-stretch: 0;
+}
+
+export component Display inherits Text {
+    font-family: Theme.font-display;
+    font-size: Theme.display;
+    font-weight: Theme.semibold;
+    color: Theme.text;
+    vertical-stretch: 0;
+}
+
+// The heading of a group of cards, with the space above it that starts the group.
+export component SectionHeader inherits VerticalLayout {
+    in property <string> text;
+    padding-top: Theme.s5;
+    padding-bottom: Theme.s2;
+    vertical-stretch: 0;
+    Strong { text: root.text; }
+}
+
+// ---- icons ----
+
+// The line icons of the window, as SVG paths on a 16 by 16 grid.
+export global Icons {
+    out property <string> plus: "M 8 2.5 L 8 13.5 M 2.5 8 L 13.5 8";
+    out property <string> list: "M 5.5 4 L 13.5 4 M 5.5 8 L 13.5 8 M 5.5 12 L 13.5 12 M 2.5 4 L 3 4 M 2.5 8 L 3 8 M 2.5 12 L 3 12";
+    out property <string> calendar: "M 2.5 3.5 L 13.5 3.5 L 13.5 13.5 L 2.5 13.5 Z M 2.5 6.5 L 13.5 6.5 M 5.5 2 L 5.5 4.5 M 10.5 2 L 10.5 4.5";
+    out property <string> pulse: "M 1.5 8.5 L 4.5 8.5 L 6.5 3.5 L 9.5 12.5 L 11.5 8.5 L 14.5 8.5";
+    out property <string> gear: "M 10.5 8 A 2.5 2.5 0 1 1 5.5 8 A 2.5 2.5 0 1 1 10.5 8 Z M 8 1.5 L 8 3 M 8 13 L 8 14.5 M 1.5 8 L 3 8 M 13 8 L 14.5 8 M 3.4 3.4 L 4.5 4.5 M 11.5 11.5 L 12.6 12.6 M 3.4 12.6 L 4.5 11.5 M 11.5 4.5 L 12.6 3.4";
+    out property <string> apps: "M 2.5 2.5 L 6.5 2.5 L 6.5 6.5 L 2.5 6.5 Z M 9.5 2.5 L 13.5 2.5 L 13.5 6.5 L 9.5 6.5 Z M 2.5 9.5 L 6.5 9.5 L 6.5 13.5 L 2.5 13.5 Z M 9.5 9.5 L 13.5 9.5 L 13.5 13.5 L 9.5 13.5 Z";
+    out property <string> clock: "M 14 8 A 6 6 0 1 1 2 8 A 6 6 0 1 1 14 8 Z M 8 4.5 L 8 8 L 10.5 9.5";
+    out property <string> cup: "M 3 6 L 11 6 L 11 10 A 3 3 0 0 1 8 13 L 6 13 A 3 3 0 0 1 3 10 Z M 11 7 L 12.5 7 A 1.5 1.5 0 0 1 12.5 10 L 11 10 M 5.5 2.5 L 5.5 4 M 8.5 2.5 L 8.5 4";
+    out property <string> shield: "M 8 1.5 L 13.5 3.5 L 13.5 8 C 13.5 11 11 13.5 8 14.5 C 5 13.5 2.5 11 2.5 8 L 2.5 3.5 Z";
+    out property <string> bell: "M 4 11.5 L 4 7 A 4 4 0 0 1 12 7 L 12 11.5 Z M 2.5 11.5 L 13.5 11.5 M 6.5 13.5 L 9.5 13.5";
+    out property <string> globe: "M 14 8 A 6 6 0 1 1 2 8 A 6 6 0 1 1 14 8 Z M 2 8 L 14 8 M 8 2 C 5.5 4.5 5.5 11.5 8 14 C 10.5 11.5 10.5 4.5 8 2";
+    out property <string> window: "M 2 3 L 14 3 L 14 13 L 2 13 Z M 2 5.5 L 14 5.5";
+    out property <string> share: "M 8 2 L 8 10 M 5 5 L 8 2 L 11 5 M 3 9 L 3 13.5 L 13 13.5 L 13 9";
+    out property <string> lock: "M 4 7 L 12 7 L 12 13.5 L 4 13.5 Z M 5.5 7 L 5.5 5 A 2.5 2.5 0 0 1 10.5 5 L 10.5 7";
+    out property <string> stop: "M 14 8 A 6 6 0 1 1 2 8 A 6 6 0 1 1 14 8 Z M 3.8 3.8 L 12.2 12.2";
+    out property <string> repeat: "M 2.5 7 A 5 5 0 0 1 12 5 M 12 2 L 12 5 L 9 5 M 13.5 9 A 5 5 0 0 1 4 11 M 4 14 L 4 11 L 7 11";
+    out property <string> target: "M 14 8 A 6 6 0 1 1 2 8 A 6 6 0 1 1 14 8 Z M 11 8 A 3 3 0 1 1 5 8 A 3 3 0 1 1 11 8 Z";
+    out property <string> pencil: "M 2.5 13.5 L 3 10.5 L 10.5 3 L 13 5.5 L 5.5 13 Z M 9 4.5 L 11.5 7";
+    out property <string> search: "M 10 6.5 A 3.5 3.5 0 1 1 3 6.5 A 3.5 3.5 0 1 1 10 6.5 Z M 9 9 L 13.5 13.5";
+    out property <string> chevron-down: "M 4 6 L 8 10 L 12 6";
+    out property <string> check: "M 3 8.5 L 6.5 12 L 13 4.5";
+    out property <string> info: "M 14 8 A 6 6 0 1 1 2 8 A 6 6 0 1 1 14 8 Z M 8 7 L 8 11.5 M 8 4.5 L 8 5";
+    out property <string> warning: "M 8 2 L 14.5 13.5 L 1.5 13.5 Z M 8 6.5 L 8 9.5 M 8 11.5 L 8 12";
+    out property <string> close: "M 4 4 L 12 12 M 12 4 L 4 12";
+    out property <string> file: "M 4 1.5 L 9.5 1.5 L 12.5 4.5 L 12.5 14.5 L 4 14.5 Z M 9.5 1.5 L 9.5 4.5 L 12.5 4.5";
+}
+
+// A 16 px line icon from an SVG path, in the text color unless tinted.
+export component Glyph inherits Path {
+    in property <color> tint: Theme.text;
+    in property <length> size: Theme.icon;
+    width: size;
+    height: size;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    stroke: tint;
+    stroke-width: Theme.stroke-width * 1.4;
+    fill: transparent;
+}
+
+// A small round mark: the state of a lock or of a schedule.
+export component Dot inherits Rectangle {
+    in property <color> tint: Theme.text-secondary;
+    width: Theme.dot;
+    height: Theme.dot;
+    border-radius: Theme.dot / 2;
+    background: tint;
+}
+
+// The keyboard focus ring: a white line just outside a control, as Windows 11 draws it.
+component FocusRing inherits Rectangle {
+    in property <bool> shown;
+    in property <length> radius: Theme.r-control;
+    x: -(Theme.focus-width + Theme.stroke-width);
+    y: -(Theme.focus-width + Theme.stroke-width);
+    width: parent.width + 2 * (Theme.focus-width + Theme.stroke-width);
+    height: parent.height + 2 * (Theme.focus-width + Theme.stroke-width);
+    border-radius: radius + Theme.focus-width;
+    border-width: shown ? Theme.focus-width : 0px;
+    border-color: Theme.focus;
+}
+
+// ---- controls ----
+
+export enum ButtonKind { standard, accent, subtle, danger }
+
+// A push button. `accent` is the one main action of a page; `subtle` has no fill until the
+// pointer rests on it; `danger` is a subtle button in coral, for a removal.
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <ButtonKind> kind: ButtonKind.standard;
+    in property <bool> enabled: true;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    forward-focus: fs;
+    height: Theme.control;
+    min-width: kind == ButtonKind.subtle || kind == ButtonKind.danger ? lay.preferred-width : max(Theme.field-short, lay.preferred-width);
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: Theme.r-control;
+    property <bool> solid: kind == ButtonKind.accent;
+    background: !root.enabled ? (solid ? Theme.fill-strong : (kind == ButtonKind.standard ? Theme.fill : transparent))
+        : solid ? (ta.pressed ? Theme.accent-pressed : (ta.has-hover ? Theme.accent-hover : Theme.accent))
+        : kind == ButtonKind.standard ? (ta.pressed ? Theme.fill : (ta.has-hover ? Theme.fill-strong : Theme.fill-hover))
+        : (ta.pressed ? Theme.fill : (ta.has-hover ? Theme.fill-hover : transparent));
+    border-width: kind == ButtonKind.standard ? Theme.stroke-width : 0px;
+    border-color: Theme.stroke-control;
+    property <color> ink: !root.enabled ? Theme.text-disabled
+        : solid ? Theme.on-accent
+        : kind == ButtonKind.danger ? Theme.danger : Theme.text;
+    lay := HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s2;
+        alignment: center;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Glyph { commands: root.icon; tint: root.ink; }
+        }
+        if root.text != "": Text {
+            text: root.text;
+            color: root.ink;
+            font-size: Theme.body;
+            font-weight: root.solid ? Theme.semibold : Theme.regular;
+            vertical-alignment: center;
+        }
+    }
+    FocusRing { shown: fs.has-focus; }
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A one-line text field, as a Windows 11 text box: a quiet fill, and a jade line under it
+// while it has the keyboard.
+export component TextField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <bool> enabled: true;
+    in property <string> icon;
+    in property <InputType> input-type: InputType.text;
+    callback edited(string);
+    callback accepted(string);
+    accessible-role: text-input;
+    accessible-label: placeholder;
+    accessible-value: text;
+    forward-focus: input;
+    height: Theme.control;
+    min-width: Theme.field-short;
+    vertical-stretch: 0;
+    border-radius: Theme.r-control;
+    background: input.has-focus ? Theme.page : (ta.has-hover ? Theme.fill-hover : Theme.fill);
+    border-width: Theme.stroke-width;
+    border-color: Theme.stroke-control;
+    opacity: root.enabled ? 1.0 : 0.5;
+    ta := TouchArea {
+        mouse-cursor: text;
+        clicked => { input.focus(); }
+    }
+    HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s2;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Glyph { commands: root.icon; tint: Theme.text-secondary; }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            clip: true;
+            if input.text == "": Text {
+                width: parent.width;
+                text: root.placeholder;
+                color: Theme.text-secondary;
+                font-size: Theme.body;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            input := TextInput {
+                width: parent.width;
+                height: parent.height;
+                single-line: true;
+                enabled: root.enabled;
+                input-type: root.input-type;
+                font-size: Theme.body;
+                color: Theme.text;
+                vertical-alignment: center;
+                selection-background-color: Theme.accent.with-alpha(0.4);
+                selection-foreground-color: Theme.text;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+            }
+        }
+    }
+    Rectangle {
+        y: parent.height - Theme.focus-width;
+        height: Theme.focus-width;
+        width: parent.width;
+        border-radius: Theme.r-control;
+        background: input.has-focus ? Theme.accent : transparent;
+    }
+}
+
+// A drop-down choice, as a Windows 11 combo box. Space or Enter opens it; the arrow keys
+// pick the next or the previous item while it is closed, and move inside it while it is open.
+export component Select inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index;
+    in property <bool> enabled: true;
+    callback selected(int);
+    accessible-role: combobox;
+    accessible-value: root.model[root.current-index];
+    accessible-enabled: enabled;
+    forward-focus: fs;
+    height: Theme.control;
+    min-width: Theme.field-mid;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: Theme.r-control;
+    background: ta.has-hover && root.enabled ? Theme.fill-strong : Theme.fill-hover;
+    border-width: Theme.stroke-width;
+    border-color: Theme.stroke-control;
+    opacity: root.enabled ? 1.0 : 0.5;
+    property <int> hover: -1;
+    function pick(i: int) {
+        if (i >= 0 && i < root.model.length) {
+            root.current-index = i;
+            root.selected(i);
+        }
+    }
+    HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s2;
+        Text {
+            text: root.model.length > 0 ? root.model[root.current-index] : "";
+            font-size: Theme.body;
+            color: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            Glyph { commands: Icons.chevron-down; tint: Theme.text-secondary; }
+        }
+    }
+    FocusRing { shown: fs.has-focus; }
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") {
+                root.hover = root.current-index;
+                popup.show();
+                return accept;
+            }
+            if (e.text == Key.DownArrow) {
+                root.pick(root.current-index + 1);
+                return accept;
+            }
+            if (e.text == Key.UpArrow) {
+                root.pick(root.current-index - 1);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.hover = root.current-index;
+            fs.focus();
+            popup.show();
+        }
+    }
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + Theme.s1;
+        width: root.width;
+        Rectangle {
+            background: Theme.raised;
+            border-radius: Theme.r-overlay;
+            border-width: Theme.stroke-width;
+            border-color: Theme.stroke-control;
+            drop-shadow-blur: Theme.s4;
+            drop-shadow-color: Theme.scrim;
+            pfs := FocusScope {
+                init => { self.focus(); }
+                key-pressed(e) => {
+                    if (e.text == Key.DownArrow) {
+                        root.hover = min(root.hover + 1, root.model.length - 1);
+                        return accept;
+                    }
+                    if (e.text == Key.UpArrow) {
+                        root.hover = max(root.hover - 1, 0);
+                        return accept;
+                    }
+                    if (e.text == " " || e.text == "\n") {
+                        root.pick(root.hover);
+                        popup.close();
+                        fs.focus();
+                        return accept;
+                    }
+                    if (e.text == Key.Escape) {
+                        popup.close();
+                        fs.focus();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+            VerticalLayout {
+                padding: Theme.s1;
+                for item[i] in root.model: Rectangle {
+                    height: Theme.control;
+                    border-radius: Theme.r-control;
+                    background: i == root.hover || it.has-hover ? Theme.fill-hover : transparent;
+                    if i == root.current-index: Rectangle {
+                        x: 0;
+                        y: (parent.height - Theme.indicator-long) / 2;
+                        width: Theme.indicator;
+                        height: Theme.indicator-long;
+                        border-radius: Theme.indicator / 2;
+                        background: Theme.accent;
+                    }
+                    Text {
+                        x: Theme.s3;
+                        width: parent.width - 2 * Theme.s3;
+                        text: item;
+                        font-size: Theme.body;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    it := TouchArea {
+                        clicked => {
+                            root.pick(i);
+                            fs.focus();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// An on/off switch, 40 by 20 px as Windows 11 draws it. Space flips it.
+export component Toggle inherits Rectangle {
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled();
+    accessible-role: switch;
+    accessible-checked: checked;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (root.enabled) { root.flip(); } }
+    forward-focus: tf;
+    function flip() {
+        root.checked = !root.checked;
+        root.toggled();
+    }
+    width: Theme.toggle-w;
+    height: Theme.toggle-h;
+    border-radius: Theme.toggle-h / 2;
+    opacity: root.enabled ? 1.0 : 0.45;
+    background: root.checked ? (tt.has-hover ? Theme.accent-hover : Theme.accent) : (tt.has-hover ? Theme.fill-hover : transparent);
+    border-width: root.checked ? 0px : Theme.stroke-width;
+    border-color: Theme.text-secondary;
+    Rectangle {
+        width: tt.pressed ? Theme.knob + Theme.s1 : Theme.knob;
+        height: Theme.knob;
+        border-radius: Theme.knob / 2;
+        y: (parent.height - self.height) / 2;
+        x: root.checked ? parent.width - self.width - Theme.s1 : Theme.s1;
+        background: root.checked ? Theme.on-accent : Theme.text-secondary;
+        animate x, width { duration: Theme.quick; easing: ease-out; }
+    }
+    FocusRing { shown: tf.has-focus; radius: Theme.toggle-h / 2; }
+    tf := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == " ") {
+                root.flip();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    tt := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.flip(); }
+    }
+}
+
+// A check box with an optional label. Space ticks it.
+export component CheckBox inherits HorizontalLayout {
+    in property <string> text;
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    // A box that shows ticked but cannot change: an app already on the list.
+    in property <bool> fixed;
+    callback toggled();
+    spacing: Theme.s2;
+    vertical-stretch: 0;
+    function flip() {
+        if (root.enabled && !root.fixed) {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        box := Rectangle {
+            accessible-role: checkbox;
+            accessible-label: root.text;
+            accessible-checked: root.checked || root.fixed;
+            accessible-action-default => { root.flip(); }
+            forward-focus: cf;
+            width: Theme.check;
+            height: Theme.check;
+            border-radius: Theme.r-control;
+            border-width: root.checked ? 0px : Theme.stroke-width;
+            border-color: Theme.text-secondary;
+            background: root.fixed ? Theme.fill-strong : (root.checked ? Theme.accent : (ct.has-hover ? Theme.fill-hover : Theme.fill));
+            if root.checked || root.fixed: Glyph {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                size: Theme.icon - Theme.s1;
+                commands: Icons.check;
+                tint: root.fixed ? Theme.text-secondary : Theme.on-accent;
+            }
+            FocusRing { shown: cf.has-focus; }
+            cf := FocusScope {
+                enabled: root.enabled && !root.fixed;
+                key-pressed(e) => {
+                    if (e.text == " ") {
+                        root.flip();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+            ct := TouchArea {
+                enabled: root.enabled && !root.fixed;
+                clicked => { root.flip(); }
+            }
+        }
+    }
+    if root.text != "": Rectangle {
+        min-width: label.preferred-width;
+        label := Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.text;
+            font-size: Theme.body;
+            color: root.enabled ? Theme.text : Theme.text-disabled;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            enabled: root.enabled && !root.fixed;
+            clicked => { root.flip(); }
+        }
+    }
+}
+
+// One choice of a segmented control: the picked one sits raised on the track. Its own row
+// of choices is a Segments.
+export component Segment inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked();
+    accessible-role: radio-button;
+    accessible-label: label;
+    accessible-checked: selected;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: sf;
+    min-width: t.preferred-width + 2 * Theme.s3;
+    height: Theme.control - Theme.s1;
+    horizontal-stretch: 0;
+    border-radius: Theme.r-control;
+    background: selected ? Theme.raised : (sa.has-hover ? Theme.fill-hover : transparent);
+    border-width: selected ? Theme.stroke-width : 0px;
+    border-color: Theme.stroke-control;
+    t := Text {
+        text: root.label;
+        font-size: Theme.body;
+        font-weight: root.selected ? Theme.semibold : Theme.regular;
+        color: root.selected ? Theme.text : Theme.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    FocusRing { shown: sf.has-focus; }
+    sf := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    sa := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The track a row of segments sits in.
+export component Segments inherits Rectangle {
+    background: Theme.fill;
+    border-radius: Theme.r-control;
+    border-width: Theme.stroke-width;
+    border-color: Theme.stroke;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    HorizontalLayout {
+        padding: Theme.s1 / 2;
+        spacing: Theme.s1 / 2;
+        @children
+    }
+}
+
+// ---- surfaces ----
+
+// A card: one raised surface of a page. Its rows stack with the 4 px grid's spaces.
+export component Card inherits Rectangle {
+    in property <length> pad: Theme.s4;
+    in property <length> gap: Theme.s3;
+    background: Theme.card;
+    border-color: Theme.stroke;
+    border-width: Theme.stroke-width;
+    border-radius: Theme.r-control;
+    vertical-stretch: 0;
+    VerticalLayout {
+        padding: root.pad;
+        spacing: root.gap;
+        @children
+    }
+}
+
+// The settings-card pattern of Windows 11: an icon, a title and one line that says what the
+// setting does, and the control on the right. It sits first in a Card.
+export component SettingRow inherits HorizontalLayout {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> description;
+    spacing: Theme.s4;
+    min-height: Theme.control + Theme.s2;
+    vertical-stretch: 0;
+    if root.icon != "": VerticalLayout {
+        alignment: center;
+        Glyph { commands: root.icon; size: Theme.icon-card; tint: Theme.text-secondary; }
+    }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        spacing: Theme.s1 / 2;
+        Text { text: root.title; font-size: Theme.body; color: Theme.text; overflow: elide; }
+        if root.description != "": Text {
+            text: root.description;
+            font-size: Theme.caption;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.s2;
+            @children
+        }
+    }
+}
+
+// A row under a SettingRow, lined up with its title: the inset is the icon and its space.
+export component SubRow inherits HorizontalLayout {
+    in property <bool> inset: true;
+    padding-left: inset ? Theme.icon-card + Theme.s4 : 0px;
+    spacing: Theme.s2;
+    alignment: start;
+    min-height: Theme.control;
+    vertical-stretch: 0;
+    @children
+}
+
+// A label in front of a field, in a column of the same width, so the fields line up.
+export component FieldLabel inherits Text {
+    width: Theme.label-width;
+    font-size: Theme.body;
+    color: Theme.text-secondary;
+    vertical-alignment: center;
+}
+
+export enum InfoKind { info, warning, error }
+
+// A message bar, as the Windows 11 info bar: a tinted band, an icon in the kind's color,
+// the words, and an optional action.
+export component InfoBar inherits Rectangle {
+    in property <string> text;
+    in property <InfoKind> kind: InfoKind.info;
+    in property <string> action;
+    callback acted();
+    property <color> ink: kind == InfoKind.error ? Theme.danger : (kind == InfoKind.warning ? Theme.hold : Theme.text-secondary);
+    background: kind == InfoKind.error ? Theme.danger-tint : (kind == InfoKind.warning ? Theme.hold-tint : Theme.fill);
+    border-radius: Theme.r-control;
+    border-width: Theme.stroke-width;
+    border-color: Theme.stroke;
+    vertical-stretch: 0;
+    min-height: lay.preferred-height;
+    lay := HorizontalLayout {
+        padding-left: Theme.s4;
+        padding-right: Theme.s2;
+        padding-top: Theme.s2;
+        padding-bottom: Theme.s2;
+        spacing: Theme.s3;
+        VerticalLayout {
+            alignment: center;
+            Glyph { commands: root.kind == InfoKind.info ? Icons.info : Icons.warning; tint: root.ink; }
+        }
+        Text {
+            text: root.text;
+            font-size: Theme.body;
+            color: Theme.text;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            min-height: Theme.control;
+        }
+        if root.action != "": VerticalLayout {
+            alignment: center;
+            Button { text: root.action; kind: ButtonKind.subtle; clicked => { root.acted(); } }
+        }
+    }
+}
+
+// An app's icon: the real one when Lockdown could read it, else a plain window glyph. No
+// letter tiles: an icon that is not known stays quiet.
+export component AppIcon inherits Rectangle {
+    in property <image> icon;
+    in property <length> size: Theme.icon-app;
+    width: size;
+    height: size;
+    if root.icon.width > 0: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.icon;
+        image-fit: contain;
+    }
+    if root.icon.width == 0: Glyph {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        size: root.size - Theme.s1;
+        commands: Icons.window;
+        tint: Theme.text-secondary;
+    }
+}
+
+// One app of a list: its icon, its name, and Remove.
+export component AppLine inherits HorizontalLayout {
+    in property <image> icon;
+    in property <string> name;
+    in property <string> detail;
+    in property <bool> removable: true;
+    callback remove();
+    spacing: Theme.s3;
+    min-height: Theme.row;
+    vertical-stretch: 0;
+    VerticalLayout { alignment: center; AppIcon { icon: root.icon; } }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Text { text: root.name; font-size: Theme.body; color: Theme.text; overflow: elide; }
+        if root.detail != "": Text { text: root.detail; font-size: Theme.caption; color: Theme.text-secondary; overflow: elide; }
+    }
+    if root.removable: VerticalLayout {
+        alignment: center;
+        Button { text: "Remove"; kind: ButtonKind.subtle; clicked => { root.remove(); } }
+    }
+}
+
+// One item of the sidebar, as the Windows 11 navigation pane draws it: an icon, the name,
+// and a short jade bar on the left of the open page.
+export component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> selected;
+    callback clicked();
+    accessible-role: tab;
+    accessible-label: label;
+    accessible-item-selected: selected;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: nf;
+    height: Theme.control + Theme.s1;
+    vertical-stretch: 0;
+    border-radius: Theme.r-control;
+    background: selected ? Theme.fill-hover : (na.has-hover ? Theme.fill : transparent);
+    if root.selected: Rectangle {
+        x: 0;
+        y: (parent.height - Theme.indicator-long) / 2;
+        width: Theme.indicator;
+        height: Theme.indicator-long;
+        border-radius: Theme.indicator / 2;
+        background: Theme.accent;
+    }
+    HorizontalLayout {
+        padding-left: Theme.s4;
+        padding-right: Theme.s2;
+        spacing: Theme.s3;
+        VerticalLayout {
+            alignment: center;
+            Glyph { commands: root.icon; }
+        }
+        Text {
+            text: root.label;
+            font-size: Theme.body;
+            font-weight: root.selected ? Theme.semibold : Theme.regular;
+            color: Theme.text;
+            vertical-alignment: center;
+        }
+    }
+    FocusRing { shown: nf.has-focus; }
+    nf := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    na := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// One list of the Lists page's left pane: its name and what it is.
+export component ListItem inherits Rectangle {
+    in property <string> name;
+    in property <string> kind;
+    in property <bool> selected;
+    callback clicked();
+    accessible-role: list-item;
+    accessible-label: name;
+    accessible-item-selected: selected;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: lf;
+    height: Theme.row-tall - Theme.s1;
+    vertical-stretch: 0;
+    border-radius: Theme.r-control;
+    background: selected ? Theme.fill-hover : (lt.has-hover ? Theme.fill : transparent);
+    if root.selected: Rectangle {
+        x: 0;
+        y: (parent.height - Theme.indicator-long) / 2;
+        width: Theme.indicator;
+        height: Theme.indicator-long;
+        border-radius: Theme.indicator / 2;
+        background: Theme.accent;
+    }
+    HorizontalLayout {
+        padding-left: Theme.s4;
+        padding-right: Theme.s3;
+        VerticalLayout {
+            alignment: center;
+            Text { text: root.name; font-size: Theme.body; color: Theme.text; overflow: elide; }
+            Text { text: root.kind; font-size: Theme.caption; color: Theme.text-secondary; overflow: elide; }
+        }
+    }
+    FocusRing { shown: lf.has-focus; }
+    lf := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    lt := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// A number with its label: one of the focus numbers of Status.
+export component Stat inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: Theme.s1;
+    horizontal-stretch: 1;
+    Caption { text: root.label; }
+    Subtitle { text: root.value; }
+}
+
+// A dialog: the page dims, and one raised surface sits in the middle. Escape cancels.
+export component DialogFrame inherits Rectangle {
+    in property <length> surface-width: Theme.dialog;
+    in property <length> surface-height: lay.preferred-height;
+    callback cancel();
+    background: Theme.scrim;
+    // The dim layer takes the clicks, so the page under it does not.
+    TouchArea { }
+    FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.cancel();
+                return accept;
+            }
+            return reject;
+        }
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: min(root.surface-width, root.width - 2 * Theme.s5);
+            height: min(root.surface-height, root.height - 2 * Theme.s5);
+            background: Theme.raised;
+            border-radius: Theme.r-overlay;
+            border-width: Theme.stroke-width;
+            border-color: Theme.stroke-control;
+            drop-shadow-blur: Theme.s6;
+            drop-shadow-color: Theme.scrim;
+            clip: true;
+            lay := VerticalLayout {
+                padding: Theme.s5;
+                spacing: Theme.s3;
+                @children
+            }
+        }
+    }
+}
+
+// A radio choice with a title and one line of help, as a Windows 11 radio button.
+export component Radio inherits Rectangle {
+    in property <string> title;
+    in property <string> help;
+    in property <bool> selected;
+    callback picked();
+    accessible-role: radio-button;
+    accessible-label: title;
+    accessible-checked: selected;
+    accessible-action-default => { root.picked(); }
+    forward-focus: rf;
+    min-height: lay.preferred-height;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    border-radius: Theme.r-control;
+    background: ra.has-hover ? Theme.fill : transparent;
+    lay := HorizontalLayout {
+        padding: Theme.s2;
+        spacing: Theme.s3;
+        VerticalLayout {
+            alignment: start;
+            Rectangle {
+                width: Theme.check + Theme.s1 / 2;
+                height: Theme.check + Theme.s1 / 2;
+                border-radius: self.height / 2;
+                border-width: root.selected ? Theme.s1 + Theme.s1 / 2 : Theme.stroke-width;
+                border-color: root.selected ? Theme.accent : Theme.text-secondary;
+                background: root.selected ? Theme.on-accent : Theme.fill;
+            }
+        }
+        VerticalLayout {
+            spacing: Theme.s1 / 2;
+            Text { text: root.title; font-size: Theme.body; color: Theme.text; }
+            Text { text: root.help; font-size: Theme.caption; color: Theme.text-secondary; wrap: word-wrap; }
+        }
+    }
+    FocusRing { shown: rf.has-focus; }
+    rf := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") {
+                root.picked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    ra := TouchArea {
+        clicked => { root.picked(); }
+    }
+}

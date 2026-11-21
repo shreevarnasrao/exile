@@ -1,0 +1,64 @@
+// The sidebar: the app's name, the pages in the R42 order, and the lock state at the foot.
+
+import { Theme } from "theme.slint";
+import { AppState } from "state.slint";
+import { Caption, Dot, Icons, NavItem, Strong } from "components.slint";
+
+export component Sidebar inherits Rectangle {
+    width: Theme.sidebar;
+    background: Theme.page;
+    function go(i: int) {
+        AppState.tab-index = i;
+        AppState.tab-picked(i);
+    }
+    VerticalLayout {
+        padding: Theme.s2;
+        padding-top: Theme.s3;
+        spacing: Theme.s1;
+        HorizontalLayout {
+            padding-left: Theme.s4;
+            padding-bottom: Theme.s4;
+            spacing: Theme.s3;
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    width: Theme.icon-card;
+                    height: Theme.icon-card;
+                    source: @image-url("assets/lockdown-icon.png");
+                }
+            }
+            Strong {
+                text: "Lockdown";
+                vertical-alignment: center;
+            }
+        }
+        NavItem { label: "New block"; icon: Icons.plus; selected: AppState.tab-index >= 2 && AppState.tab-index <= 4; clicked => { root.go(4); } }
+        NavItem { label: "Lists"; icon: Icons.list; selected: AppState.tab-index == 1; clicked => { root.go(1); } }
+        NavItem { label: "Schedules"; icon: Icons.calendar; selected: AppState.tab-index == 5; clicked => { root.go(5); } }
+        NavItem { label: "Status"; icon: Icons.pulse; selected: AppState.tab-index == 6; clicked => { root.go(6); } }
+        Rectangle { vertical-stretch: 1; }
+        NavItem { label: "Settings"; icon: Icons.gear; selected: AppState.tab-index == 0; clicked => { root.go(0); } }
+        // The lock state, in words: quiet when free, amber while a block holds.
+        HorizontalLayout {
+            padding-left: Theme.s4;
+            padding-right: Theme.s3;
+            padding-top: Theme.s3;
+            padding-bottom: Theme.s2;
+            spacing: Theme.s3;
+            VerticalLayout {
+                alignment: center;
+                Dot {
+                    tint: AppState.status-row.locked || AppState.status-row.testing ? Theme.hold : Theme.text-secondary;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Strong {
+                    text: AppState.status-row.side-title;
+                    color: AppState.status-row.locked || AppState.status-row.testing ? Theme.hold : Theme.text;
+                }
+                Caption { text: AppState.status-row.side-detail; wrap: no-wrap; overflow: elide; }
+            }
+        }
+    }
+}

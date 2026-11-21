@@ -69,7 +69,7 @@ impl std::error::Error for BackendError {}
 
 pub type BackendCall = Result<Response, BackendError>;
 
-pub trait Backend: std::any::Any {
+pub trait Backend: std::any::Any + Send {
     fn call(&mut self, req: Request) -> BackendCall;
     /// The downcast for the tests: both backends hold themselves (Any).
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;

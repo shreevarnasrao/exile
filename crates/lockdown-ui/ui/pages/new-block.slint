@@ -1,0 +1,301 @@
+// New block (R42): one page, as Micromanager has it. Top to bottom: Focus again, the apps,
+// how long, the breaks, and what you will do. The Start bar stays at the bottom: the end
+// time, big, what else is blocked, what will close, and the one main button.
+
+import { Theme } from "../theme.slint";
+import { AppState } from "../state.slint";
+import {
+    Button, ButtonKind, Card, Caption, Icons, InfoBar, InfoKind, Note, Radio, SectionHeader,
+    Segment, Segments, Select, SettingRow, Strong, SubRow, TextField, Title, AppLine
+} from "../components.slint";
+import { PageScroll } from "page.slint";
+
+// The first list, when there is none yet: a name and the kind.
+component FirstList inherits Card {
+    SettingRow {
+        icon: Icons.list;
+        title: "Make your first list";
+        description: "A list holds the apps a block works on.";
+    }
+    SubRow {
+        alignment: stretch;
+        TextField {
+            horizontal-stretch: 1;
+            text <=> AppState.new-list-name;
+            placeholder: "Name, for example Games";
+            accepted => { AppState.do-new-list(AppState.new-list-name, AppState.new-list-kind); }
+        }
+    }
+    SubRow {
+        alignment: stretch;
+        Radio {
+            title: "Block these apps";
+            help: "The apps on the list cannot run.";
+            selected: AppState.new-list-kind == 1;
+            picked => { AppState.new-list-kind = 1; }
+        }
+        Radio {
+            title: "Allow only these apps";
+            help: "Every other app closes.";
+            selected: AppState.new-list-kind == 0;
+            picked => { AppState.new-list-kind = 0; }
+        }
+    }
+    SubRow {
+        Button {
+            text: "Make the list";
+            kind: ButtonKind.accent;
+            clicked => { AppState.do-new-list(AppState.new-list-name, AppState.new-list-kind); }
+        }
+    }
+}
+
+export component NewBlockPage inherits VerticalLayout {
+    callback open-date(string);
+    callback open-time(string);
+    // The Start button, so the window can give it the keyboard after Focus again.
+    public function focus-start() { start.focus(); }
+
+    PageScroll {
+        title: "New block";
+        vertical-stretch: 1;
+
+        if AppState.lists.length == 0: FirstList { }
+
+        if AppState.lists.length > 0 && AppState.focus-again-words != "": Card {
+            SettingRow {
+                icon: Icons.repeat;
+                title: "Focus again";
+                description: AppState.focus-again-words;
+                Button {
+                    text: "Focus again";
+                    clicked => { AppState.focus-again(); }
+                }
+            }
+        }
+
+        if AppState.lists.length > 0: SectionHeader { text: "Apps"; }
+        if AppState.lists.length > 0: Card {
+            SettingRow {
+                icon: Icons.list;
+                title: "List";
+                description: AppState.chosen-kind;
+                Select {
+                    model: AppState.list-names;
+                    current-index <=> AppState.start-index;
+                    selected(i) => { AppState.start-picked(i); }
+                }
+                Button {
+                    text: "Edit lists";
+                    kind: ButtonKind.subtle;
+                    clicked => {
+                        AppState.tab-index = 1;
+                        AppState.tab-picked(1);
+                    }
+                }
+            }
+        }
+        if AppState.lists.length > 0: Card {
+            gap: Theme.s1;
+            SettingRow {
+                icon: Icons.apps;
+                title: AppState.app-model.length == 0 ? "No apps on this list yet" : (AppState.app-model.length == 1 ? "1 app" : AppState.app-model.length + " apps");
+                description: "Pick from the apps installed on this computer.";
+                Button {
+                    text: "Add apps";
+                    icon: Icons.plus;
+                    clicked => { AppState.browse-app(); }
+                }
+            }
+            for app[i] in AppState.app-model: SubRow {
+                alignment: stretch;
+                AppLine {
+                    horizontal-stretch: 1;
+                    icon: app.icon;
+                    name: app.name;
+                    remove => { AppState.remove-app(i); }
+                }
+            }
+        }
+
+        SectionHeader { text: "How long"; }
+        Card {
+            SettingRow {
+                icon: Icons.clock;
+                title: "Ends";
+                description: AppState.start-until;
+                Segments {
+                    Segment { label: "For a time"; selected: AppState.start-end-kind == 0; clicked => { AppState.start-end-kind = 0; AppState.start-end-changed(0); } }
+                    Segment { label: "At a time"; selected: AppState.start-end-kind == 1; clicked => { AppState.start-end-kind = 1; AppState.start-end-changed(1); } }
+                    Segment { label: "At restart"; selected: AppState.start-end-kind == 2; clicked => { AppState.start-end-kind = 2; AppState.start-end-changed(2); } }
+                }
+            }
+            if AppState.start-end-kind == 0: SubRow {
+                Segments {
+                    Segment { label: "15 min"; selected: AppState.preset-minutes == 15; clicked => { AppState.preset-picked(15); } }
+                    Segment { label: "30 min"; selected: AppState.preset-minutes == 30; clicked => { AppState.preset-picked(30); } }
+                    Segment { label: "1 h"; selected: AppState.preset-minutes == 60; clicked => { AppState.preset-picked(60); } }
+                    Segment { label: "2 h"; selected: AppState.preset-minutes == 120; clicked => { AppState.preset-picked(120); } }
+                    Segment { label: "4 h"; selected: AppState.preset-minutes == 240; clicked => { AppState.preset-picked(240); } }
+                    Segment { label: "8 h"; selected: AppState.preset-minutes == 480; clicked => { AppState.preset-picked(480); } }
+                }
+            }
+            if AppState.start-end-kind == 0: SubRow {
+                Note { text: "Or exactly"; vertical-alignment: center; }
+                TextField {
+                    width: Theme.field-short;
+                    input-type: InputType.number;
+                    text <=> AppState.start-lasts-h;
+                    placeholder: "0";
+                    edited(t) => { AppState.start-lasts-h-changed(t); }
+                }
+                Note { text: "h"; vertical-alignment: center; }
+                TextField {
+                    width: Theme.field-short;
+                    input-type: InputType.number;
+                    text <=> AppState.start-lasts-m;
+                    placeholder: "0";
+                    edited(t) => { AppState.start-lasts-m-changed(t); }
+                }
+                Note { text: "min"; vertical-alignment: center; }
+            }
+            if AppState.start-end-kind == 1: SubRow {
+                Segments {
+                    for c[i] in AppState.end-chips: Segment {
+                        label: c.label;
+                        selected: c.picked;
+                        clicked => { AppState.end-chip-picked(i); }
+                    }
+                }
+            }
+            if AppState.start-end-kind == 1: SubRow {
+                Note { text: "Or on"; vertical-alignment: center; }
+                Button {
+                    icon: Icons.calendar;
+                    text: AppState.start-end-date-words;
+                    clicked => { root.open-date("start-end"); }
+                }
+                Note { text: "at"; vertical-alignment: center; }
+                Button {
+                    icon: Icons.clock;
+                    text: AppState.start-end-time-words;
+                    clicked => { root.open-time("start-end"); }
+                }
+            }
+        }
+
+        SectionHeader { text: "Breaks"; }
+        Card {
+            SettingRow {
+                icon: Icons.cup;
+                title: "Breaks";
+                description: AppState.breaks-words;
+                Segments {
+                    Segment { label: "None"; selected: AppState.break-mode == 0; clicked => { AppState.break-mode = 0; AppState.break-mode-changed(0); } }
+                    Segment { label: "Pomodoro"; selected: AppState.break-mode == 1; clicked => { AppState.break-mode = 1; AppState.break-mode-changed(1); } }
+                    Segment { label: "Allowance"; selected: AppState.break-mode == 2; clicked => { AppState.break-mode = 2; AppState.break-mode-changed(2); } }
+                }
+            }
+            if AppState.break-mode == 1: SubRow {
+                TextField {
+                    width: Theme.field-short;
+                    input-type: InputType.number;
+                    text <=> AppState.work-min;
+                    edited(t) => { AppState.work-min-changed(t); }
+                }
+                Note { text: "min of work, then a break of"; vertical-alignment: center; }
+                TextField {
+                    width: Theme.field-short;
+                    input-type: InputType.number;
+                    text <=> AppState.break-min;
+                    edited(t) => { AppState.break-min-changed(t); }
+                }
+                Note { text: "min"; vertical-alignment: center; }
+            }
+            if AppState.break-mode == 2: SubRow {
+                TextField {
+                    width: Theme.field-short;
+                    input-type: InputType.number;
+                    text <=> AppState.allowance-min;
+                    edited(t) => { AppState.allowance-min-changed(t); }
+                }
+                Note { text: "free minutes, to spend from Status in pieces"; vertical-alignment: center; }
+            }
+        }
+
+        if AppState.lists.length > 0: SectionHeader { text: "Focus"; }
+        if AppState.lists.length > 0: Card {
+            SettingRow {
+                icon: Icons.target;
+                title: "What will you do?";
+                description: "Optional. Status and the notices show it during the block.";
+            }
+            SubRow {
+                alignment: stretch;
+                TextField {
+                    horizontal-stretch: 1;
+                    text <=> AppState.intention;
+                    placeholder: "For example, finish the report";
+                    edited(t) => { AppState.intention-changed(t); }
+                    accepted => { AppState.start-now(); }
+                }
+            }
+        }
+
+        if AppState.start-warning != "": Rectangle { height: Theme.s3; }
+        if AppState.start-warning != "": InfoBar {
+            kind: InfoKind.warning;
+            text: AppState.start-warning;
+        }
+    }
+
+    // The Start bar: what the click will do, then the two ways to start. It stays in view, so
+    // Start never hides under the fold.
+    if AppState.lists.length > 0: Rectangle {
+        height: Theme.start-bar;
+        vertical-stretch: 0;
+        background: Theme.card;
+        Rectangle {
+            y: 0;
+            height: Theme.stroke-width;
+            background: Theme.stroke;
+        }
+        HorizontalLayout {
+            padding-left: Theme.s6;
+            padding-right: max(Theme.s6, root.width - Theme.page-max - Theme.s6);
+            padding-top: Theme.s3;
+            padding-bottom: Theme.s3;
+            spacing: Theme.s5;
+            VerticalLayout {
+                alignment: center;
+                min-width: Theme.label-width;
+                Caption { text: "Ends"; }
+                Title { text: AppState.start-end-big; }
+                Caption { text: AppState.start-end-caption; wrap: no-wrap; }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                spacing: Theme.s1 / 2;
+                Strong { text: AppState.start-list-line; overflow: elide; }
+                if AppState.also-blocked != "": Caption { text: AppState.also-blocked; wrap: no-wrap; overflow: elide; }
+                if AppState.will-close != "": Caption { text: AppState.will-close; color: Theme.hold; wrap: no-wrap; overflow: elide; }
+            }
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: Theme.s2;
+                    Button {
+                        text: "Test mode";
+                        clicked => { AppState.start-test(); }
+                    }
+                    start := Button {
+                        text: "Start block";
+                        kind: ButtonKind.accent;
+                        clicked => { AppState.start-now(); }
+                    }
+                }
+            }
+        }
+    }
+}

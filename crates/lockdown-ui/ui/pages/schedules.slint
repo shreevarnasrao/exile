@@ -1,0 +1,172 @@
+// Schedules (R16, R18, R46): the saved schedules as a table, then the form of a new one. A
+// saved schedule is fixed, so Save asks for the confirm (R19).
+
+import { Theme } from "../theme.slint";
+import { AppState } from "../state.slint";
+import {
+    Button, ButtonKind, Caption, Card, CheckBox, Dot, Icons, Note, SectionHeader, Segment,
+    Segments, Select, SettingRow, SubRow, TextField
+} from "../components.slint";
+import { PageScroll } from "page.slint";
+
+// One cell of the table.
+component Cell inherits Text {
+    font-size: Theme.body;
+    color: Theme.text;
+    vertical-alignment: center;
+    overflow: elide;
+    horizontal-stretch: 2;
+    min-width: Theme.field-short;
+}
+
+export component SchedulesPage inherits PageScroll {
+    callback open-date(string);
+    callback open-time(string);
+    title: "Schedules";
+
+    Note { text: "Blocks that start by themselves. All times are IST."; }
+
+    SectionHeader { text: "Saved"; }
+    Card {
+        gap: Theme.s1;
+        if AppState.sched-model.length == 0: Note { text: "No schedule yet. Make one below."; }
+        if AppState.sched-model.length > 0: HorizontalLayout {
+            spacing: Theme.s3;
+            Cell { text: "List"; color: Theme.text-secondary; font-size: Theme.caption; }
+            Cell { text: "Starts"; color: Theme.text-secondary; font-size: Theme.caption; }
+            Cell { text: "Ends"; color: Theme.text-secondary; font-size: Theme.caption; }
+            Cell { text: "Repeats"; color: Theme.text-secondary; font-size: Theme.caption; }
+            Cell { text: "State"; color: Theme.text-secondary; font-size: Theme.caption; horizontal-stretch: 1; }
+        }
+        for s in AppState.sched-model: HorizontalLayout {
+            spacing: Theme.s3;
+            min-height: Theme.row - Theme.s1;
+            Cell { text: s.list; }
+            Cell { text: s.starts; color: Theme.text-secondary; }
+            Cell { text: s.ends; color: Theme.text-secondary; }
+            Cell { text: s.repeats; color: Theme.text-secondary; }
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                min-width: Theme.field-short;
+                spacing: Theme.s2;
+                VerticalLayout {
+                    alignment: center;
+                    Dot { tint: s.state == "Running" ? Theme.hold : (s.state == "Waiting" ? Theme.text-secondary : Theme.text-disabled); }
+                }
+                Cell { text: s.state; color: s.state == "Ended" ? Theme.text-secondary : Theme.text; }
+            }
+        }
+    }
+
+    SectionHeader { text: "New schedule"; }
+    Card {
+        SettingRow {
+            icon: Icons.list;
+            title: "List";
+            Select {
+                model: AppState.list-names;
+                current-index <=> AppState.schedule-list-index;
+            }
+        }
+    }
+    Card {
+        SettingRow {
+            icon: Icons.calendar;
+            title: "Starts";
+            Button {
+                icon: Icons.calendar;
+                text: AppState.sched-date-words;
+                clicked => { root.open-date("sched-start"); }
+            }
+            Button {
+                icon: Icons.clock;
+                text: AppState.sched-time-words;
+                clicked => { root.open-time("sched-start"); }
+            }
+        }
+    }
+    Card {
+        SettingRow {
+            icon: Icons.clock;
+            title: "Ends";
+            Segments {
+                Segment { label: "After a time"; selected: AppState.sched-end-kind == 0; clicked => { AppState.sched-end-kind = 0; AppState.sched-end-changed(0); } }
+                Segment { label: "At a time"; selected: AppState.sched-end-kind == 1; clicked => { AppState.sched-end-kind = 1; AppState.sched-end-changed(1); } }
+                Segment { label: "At restart"; selected: AppState.sched-end-kind == 2; clicked => { AppState.sched-end-kind = 2; AppState.sched-end-changed(2); } }
+            }
+        }
+        if AppState.sched-end-kind == 0: SubRow {
+            Note { text: "Lasts"; vertical-alignment: center; }
+            TextField {
+                width: Theme.field-short;
+                input-type: InputType.number;
+                text <=> AppState.sched-lasts-h;
+                placeholder: "0";
+                edited(t) => { AppState.sched-lasts-h-changed(t); }
+            }
+            Note { text: "h"; vertical-alignment: center; }
+            TextField {
+                width: Theme.field-short;
+                input-type: InputType.number;
+                text <=> AppState.sched-lasts-m;
+                placeholder: "0";
+                edited(t) => { AppState.sched-lasts-m-changed(t); }
+            }
+            Note { text: "min"; vertical-alignment: center; }
+        }
+        if AppState.sched-end-kind == 1: SubRow {
+            Button {
+                icon: Icons.calendar;
+                text: AppState.sched-end-date-words;
+                clicked => { root.open-date("sched-end"); }
+            }
+            Button {
+                icon: Icons.clock;
+                text: AppState.sched-end-time-words;
+                clicked => { root.open-time("sched-end"); }
+            }
+        }
+    }
+    Card {
+        SettingRow {
+            icon: Icons.repeat;
+            title: "Repeats";
+            description: AppState.repeat-kind == 0 ? "" : "One repeat lasts at most 24 hours.";
+            Segments {
+                Segment { label: "No repeat"; selected: AppState.repeat-kind == 0; clicked => { AppState.repeat-kind = 0; AppState.repeat-kind-changed(0); } }
+                Segment { label: "Every day"; selected: AppState.repeat-kind == 1; clicked => { AppState.repeat-kind = 1; AppState.repeat-kind-changed(1); } }
+                Segment { label: "Some days"; selected: AppState.repeat-kind == 2; clicked => { AppState.repeat-kind = 2; AppState.repeat-kind-changed(2); } }
+            }
+        }
+        if AppState.repeat-kind == 2: SubRow {
+            spacing: Theme.s4;
+            for d[i] in AppState.day-model: CheckBox {
+                text: d.label;
+                checked: d.checked;
+                toggled => { AppState.day-toggled(i, self.checked); }
+            }
+        }
+        if AppState.repeat-kind >= 1: SubRow {
+            Note { text: "Last day"; vertical-alignment: center; }
+            Button {
+                icon: Icons.calendar;
+                text: AppState.repeat-until-words;
+                clicked => { root.open-date("repeat-until"); }
+            }
+        }
+    }
+    Caption { text: "Breaks and the allowance come from the New block page."; }
+
+    Rectangle { height: Theme.s4; }
+    Note { text: AppState.schedule-summary; color: Theme.text; }
+    Caption { text: "A saved schedule cannot be removed or made shorter until it ends."; }
+    Rectangle { height: Theme.s2; }
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            text: "Save schedule";
+            kind: ButtonKind.accent;
+            clicked => { AppState.do-new-schedule(); }
+        }
+    }
+}

@@ -321,8 +321,19 @@ pub struct AppVM {
     pub picker_open: bool,
     pub picker_query: String,
     pub picker_ticked: Vec<String>,
+    /// The one line "What will you do?" of the next block, at most `INTENTION_MAX` chars.
+    pub intention: String,
+    /// The apps that show a window now (installed::running_now), so the Start summary and
+    /// the confirm can name what will close. The window fills it; the tests set it.
+    pub running_apps: Vec<FoundApp>,
+    /// The blocked-app cards of the last polls, oldest first: the background process shows
+    /// each one as a small card and drains the list.
+    pub cards: Vec<crate::focus::CardNote>,
     pending: Option<Request>,
 }
+
+/// The longest intention the window keeps, in characters.
+pub const INTENTION_MAX: usize = 80;
 
 /// One row of the Add apps picker: the app, whether it is ticked, and whether the chosen
 /// list already holds it.
@@ -451,6 +462,9 @@ impl AppVM {
             picker_open: false,
             picker_query: String::new(),
             picker_ticked: Vec::new(),
+            intention: String::new(),
+            running_apps: Vec::new(),
+            cards: Vec::new(),
             pending: None,
         }
     }
@@ -478,6 +492,60 @@ impl AppVM {
         self.pending.is_some()
     }
 
+    /// The schedule a waiting Start would make, for the confirm dialog's summary: the
+    /// `AddSchedule` itself, or a `StartNow` read as a plain schedule from `now`.
+    pub fn pending_schedule(&self, now: Millis) -> Option<Schedule> {
+        match self.pending.as_ref()? {
+            Request::Change {
+                change: Change::AddSchedule { schedule },
+            } => Some(schedule.clone()),
+            Request::Change {
+                change:
+                    Change::StartNow {
+                        list_id,
+                        minutes,
+                        id,
+                    },
+            } => Some(Schedule {
+                id: id.clone(),
+                list_id: list_id.clone(),
+                start: now,
+                end: EndRule::At {
+                    end: now + i64::from(*minutes) * 60_000,
+                },
+                repeat: None,
+                breaks: None,
+                test_mode: false,
+                cancelled: false,
+                allowance_min: None,
+                intention: None,
+            }),
+            _ => None,
+        }
+    }
+
+    /// True while the window has not heard from the service yet and no call failed: the
+    /// window says "Connecting" instead of empty pages.
+    pub fn connecting(&self) -> bool {
+        self.status.is_none() && !self.service_down
+    }
+
+    /// The one-line message goes away when the user dismisses it.
+    pub fn dismiss_message(&mut self) {
+        self.message = None;
+    }
+
+    /// The "What will you do?" line, cut to `INTENTION_MAX` characters.
+    pub fn set_intention(&mut self, s: String) {
+        self.intention = s.chars().take(INTENTION_MAX).collect();
+    }
+
+    /// The intention that rides the next block: the trimmed line, or none when empty.
+    pub fn intention_now(&self) -> Option<String> {
+        let t = self.intention.trim();
+        (!t.is_empty()).then(|| t.to_string())
+    }
+
     /// The user pressed Yes, lock it: the waiting save goes out now.
     /// A block that starts now opens the Status tab once the service takes it; a refusal
     /// shows its words like any other change.
@@ -495,7 +563,12 @@ impl AppVM {
             // One call only: the window polls right after (main.rs), so the tab fills at once.
             match self.call(req) {
                 Some(Response::Error { message }) => self.message = Some(message),
-                Some(_) if starts_now => self.tab = Tab::Status,
+                Some(_) if starts_now => {
+                    self.tab = Tab::Status;
+                    // The line belongs to the block that just started; the next one gets
+                    // its own.
+                    self.intention.clear();
+                }
                 _ => {}
             }
         }
@@ -504,6 +577,28 @@ impl AppVM {
     /// The user pressed Cancel: the save is dropped and nothing is sent (R19).
     pub fn cancel(&mut self) {
         self.pending = None;
+    }
+
+    /// The changes the fake backend took, in order (tests only).
+    #[cfg(test)]
+    pub fn sent_changes(&mut self) -> Vec<Change> {
+        self.backend_fake()
+            .sent
+            .iter()
+            .filter_map(|r| match r {
+                Request::Change { change } => Some(change.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The fake backend under the view-model (tests only).
+    #[cfg(test)]
+    pub fn backend_fake(&mut self) -> &mut FakeBackend {
+        self.backend
+            .as_any_mut()
+            .downcast_mut::<FakeBackend>()
+            .expect("the fake backend")
     }
 
     // ---- backend calls ----
@@ -647,9 +742,18 @@ impl AppVM {
         };
         let settings = next.state.settings.clone();
         if let Some(prev) = &prev {
+            let cards = if settings.notify_app_blocked {
+                crate::focus::new_cards(prev, next)
+            } else {
+                Vec::new()
+            };
             for line in notices(prev, next, &settings) {
                 self.push_notice(line);
             }
+            self.cards.extend(cards);
+            // Only the newest few wait: a relaunch loop must not stack cards.
+            let extra = self.cards.len().saturating_sub(3);
+            self.cards.drain(..extra);
         }
     }
 
@@ -1486,7 +1590,10 @@ impl AppVM {
             );
             return;
         }
-        let plain = self.break_mode == 0;
+        // A plain timer with no intention stays one StartNow; anything more rides a schedule
+        // that starts at the trusted now, since only a schedule carries it.
+        let intention = self.intention_now();
+        let plain = self.break_mode == 0 && intention.is_none();
         if self.start_end_kind == 0 && plain {
             let Some(minutes) = self.start_lasts_minutes() else {
                 self.message = Some(
@@ -1552,7 +1659,7 @@ impl AppVM {
                 test_mode: false,
                 cancelled: false,
                 allowance_min: self.allowance_now(),
-                intention: None,
+                intention,
             },
         });
     }
@@ -1840,32 +1947,32 @@ impl AppVM {
             .map(|a| a.schedule_id.clone())
     }
 
-    /// The apps Lockdown closed or minimized lately, newest first: name, path, and when.
-    pub fn blocked_rows(&self) -> Vec<(String, String, String)> {
+    /// The apps Lockdown closed or minimized lately, newest first, one row per app: the
+    /// name, why it was blocked ("Not on Coding", "Settings lock", "Chrome"), the path (the
+    /// row's tooltip), and when. Helpers of Windows itself that the user never opened are
+    /// left out.
+    pub fn blocked_rows(&self) -> Vec<(String, String, String, String)> {
         let Some(st) = &self.status else {
             return Vec::new();
         };
         let now = st.trusted_now.unwrap_or_else(now_millis);
-        // One row per app: the engine keeps a row per process, and one app often starts
-        // several (the newest row is first, so it is the one kept).
-        let mut seen: Vec<&str> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
         st.recent_blocked
             .iter()
-            .filter(|b| {
-                if seen.contains(&b.path.as_str()) {
-                    false
-                } else {
-                    seen.push(&b.path);
-                    true
+            .filter(|b| !crate::focus::is_system_noise(&b.name, &b.path))
+            .filter_map(|b| {
+                let label = app_label(&b.name);
+                if label.is_empty() || seen.contains(&label) {
+                    return None;
                 }
-            })
-            .map(|b| {
+                seen.push(label.clone());
                 let at = if b.at > 0 {
                     friendly(b.at, now, self.state.settings.use_24h)
                 } else {
                     String::new()
                 };
-                (app_label(&b.name), b.path.clone(), at)
+                let reason = crate::focus::blocked_reason(&st.state, b);
+                Some((label, reason, b.path.clone(), at))
             })
             .collect()
     }
@@ -3222,14 +3329,14 @@ mod tests {
     #[test]
     fn ux_repeated_notices_count_up_on_one_row() {
         let mut vm = vm_with_time(state_one_list());
-        vm.push_notice("Blocked Notepad".into());
-        vm.push_notice("Blocked Notepad".into());
-        vm.push_notice("Blocked Notepad".into());
+        vm.push_notice("Notepad blocked".into());
+        vm.push_notice("Notepad blocked".into());
+        vm.push_notice("Notepad blocked".into());
         vm.push_notice("Block ended: Coding".into());
         let rows = vm.notice_rows();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].0, "Block ended: Coding", "newest first");
-        assert_eq!(rows[1].0, "Blocked Notepad (3 times)");
+        assert_eq!(rows[1].0, "Notepad blocked (3 times)");
         assert!(!rows[1].1.is_empty(), "each row has its time");
     }
 

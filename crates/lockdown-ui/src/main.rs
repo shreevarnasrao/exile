@@ -1,37 +1,46 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-//! lockdown: the Slint window of T16 (R34, R42, R50). It decides nothing: the view-model keeps the
-//! state, and the backend sends the `ipc::Request` values on the pipe. `--fake` picks the
-//! in-memory backend, for tests and screenshots; `--screenshot <dir>` saves one picture of each
-//! tab and stops (T16B 8). Every save that cannot be undone waits for the
-//! confirm dialog (R19). The tabs sit in the R42 order; Start now stays reachable in 3 clicks,
-//! and every control is reachable with Tab (R50).
+//! lockdown: the Slint window of T16 (R34, R42, R50). It decides nothing: the view-model keeps
+//! the state, and the backend sends the `ipc::Request` values on the pipe. `--fake` picks the
+//! in-memory backend, for tests and screenshots; `--screenshot <dir>` saves one picture of
+//! each page and state and stops (T16B 8); `--background` runs the notices, the tray and the
+//! blocked-app card with no window; `--focus-again` opens on the confirm of the last block.
+//!
+//! No pipe call runs on the window's thread (spec addendum of 21 Nov 2026): the view-model
+//! lives on one worker thread. A click sends the worker a job; after its jobs the worker
+//! builds a snapshot (src/snapshot.rs) and posts it back to the window's event loop.
 
 mod backend;
+mod background;
+mod demo;
 mod dialogs;
+mod focus;
 mod icons;
 mod installed;
 mod notices;
 mod resolve;
+mod shots;
+mod snapshot;
 mod vm;
 
 slint::include_modules!();
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
+    time::{Duration, Instant},
 };
 
-use lockdown_core::model::{
-    AppEntry, AppList, BlockAction, Breaks, EndRule, ListKind, Repeat, Schedule, Settings, State,
-};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use lockdown_core::model::{BlockAction, State};
+use slint::ComponentHandle;
 
-use crate::backend::{
-    list_row, next_start, sched_row, time_left, Backend, FakeBackend, PipeBackend,
-};
-use crate::vm::{friendly, friendly_date, AppVM, CONFIRM_TEXT};
+use crate::backend::{Backend, FakeBackend, PipeBackend};
+use crate::snapshot::{IconCache, Snapshot};
+use crate::vm::{AppVM, Tab};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // R38: the service plus the UI must stay under 80 MB. On the Windows laptop (release
@@ -51,12 +60,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut fake = false;
     let mut background = false;
+    let mut focus_again = false;
     let mut screenshot: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--fake" => fake = true,
             "--background" => background = true,
+            "--focus-again" => focus_again = true,
             // The apps Add apps would show, one `name<TAB>path` line each, then the end.
             "--list-apps" => {
                 for a in installed::scan() {
@@ -74,394 +85,279 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     if let Some(dir) = screenshot {
-        return run_screenshots(&dir);
+        return shots::run(&dir);
     }
     if background {
-        return run_background(fake);
+        return background::run(fake);
     }
-    let backend: Box<dyn Backend> = if fake {
+    run_window(fake, focus_again)
+}
+
+/// The backend of a window or of the background process. The window opens even when the
+/// service is down (R37): the lazy pipe retries with every 2 s poll and the banner says so.
+fn make_backend(fake: bool) -> Box<dyn Backend> {
+    if fake {
         Box::new(FakeBackend::default())
     } else {
-        // The window opens even when the service is down (R37): the lazy pipe retries with
-        // every 2 s poll and the banner says so.
         Box::new(PipeBackend::new())
+    }
+}
+
+fn run_window(fake: bool, focus_again: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let state = if fake {
+        demo::demo_state()
+    } else {
+        State::default()
     };
-    let state = if fake { demo_state() } else { State::default() };
-    let app = Rc::new(RefCell::new(AppVM::new(backend, state)));
-    app.borrow_mut().os_notices = notices::claim_os_notices();
+    let mut vm = AppVM::new(make_backend(fake), state);
+    vm.os_notices = notices::claim_os_notices();
+    if fake {
+        vm.installed = Some(demo::demo_apps());
+    }
+    let ui = LockdownUI::new()?;
+    // The first picture comes from the view-model as it opens, before any pipe call, so the
+    // window shows Connecting at once.
+    let mut icons = IconCache::default();
+    present(
+        &ui,
+        snapshot::build(&vm, &mut icons, 0),
+        Instant::now(),
+        Vec::new(),
+    );
+
+    let (tx, rx) = mpsc::channel::<Job>();
+    let poll_queued = Arc::new(AtomicBool::new(false));
     {
-        // The window opens on Status while a block runs, else on New block.
-        let mut vm = app.borrow_mut();
+        let weak = ui.as_weak();
+        let poll_queued = poll_queued.clone();
+        std::thread::Builder::new()
+            .name("lockdown-worker".into())
+            .spawn(move || worker(vm, icons, rx, poll_queued, weak))?;
+    }
+    let hub = Hub::Thread {
+        tx: tx.clone(),
+        poll_queued,
+    };
+    wire(&ui, &hub);
+    // The first read: the window opens on Status while a block runs, else on New block.
+    hub.run(move |vm| {
         vm.refresh();
         vm.follow_last_block();
         let running = vm
             .status
             .as_ref()
             .is_some_and(|st| !st.enforcing_ids.is_empty() || !st.in_break_ids.is_empty());
-        // New block is one page; with no list yet it starts with the first list's form.
-        let tab = if running { 6 } else { 4 };
-        vm.open_tab(tab);
-    }
-    // The installed apps for the Add apps picker: found once, off the window's thread, so the
-    // window opens at once and the list is ready by the time the user asks for it.
-    let found: Arc<Mutex<Option<Vec<installed::FoundApp>>>> = Arc::new(Mutex::new(None));
-    if fake {
-        app.borrow_mut().installed = Some(demo_apps());
-    } else {
-        let found = found.clone();
+        vm.open_tab(if running { 6 } else { 4 });
+        vm.running_apps = installed::running_now();
+        if focus_again {
+            vm.focus_again();
+        }
+    });
+    // The installed apps for the Add apps picker: found once, off the window's thread.
+    if !fake {
         std::thread::spawn(move || {
-            let apps = installed::scan();
-            if let Ok(mut f) = found.lock() {
-                *f = Some(apps);
-            }
+            let _ = tx.send(Job::Installed(installed::scan()));
         });
     }
-    let ui = LockdownUI::new()?;
-    store(&app, &ui);
-    wire(&app, &ui);
-    let scan_timer = slint::Timer::default();
+    // The 2 s poll (R14, R37): a new status becomes notices and a fresh Status page. At most
+    // one poll waits, so a slow pipe never stacks them.
+    let poll_timer = slint::Timer::default();
     {
-        let app = app.clone();
-        let ui_weak = ui.as_weak();
-        scan_timer.start(
+        let hub = hub.clone();
+        poll_timer.start(
             slint::TimerMode::Repeated,
-            std::time::Duration::from_millis(250),
-            move || {
-                let Some(apps) = found.lock().ok().and_then(|mut f| f.take()) else {
-                    return;
-                };
-                let Some(ui) = ui_weak.upgrade() else { return };
-                if let Ok(mut vm) = app.try_borrow_mut() {
-                    vm.installed = Some(apps);
-                } else if let Ok(mut f) = found.lock() {
-                    // The window is busy: try again on the next tick.
-                    *f = Some(apps);
-                    return;
-                }
-                store(&app, &ui);
-            },
+            Duration::from_secs(2),
+            move || hub.poll(),
         );
     }
-    // The 2 s poll (R14, R37): a new status becomes notices and a fresh Status tab. The map is
-    // the only place that sends GetStatus by itself (R34, R42).
-    let timer = slint::Timer::default();
+    // The countdown of Status moves each second between two polls.
+    let tick_timer = slint::Timer::default();
     {
-        let app = app.clone();
-        let ui_weak = ui.as_weak();
-        timer.start(
-            slint::TimerMode::Repeated,
-            std::time::Duration::from_secs(2),
-            move || {
-                let Some(ui) = ui_weak.upgrade() else { return };
-                let Ok(mut vm) = app.try_borrow_mut() else {
-                    return;
-                };
-                vm.poll();
-                drop(vm);
-                store(&app, &ui);
-            },
-        );
-    }
-    ui.run()?;
-    Ok(())
-}
-
-type App = Rc<RefCell<AppVM>>;
-
-/// `--background` (R14, R37): no window; the poll and its notices run until the process is
-/// stopped. A pipe that stays down retries with the same 2 s cadence and never busy loops.
-fn run_background(fake: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let backend: Box<dyn Backend> = if fake {
-        Box::new(FakeBackend::default())
-    } else {
-        Box::new(PipeBackend::new())
-    };
-    let mut vm = AppVM::new(backend, State::default());
-    vm.os_notices = notices::claim_os_notices();
-    loop {
-        vm.poll();
-        std::thread::sleep(std::time::Duration::from_secs(2));
-    }
-}
-
-/// `--fake --screenshot <dir>` (T16B 8): the demo data goes into the FakeBackend, then the run
-/// opens each of the seven tabs and saves `<dir>/<nn>-<tab>.png` from Slint's
-/// `Window::take_snapshot`, and the process ends at 0. The shots run as a one-shot timer inside
-/// the event loop, so the window of the test VM (xvfb-run) sits open by then; `take_snapshot`
-/// renders offscreen, so no paint event is waited for. Any failure ends the run with an error,
-/// never with a half-circle of "it worked".
-fn run_screenshots(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    std::fs::create_dir_all(dir)?;
-    let backend: Box<dyn Backend> = Box::new(FakeBackend {
-        time_ok: true,
-        blocked: vec![
-            lockdown_core::ipc::BlockedApp {
-                name: "steam.exe".into(),
-                path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
-                at: now_millis() - 4 * 60_000,
-            },
-            lockdown_core::ipc::BlockedApp {
-                name: "game.exe".into(),
-                path: r"C:\apps\game.exe".into(),
-                at: now_millis() - 11 * 60_000,
-            },
-        ],
-        ..Default::default()
-    });
-    // AppVM::new copies the demo state into the fake, so the poll answers with the demo data
-    // and the Status tab shows the running block, the schedule, and the frozen app.
-    let app: App = Rc::new(RefCell::new(AppVM::new(backend, demo_state())));
-    app.borrow_mut().installed = Some(demo_apps());
-    // The weekday checkboxes of the repeat picker sit open in the Schedules shot (R46).
-    app.borrow_mut().set_repeat_kind(2);
-    let ui = LockdownUI::new()?;
-    store(&app, &ui);
-    wire(&app, &ui);
-    app.borrow_mut().poll();
-    store(&app, &ui);
-    ui.show()?;
-    let timer = slint::Timer::default();
-    let failure: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-    {
-        let app = app.clone();
         let weak = ui.as_weak();
-        let failure = failure.clone();
-        let dir = dir.to_path_buf();
-        timer.start(
-            slint::TimerMode::SingleShot,
-            std::time::Duration::from_millis(120),
+        tick_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_secs(1),
             move || {
-                let Some(ui) = weak.upgrade() else { return };
-                for (i, (_, title)) in crate::vm::TABS.iter().enumerate() {
-                    {
-                        let mut vm = app.borrow_mut();
-                        vm.open_tab(i as i32);
-                    }
-                    store(&app, &ui);
-                    let shot = match ui.window().take_snapshot() {
-                        Ok(shot) => shot,
-                        Err(e) => {
-                            *failure.borrow_mut() = Some(format!("tab {title}: {e}"));
-                            break;
-                        }
-                    };
-                    let mut file = dir.clone();
-                    file.push(format!("{i:02}-{}.png", title.to_lowercase()));
-                    if let Err(e) = write_png(&file, &shot) {
-                        *failure.borrow_mut() = Some(format!("{}: {e}", file.display()));
-                        break;
-                    }
+                if let Some(ui) = weak.upgrade() {
+                    tick(&ui);
                 }
-                // The Add apps picker, open on the Block page with two apps ticked.
-                if failure.borrow().is_none() {
-                    {
-                        let mut vm = app.borrow_mut();
-                        vm.open_tab(4);
-                        vm.open_picker();
-                        vm.toggle_pick(1);
-                        vm.toggle_pick(5);
-                    }
-                    store(&app, &ui);
-                    let file = dir.join("07-add-apps.png");
-                    let saved = ui
-                        .window()
-                        .take_snapshot()
-                        .map_err(|e| e.to_string())
-                        .and_then(|shot| write_png(&file, &shot).map_err(|e| e.to_string()));
-                    if let Err(e) = saved {
-                        *failure.borrow_mut() = Some(format!("{}: {e}", file.display()));
-                    }
-                }
-                let _ = ui.hide();
             },
         );
     }
     ui.run()?;
-    if let Some(e) = failure.borrow_mut().take() {
-        return Err(e.into());
-    }
     Ok(())
 }
 
-/// One PNG out of a snapshot buffer: 8-bit RGBA, with the `png` crate (T16B 8).
-fn write_png(
-    path: &std::path::Path,
-    shot: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    let mut out = png::Encoder::new(file, shot.width(), shot.height());
-    out.set_color(png::ColorType::Rgba);
-    out.set_depth(png::BitDepth::Eight);
-    let mut writer = out.write_header()?;
-    writer.write_image_data(shot.as_bytes())?;
-    Ok(())
+// ---- the worker ----
+
+/// A change of the window that waits for the worker's answer, such as clearing a field
+/// after an add that worked.
+type UiFix = Box<dyn FnOnce(&LockdownUI) + Send>;
+type Act = Box<dyn FnOnce(&mut AppVM) -> Option<UiFix> + Send>;
+
+enum Job {
+    /// One action of the window, with its number.
+    Act(u64, Act),
+    Poll,
+    Installed(Vec<installed::FoundApp>),
 }
 
-fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+/// Where the actions of the window run.
+#[derive(Clone)]
+enum Hub {
+    /// The window: the worker thread.
+    Thread {
+        tx: mpsc::Sender<Job>,
+        poll_queued: Arc<AtomicBool>,
+    },
+    /// The screenshots: the view-model on the window's thread, each action shown at once.
+    Local(
+        Rc<RefCell<(AppVM, IconCache)>>,
+        slint::Weak<LockdownUI>,
+    ),
 }
 
-/// The installed apps of `--fake` and the screenshots: no scan of the real computer.
-fn demo_apps() -> Vec<installed::FoundApp> {
-    [
-        (
-            "Discord",
-            r"C:\Users\me\AppData\Local\Discord\app-1.0\Discord.exe",
-        ),
-        (
-            "Google Chrome",
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        ),
-        ("Notepad", r"C:\Windows\System32\notepad.exe"),
-        (
-            "Spotify",
-            r"C:\Users\me\AppData\Roaming\Spotify\Spotify.exe",
-        ),
-        ("Steam", r"C:\Program Files (x86)\Steam\steam.exe"),
-        (
-            "T3 Code",
-            r"C:\Users\me\AppData\Local\Programs\T3 Code\T3 Code.exe",
-        ),
-        (
-            "Visual Studio Code",
-            r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code\Code.exe",
-        ),
-        ("VLC media player", r"C:\Program Files\VideoLAN\VLC\vlc.exe"),
-        (
-            "WhatsApp",
-            r"C:\Program Files\WindowsApps\WhatsApp\WhatsApp.exe",
-        ),
-    ]
-    .into_iter()
-    .map(|(name, path)| installed::FoundApp {
-        name: name.into(),
-        path: path.into(),
-        icon: None,
-    })
-    .collect()
-}
-
-/// The demo data of `--fake`, and of the screenshots (T16B 8): two lists, a running block, a
-/// repeating schedule, and a schedule with one break. The times sit around now, so every tab
-/// shows live rows; the tips of the trusted time come from `last_trusted`.
-fn demo_state() -> State {
-    let now = now_millis();
-    const MIN: i64 = 60_000;
-    const DAY: i64 = 86_400_000;
-    let app = |name: &str| AppEntry {
-        path: format!("C:\\apps\\{name}"),
-        name: name.into(),
-        original_filename: None,
-        product_name: None,
-        sha256: None,
-        size: None,
-    };
-    State {
-        generation: 3,
-        settings: Settings {
-            chrome_allowed: vec![app("chrome.exe")],
-            ..Settings::default()
-        },
-        lists: vec![
-            AppList {
-                id: "l-focus".into(),
-                name: "Focus".into(),
-                kind: ListKind::Block,
-                apps: vec![app("game.exe"), app("chrome.exe")],
-            },
-            AppList {
-                id: "l-only".into(),
-                name: "Only these".into(),
-                kind: ListKind::Allow,
-                apps: vec![app("code.exe")],
-            },
-            AppList {
-                id: "l-deep".into(),
-                name: "Deep work".into(),
-                kind: ListKind::Block,
-                apps: vec![app("solitaire.exe")],
-            },
-        ],
-        schedules: vec![
-            // The break demo (R9): 27 minutes into a 25-and-5 span, so the Status tab shows
-            // the In break row at screenshot time.
-            Schedule {
-                id: "s-pause".into(),
-                list_id: "l-deep".into(),
-                start: now - 27 * MIN,
-                end: EndRule::At {
-                    end: now + 90 * MIN,
-                },
-                repeat: None,
-                breaks: Some(Breaks {
-                    work_min: 25,
-                    break_min: 5,
-                }),
-                test_mode: false,
-                cancelled: false,
-                allowance_min: None,
-                intention: None,
-            },
-            // The running block (R16): it started 15 minutes ago and ends 45 minutes from now.
-            Schedule {
-                id: "s-run".into(),
-                list_id: "l-focus".into(),
-                start: now - 15 * MIN,
-                end: EndRule::At {
-                    end: now + 45 * MIN,
-                },
-                repeat: None,
-                breaks: None,
-                test_mode: false,
-                cancelled: false,
-                allowance_min: Some(15),
-                intention: None,
-            },
-            // The repeating schedule (R46): every weekday until four weeks from today.
-            Schedule {
-                id: "s-week".into(),
-                list_id: "l-focus".into(),
-                start: now + 2 * 60 * MIN,
-                end: EndRule::At {
-                    end: now + 2 * 60 * MIN + 90 * MIN,
-                },
-                repeat: Some(Repeat::Weekdays {
-                    days: vec![0, 1, 2, 3, 4],
-                    until: now + 28 * DAY,
-                }),
-                breaks: None,
-                test_mode: false,
-                cancelled: false,
-                allowance_min: None,
-                intention: None,
-            },
-            // One break (R9): the allow list runs with 25 minutes of work and 5 of break, so the
-            // Status tab shows the frozen app with its Restart button (R32).
-            Schedule {
-                id: "s-brk".into(),
-                list_id: "l-only".into(),
-                start: now - 5 * MIN,
-                end: EndRule::At {
-                    end: now + 3 * 60 * MIN,
-                },
-                repeat: None,
-                breaks: Some(Breaks {
-                    work_min: 25,
-                    break_min: 5,
-                }),
-                test_mode: false,
-                cancelled: false,
-                allowance_min: None,
-                intention: None,
-            },
-        ],
-        recent: vec![app("code.exe"), app("game.exe")],
-        last_trusted: Some(now),
-        allowance_use: Vec::new(),
+impl Hub {
+    /// Send one action. Its number goes up, so an older snapshot never paints over it.
+    fn act(&self, f: impl FnOnce(&mut AppVM) -> Option<UiFix> + Send + 'static) {
+        let seq = SENT.with(|s| {
+            let n = s.get() + 1;
+            s.set(n);
+            n
+        });
+        match self {
+            Hub::Thread { tx, .. } => {
+                let _ = tx.send(Job::Act(seq, Box::new(f)));
+            }
+            Hub::Local(cell, weak) => {
+                let Some(ui) = weak.upgrade() else { return };
+                let (snap, fix) = {
+                    let mut g = cell.borrow_mut();
+                    let (vm, icons) = &mut *g;
+                    let fix = f(vm);
+                    (snapshot::build(vm, icons, seq), fix)
+                };
+                present(&ui, snap, Instant::now(), fix.into_iter().collect());
+            }
+        }
     }
+
+    /// Send one action that needs no change of the window after it.
+    fn run(&self, f: impl FnOnce(&mut AppVM) + Send + 'static) {
+        self.act(move |vm| {
+            f(vm);
+            None
+        });
+    }
+
+    fn poll(&self) {
+        match self {
+            Hub::Thread { tx, poll_queued } => {
+                if !poll_queued.swap(true, Ordering::SeqCst) {
+                    let _ = tx.send(Job::Poll);
+                }
+            }
+            Hub::Local(..) => self.run(|vm| vm.poll()),
+        }
+    }
+}
+
+/// The New block page names the open apps a block would close, so they are read again
+/// with each poll while that page is open.
+fn on_new_block(vm: &AppVM) -> bool {
+    matches!(vm.tab, Tab::Duration | Tab::Breaks | Tab::Start) || vm.confirm_needed()
+}
+
+/// The worker thread: it owns the view-model, runs every job in order, and after each batch
+/// posts one snapshot to the window.
+fn worker(
+    mut vm: AppVM,
+    mut icons: IconCache,
+    rx: mpsc::Receiver<Job>,
+    poll_queued: Arc<AtomicBool>,
+    weak: slint::Weak<LockdownUI>,
+) {
+    let mut seq = 0;
+    while let Ok(first) = rx.recv() {
+        let mut jobs = vec![first];
+        jobs.extend(rx.try_iter());
+        let mut fixes: Vec<UiFix> = Vec::new();
+        for job in jobs {
+            match job {
+                Job::Act(n, f) => {
+                    fixes.extend(f(&mut vm));
+                    seq = n;
+                }
+                Job::Poll => {
+                    poll_queued.store(false, Ordering::SeqCst);
+                    vm.poll();
+                    if on_new_block(&vm) {
+                        vm.running_apps = installed::running_now();
+                    }
+                }
+                Job::Installed(apps) => vm.installed = Some(apps),
+            }
+        }
+        let snap = snapshot::build(&vm, &mut icons, seq);
+        let at = Instant::now();
+        if weak
+            .upgrade_in_event_loop(move |ui| present(&ui, snap, at, fixes))
+            .is_err()
+        {
+            break;
+        }
+    }
+}
+
+// ---- the window's side ----
+
+/// The snapshot the window shows, and when the worker took it.
+struct Shown {
+    snap: Snapshot,
+    at: Instant,
+}
+
+thread_local! {
+    // The number of the newest action the window sent.
+    static SENT: Cell<u64> = const { Cell::new(0) };
+    static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
+}
+
+/// Show a snapshot, unless the window sent a newer action since: its own snapshot follows.
+fn present(ui: &LockdownUI, snap: Snapshot, at: Instant, fixes: Vec<UiFix>) {
+    for f in fixes {
+        f(ui);
+    }
+    if snap.seq != SENT.with(Cell::get) {
+        return;
+    }
+    SHOWN.with(|s| {
+        let mut s = s.borrow_mut();
+        snapshot::apply(ui, &snap, s.as_ref().map(|x| &x.snap));
+        *s = Some(Shown { snap, at });
+    });
+}
+
+/// Forget the shown snapshot, so the next one is written in full (the screenshots' scenes).
+fn forget_shown() {
+    SHOWN.with(|s| *s.borrow_mut() = None);
+}
+
+/// One second of the countdown of Status, from the time left at the last snapshot.
+fn tick(ui: &LockdownUI) {
+    SHOWN.with(|s| {
+        let s = s.borrow();
+        let Some(shown) = s.as_ref() else { return };
+        let Some(left) = shown.snap.hero.left_ms else {
+            return;
+        };
+        let left = (left - shown.at.elapsed().as_millis() as i64).max(0);
+        let row = snapshot::hero_row(&shown.snap.hero, Some(left));
+        let g = ui.global::<AppState>();
+        if g.get_hero().countdown != row.countdown {
+            g.set_hero(row);
+        }
+    });
 }
 
 /// The action of a block from the Settings box: minimize, or close (R12).
@@ -473,728 +369,231 @@ fn action_from(i: i32) -> BlockAction {
     }
 }
 
-thread_local! {
-    // The app icons as window images, by program file, so each icon is read and copied once.
-    static ICONS: RefCell<std::collections::HashMap<String, slint::Image>> =
-        RefCell::new(std::collections::HashMap::new());
+fn index(i: i32) -> usize {
+    i.clamp(0, 100_000) as usize
 }
 
-/// The icon of the program file `path`: the one the scan read, else the file's own (Windows),
-/// else an empty image, and the row shows the app's first letter.
-fn app_image(vm: &AppVM, path: &str, icon: Option<&icons::Icon>) -> slint::Image {
-    let key = if cfg!(windows) {
-        path.to_lowercase()
-    } else {
-        path.to_string()
-    };
-    if let Some(img) = ICONS.with(|c| c.borrow().get(&key).cloned()) {
-        return img;
-    }
-    let found = icon
-        .cloned()
-        .or_else(|| {
-            vm.installed.as_ref().and_then(|apps| {
-                apps.iter()
-                    .find(|a| {
-                        if cfg!(windows) {
-                            a.path.eq_ignore_ascii_case(path)
-                        } else {
-                            a.path == path
-                        }
-                    })
-                    .and_then(|a| a.icon.as_deref().cloned())
-            })
-        })
-        .or_else(|| icons::of_file(path));
-    let img = found
-        .map(|i| {
-            slint::Image::from_rgba8(
-                slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&i.rgba, i.w, i.h),
-            )
-        })
-        .unwrap_or_default();
-    // No icon before the scan ends may still come from the scan, so only then is it final.
-    if img.size().width > 0 || vm.installed.is_some() {
-        ICONS.with(|c| c.borrow_mut().insert(key, img.clone()));
-    }
-    img
-}
-
-/// The one-way store: view-model into the window, after every change. A time goes through `ist`
-/// (R13) only when it exists.
-fn store(app: &App, ui: &LockdownUI) {
-    let vm = app.borrow();
-    let s = &vm.state;
-    let use_24h = s.settings.use_24h;
-
-    // The R42 tab titles are fixed in the window's TabWidget; only the picked index rides here.
-    ui.set_tab_index(vm.tab as i32);
-    ui.set_confirm_shown(vm.confirm_needed());
-    ui.set_confirm_text(vm.confirm_text().unwrap_or(CONFIRM_TEXT).into());
-    ui.set_message(vm.message.clone().unwrap_or_default().into());
-    // The pipe banner (R37): the standing text while the last call failed.
-    ui.set_service_text(vm.service_message().unwrap_or_default().into());
-
-    // Settings tab: the switches of model::Settings, and the action box (R10 to R14).
-    ui.set_use_24h(s.settings.use_24h);
-    ui.set_block_task_manager(s.settings.block_task_manager);
-    ui.set_block_settings(s.settings.block_settings);
-    ui.set_protection_on(s.settings.protection_on);
-    ui.set_action_index(match s.settings.action {
-        BlockAction::Minimize => 0,
-        BlockAction::Close => 1,
-    });
-    ui.set_action_list(ModelRc::from(Rc::new(VecModel::from(vec![
-        SharedString::from("Minimize"),
-        SharedString::from("Close"),
-    ]))));
-    ui.set_notify_block_start(s.settings.notify_block_start);
-    ui.set_notify_break_start(s.settings.notify_break_start);
-    ui.set_notify_break_end(s.settings.notify_break_end);
-    ui.set_notify_block_end(s.settings.notify_block_end);
-    ui.set_notify_app_blocked(s.settings.notify_app_blocked);
-    // Linux dialogs go through the desktop portal, which only a desktop session has.
-    ui.set_has_dialogs(
-        cfg!(windows)
-            || (cfg!(target_os = "linux")
-                && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| !d.is_empty())),
-    );
-    // Chrome (R28): the allowed paths, with one Remove button each; the add waits for the
-    // service while locked.
-    ui.set_service_locked(vm.locked());
-    ui.set_chrome_paths(ModelRc::from(Rc::new(VecModel::from(
-        s.settings
-            .chrome_allowed
-            .iter()
-            .map(|c| SharedString::from(c.path.clone()))
-            .collect::<Vec<SharedString>>(),
-    ))));
-
-    // Lists tab: the lists, the apps as checkbox rows, and the recent apps (R15, R3).
-    ui.set_lists(ModelRc::from(Rc::new(VecModel::from(
-        s.lists
-            .iter()
-            .map(|l| {
-                let (name, kind) = list_row(l);
-                let n = l.apps.len();
-                ListRow {
-                    name: name.into(),
-                    kind: format!("{kind} list, {n} app{}", if n == 1 { "" } else { "s" }).into(),
-                }
-            })
-            .collect::<Vec<ListRow>>(),
-    ))));
-    ui.set_list_index(vm.list_index as i32);
-    // The names of the lists, for the pickers ([string] models stay in step with the rows).
-    ui.set_list_names(ModelRc::from(Rc::new(VecModel::from(
-        s.lists
-            .iter()
-            .map(|l| SharedString::from(l.name.clone()))
-            .collect::<Vec<SharedString>>(),
-    ))));
-    // The kind of the next New list (R15): an allow list, or a block list.
-    ui.set_list_kinds(ModelRc::from(Rc::new(VecModel::from(vec![
-        SharedString::from("Allow list"),
-        SharedString::from("Block list"),
-    ]))));
-    ui.set_app_model(ModelRc::from(Rc::new(VecModel::from(
-        vm.selected_list()
-            .map(|l| l.apps.clone())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|e| {
-                let label = crate::vm::entry_label(&e);
-                AppRow {
-                    initial: label
-                        .chars()
-                        .next()
-                        .map(|c| c.to_uppercase().to_string())
-                        .unwrap_or_default()
-                        .into(),
-                    name: label.into(),
-                    icon: app_image(&vm, &e.path, None),
-                    path: e.path.clone().into(),
-                }
-            })
-            .collect::<Vec<AppRow>>(),
-    ))));
-    // The Add apps picker: the installed apps that match the search, and the ticked count.
-    ui.set_picker_open(vm.picker_open);
-    ui.set_picker_loading(vm.installed.is_none());
-    ui.set_picker_query(vm.picker_query.clone().into());
-    ui.set_picker_ticked(vm.picker_ticked.len() as i32);
-    if vm.picker_open {
-        ui.set_picker_rows(ModelRc::from(Rc::new(VecModel::from(
-            vm.picker_rows()
-                .into_iter()
-                .map(|r| PickRow {
-                    initial: r
-                        .name
-                        .chars()
-                        .next()
-                        .map(|c| c.to_uppercase().to_string())
-                        .unwrap_or_default()
-                        .into(),
-                    icon: app_image(&vm, &r.path, r.icon.as_deref()),
-                    name: r.name.into(),
-                    path: r.path.into(),
-                    ticked: r.ticked,
-                    on_list: r.on_list,
-                })
-                .collect::<Vec<PickRow>>(),
-        ))));
-    }
-    // The recent apps of the last session as the picker's rows (R3, issue 6 of UX round 2).
-    ui.set_recent_apps(ModelRc::from(Rc::new(VecModel::from(
-        vm.recent_labels()
-            .iter()
-            .map(|l| SharedString::from(l.clone()))
-            .collect::<Vec<SharedString>>(),
-    ))));
-    // The chosen list's kind in words (issue 7 of UX round 1): what the list does.
-    ui.set_chosen_kind(
-        match vm.selected_list().map(|l| l.kind) {
-            Some(ListKind::Allow) => "Allow list: during a block only these apps can run",
-            Some(ListKind::Block) => "Block list: during a block these apps cannot run",
-            None => "",
-        }
-        .to_string()
-        .into(),
-    );
-    // The rename field holds the list's name; it is filled again only when the chosen list
-    // changes, so the poll never wipes what the user types.
-    let chosen = vm
-        .selected_list()
-        .map(|l| l.name.clone())
-        .unwrap_or_default();
-    if ui.get_chosen_name().as_str() != chosen {
-        ui.set_rename_text(chosen.clone().into());
-        ui.set_chosen_name(chosen.into());
+/// The callbacks: one click becomes one job of the view-model (R34, R42). The native file
+/// dialogs open on the window's thread; only their answer goes to the worker.
+fn wire(ui: &LockdownUI, hub: &Hub) {
+    let g = ui.global::<AppState>();
+    macro_rules! on {
+        ($cb:ident, |$vm:ident| $body:expr) => {{
+            let h = hub.clone();
+            g.$cb(move || h.run(move |$vm| $body));
+        }};
+        ($cb:ident, |$vm:ident, $a:ident| $body:expr) => {{
+            let h = hub.clone();
+            g.$cb(move |$a| h.run(move |$vm| $body));
+        }};
+        ($cb:ident, |$vm:ident, $a:ident, $b:ident| $body:expr) => {{
+            let h = hub.clone();
+            g.$cb(move |$a, $b| h.run(move |$vm| $body));
+        }};
     }
 
-    // Duration tab: the Breaks minutes (R9) and the defaults of every new block (issue 2 of
-    // UX round 3); a change to a default fills both forms' Ends rows in the view-model.
-    ui.set_work_min(vm.work_min.clone().into());
-    ui.set_break_min(vm.break_min.clone().into());
-    ui.set_break_mode(vm.break_mode as i32);
-    ui.set_allowance_min(vm.allowance_min.clone().into());
-    ui.set_preset_minutes(vm.preset_minutes());
-    ui.set_duration_lasts_h(vm.def_lasts_h.clone().into());
-    ui.set_duration_lasts_m(vm.def_lasts_m.clone().into());
-    ui.set_duration_end_kind(vm.def_end_kind as i32);
+    // The sidebar (R42, R50) and the message bar.
+    on!(on_tab_picked, |vm, i| vm.open_tab(i));
+    on!(on_dismiss_message, |vm| vm.dismiss_message());
 
-    // Start tab: the same list picker, the minutes (R21).
-    ui.set_start_lists(ModelRc::from(Rc::new(VecModel::from(
-        s.lists
-            .iter()
-            .map(|l| ListRow {
-                name: l.name.clone().into(),
-                kind: match l.kind {
-                    ListKind::Allow => "Allow",
-                    ListKind::Block => "Block",
-                }
-                .into(),
-            })
-            .collect::<Vec<ListRow>>(),
-    ))));
-    ui.set_start_index(vm.start_index as i32);
-    ui.set_start_names(ModelRc::from(Rc::new(VecModel::from(
-        s.lists
-            .iter()
-            .map(|l| SharedString::from(l.name.clone()))
-            .collect::<Vec<SharedString>>(),
-    ))));
-    // The Ends row of Start now (issue 1 of UX round 3).
-    ui.set_start_end_kind(vm.start_end_kind as i32);
-    ui.set_start_lasts_h(vm.start_lasts_h.clone().into());
-    ui.set_start_lasts_m(vm.start_lasts_m.clone().into());
-    ui.set_start_end_date(vm.start_end_date.clone().into());
-    ui.set_start_end_time(vm.start_end_time.clone().into());
-
-    // The clock the live answers hold now at: the trusted one when it exists (R12, R35),
-    // else the wall clock of this machine.
-    let now = match &vm.status {
-        Some(st) => st.trusted_now.unwrap_or_else(now_millis),
-        None => now_millis(),
-    };
-    // Schedules tab: the saved schedules as a table (R16, R18, issue 5 of UX round 1). A time
-    // goes through vm::friendly (R13, issue 3 of UX round 2).
-    ui.set_sched_model(ModelRc::from(Rc::new(VecModel::from(
-        s.schedules
-            .iter()
-            .map(|sc| {
-                let (list, starts, ends, repeats, state) =
-                    sched_row(sc, &s.lists, &friendly, &friendly_date, use_24h, now);
-                SchedRow {
-                    list: list.into(),
-                    starts: starts.into(),
-                    ends: ends.into(),
-                    repeats: repeats.into(),
-                    state: state.into(),
-                }
-            })
-            .collect::<Vec<SchedRow>>(),
-    ))));
-    // The Schedules form picker (issue 5) and the two summary lines (issue 4, issue 5):
-    // exactly what Start now and New schedule will do.
-    ui.set_schedule_list_index(vm.schedule_list_index as i32);
-    ui.set_sched_date(vm.sched_date.clone().into());
-    ui.set_sched_time(vm.sched_time.clone().into());
-    ui.set_start_summary(vm.start_summary_text().into());
-    ui.set_start_heading(vm.start_heading().into());
-    ui.set_start_apps(ModelRc::from(Rc::new(VecModel::from(
-        vm.start_apps()
-            .into_iter()
-            .map(SharedString::from)
-            .collect::<Vec<SharedString>>(),
-    ))));
-    ui.set_start_until(vm.start_until_text().into());
-    ui.set_start_warning(vm.start_warning().into());
-    ui.set_start_breaks(vm.breaks_line().trim().to_string().into());
-    ui.set_schedule_summary(vm.schedule_summary_text().into());
-    // The repeat picker of the next schedule (R46): kind, last date, weekday checkboxes.
-    ui.set_repeat_kind(vm.repeat_kind as i32);
-    ui.set_repeat_until(vm.repeat_until.clone().into());
-    ui.set_day_model(ModelRc::from(Rc::new(VecModel::from(
-        vm.day_rows()
-            .into_iter()
-            .map(|(label, checked)| DayRow {
-                label: label.into(),
-                checked,
-            })
-            .collect::<Vec<DayRow>>(),
-    ))));
-
-    // Status tab: the banners (R35, R22), the active blocks as rows, the trusted time (R14).
-    ui.set_notice_rows(ModelRc::from(Rc::new(VecModel::from(
-        vm.notice_rows()
-            .into_iter()
-            .map(|(text, at)| BlockedRow {
-                name: text.into(),
-                path: SharedString::new(),
-                at: at.into(),
-            })
-            .collect::<Vec<BlockedRow>>(),
-    ))));
-    // The apps the enforcing allow lists froze, each with a Restart button (R32).
-    ui.set_enforcing_apps(ModelRc::from(Rc::new(VecModel::from(
-        vm.enforcing_apps
-            .iter()
-            .map(|(label, _)| SharedString::from(label.clone()))
-            .collect::<Vec<SharedString>>(),
-    ))));
-    let (locked, time_ok, trusted, tampered) = match &vm.status {
-        Some(st) => (
-            st.locked,
-            st.time_ok,
-            st.trusted_now
-                .map_or_else(|| "unknown yet".to_string(), |t| friendly(t, now, use_24h)),
-            st.tampered,
-        ),
-        None => (false, false, "unknown yet".to_string(), false),
-    };
-    let testing = !locked
-        && vm.status.as_ref().is_some_and(|st| {
-            st.enforcing_ids.iter().any(|id| {
-                st.state
-                    .schedules
-                    .iter()
-                    .any(|s| s.id == *id && s.test_mode && !s.cancelled)
-            })
-        });
-    ui.set_status_row(StatusRow {
-        locked,
-        testing,
-        trusted: trusted.into(),
-        time_ok,
-        time_label: vm.time_words().into(),
-        tampered,
-        tampered_text: vm.tampered_banner().unwrap_or_default().into(),
-        locked_text: vm.locked_banner().unwrap_or_default().into(),
-    });
-
-    // The active rows (issue 8 of UX round 1): every schedule the status holds now, enforcing
-    // ones first and the in-break ones after (a block in a break is still active), each with
-    // its end and the time left. A schedule appears once, under its own list's name.
-    let mut rows: Vec<BlockRow> = Vec::new();
-    let mut scheduled: Vec<SharedString> = Vec::new();
-    if let Some(st) = &vm.status {
-        let now = st.trusted_now.unwrap_or_else(now_millis);
-        let mut ids: Vec<&str> = Vec::new();
-        for id in st.enforcing_ids.iter().chain(st.in_break_ids.iter()) {
-            if !ids.contains(&id.as_str()) {
-                ids.push(id.as_str());
-            }
-        }
-        for id in &ids {
-            let Some(sc) = st.state.schedules.iter().find(|sc| sc.id == *id) else {
-                continue;
-            };
-            let (ends, left) = match &sc.end {
-                EndRule::At { end } => (friendly(*end, now, use_24h), time_left(*end, now)),
-                EndRule::UntilRestart { .. } => ("until restart".to_string(), String::new()),
-            };
-            rows.push(BlockRow {
-                name: crate::notices::label(&st.state, id).into(),
-                ends: ends.into(),
-                left: left.into(),
-                in_break: st.in_break_ids.iter().any(|bid| bid == *id),
-                is_test: sc.test_mode,
+    // Settings: the switches ride one UpdateSettings at each change (R10 to R14); the
+    // service judges the loosening (R22).
+    {
+        let h = hub.clone();
+        let weak = ui.as_weak();
+        g.on_save_settings(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let g = ui.global::<AppState>();
+            let (use_24h, task_manager, settings_app, protection, action) = (
+                g.get_use_24h(),
+                g.get_block_task_manager(),
+                g.get_block_settings(),
+                g.get_protection_on(),
+                action_from(g.get_action_index()),
+            );
+            let notify = [
+                g.get_notify_block_start(),
+                g.get_notify_break_start(),
+                g.get_notify_break_end(),
+                g.get_notify_block_end(),
+                g.get_notify_app_blocked(),
+            ];
+            h.run(move |vm| {
+                let mut s = vm.state.settings.clone();
+                s.use_24h = use_24h;
+                s.block_task_manager = task_manager;
+                s.block_settings = settings_app;
+                s.protection_on = protection;
+                s.action = action;
+                s.notify_block_start = notify[0];
+                s.notify_break_start = notify[1];
+                s.notify_break_end = notify[2];
+                s.notify_block_end = notify[3];
+                s.notify_app_blocked = notify[4];
+                vm.save_settings(s);
             });
-        }
-        // The scheduled rows (issue 8): the next start of every schedule that is not holding
-        // now and has not ended.
-        for sc in &st.state.schedules {
-            if st.enforcing_ids.contains(&sc.id) || st.in_break_ids.contains(&sc.id) {
-                continue;
-            }
-            if lockdown_core::schedule::has_ended(sc, now, "") {
-                continue;
-            }
-            if let Some(ns) = next_start(sc, now) {
-                scheduled.push(
-                    format!(
-                        "{}, starts {}",
-                        crate::notices::label(&st.state, &sc.id),
-                        friendly(ns, now, use_24h)
-                    )
-                    .into(),
-                );
-            }
-        }
+        });
     }
-    ui.set_block_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
-    ui.set_allow_rows(ModelRc::from(Rc::new(VecModel::from(
-        vm.allowance_rows()
-            .into_iter()
-            .map(|(name, left, running, can_start)| AllowRow {
-                name: name.into(),
-                left: left.into(),
-                running,
-                can_start,
-            })
-            .collect::<Vec<AllowRow>>(),
-    ))));
-    ui.set_blocked_rows(ModelRc::from(Rc::new(VecModel::from(
-        vm.blocked_rows()
-            .into_iter()
-            .map(|(name, path, at)| BlockedRow {
-                name: name.into(),
-                path: path.into(),
-                at: at.into(),
-            })
-            .collect::<Vec<BlockedRow>>(),
-    ))));
-    ui.set_scheduled_next(ModelRc::from(Rc::new(VecModel::from(scheduled))));
-}
+    // Chrome (R28): one AllowChrome add, one removal per click.
+    {
+        let h = hub.clone();
+        let weak = ui.as_weak();
+        g.on_add_chrome(move |p| {
+            if let Some(ui) = weak.upgrade() {
+                ui.global::<AppState>().set_chrome_path("".into());
+            }
+            h.run(move |vm| vm.add_chrome(p.as_str()));
+        });
+    }
+    {
+        let h = hub.clone();
+        g.on_browse_chrome(move || {
+            if let Some(p) = dialogs::pick_app("Pick the chrome.exe to allow") {
+                h.run(move |vm| vm.add_chrome(&p));
+            }
+        });
+    }
+    on!(on_remove_chrome, |vm, i| vm.remove_chrome(index(i)));
 
-// ---- the callback binders ----
-
-/// One callback: one borrow of the view-model runs the action, then the store runs again.
-fn on0<F: Fn(&mut AppVM, &LockdownUI) + 'static>(
-    app: &App,
-    ui: &LockdownUI,
-    act: F,
-) -> Box<dyn Fn() + 'static> {
-    let app = app.clone();
-    let weak = ui.as_weak();
-    Box::new(move || {
-        let Some(ui) = weak.upgrade() else { return };
-        let Ok(mut vm) = app.try_borrow_mut() else {
-            return;
-        };
-        act(&mut vm, &ui);
-        drop(vm);
-        store(&app, &ui);
-    })
-}
-
-/// One callback with one int argument. The usize conversions run inside the actions.
-fn on1_i32<F: Fn(&mut AppVM, &LockdownUI, i32) + 'static>(
-    app: &App,
-    ui: &LockdownUI,
-    act: F,
-) -> Box<dyn Fn(i32) + 'static> {
-    let app = app.clone();
-    let weak = ui.as_weak();
-    Box::new(move |i| {
-        let Some(ui) = weak.upgrade() else { return };
-        let Ok(mut vm) = app.try_borrow_mut() else {
-            return;
-        };
-        act(&mut vm, &ui, i);
-        drop(vm);
-        store(&app, &ui);
-    })
-}
-
-/// One callback with one text argument: the paths, the names, and the minutes.
-fn on1_str<F: Fn(&mut AppVM, &LockdownUI, SharedString) + 'static>(
-    app: &App,
-    ui: &LockdownUI,
-    act: F,
-) -> Box<dyn Fn(SharedString) + 'static> {
-    let app = app.clone();
-    let weak = ui.as_weak();
-    Box::new(move |p| {
-        let Some(ui) = weak.upgrade() else { return };
-        let Ok(mut vm) = app.try_borrow_mut() else {
-            return;
-        };
-        act(&mut vm, &ui, p);
-        drop(vm);
-        store(&app, &ui);
-    })
-}
-
-/// One callback with a text and an index: the name and the kind of the new list.
-fn on2_str<F: Fn(&mut AppVM, &LockdownUI, SharedString, i32) + 'static>(
-    app: &App,
-    ui: &LockdownUI,
-    act: F,
-) -> Box<dyn Fn(SharedString, i32) + 'static> {
-    let app = app.clone();
-    let weak = ui.as_weak();
-    Box::new(move |n, k| {
-        let Some(ui) = weak.upgrade() else { return };
-        let Ok(mut vm) = app.try_borrow_mut() else {
-            return;
-        };
-        act(&mut vm, &ui, n, k);
-        drop(vm);
-        store(&app, &ui);
-    })
-}
-
-/// One callback with an index and a bool: one checkbox row changed (R3).
-fn on2<F: Fn(&mut AppVM, &LockdownUI, i32, bool) + 'static>(
-    app: &App,
-    ui: &LockdownUI,
-    act: F,
-) -> Box<dyn Fn(i32, bool) + 'static> {
-    let app = app.clone();
-    let weak = ui.as_weak();
-    Box::new(move |i, on| {
-        let Some(ui) = weak.upgrade() else { return };
-        let Ok(mut vm) = app.try_borrow_mut() else {
-            return;
-        };
-        act(&mut vm, &ui, i, on);
-        drop(vm);
-        store(&app, &ui);
-    })
-}
-
-/// The callbacks: one click becomes one `ipc::Request` through the view-model (R34, R42).
-fn wire(app: &App, ui: &LockdownUI) {
-    // Tabs (R42, R50): the bar picks a pane; the window opened on Start when a list existed.
-    ui.on_tab_picked(on1_i32(app, ui, |vm, _ui, i| vm.open_tab(i)));
-
-    // Status: one Restart row of the enforcing allow lists (R32).
-    ui.on_restart_app(on1_i32(app, ui, |vm, _ui, i| {
-        vm.restart_app(i.clamp(0, 1000) as usize)
-    }));
-
-    // Settings: the switches ride one UpdateSettings at the Save settings click (R10 to R14);
-    // the service judges the loosening (R22).
-    ui.on_save_settings(on0(app, ui, |vm, ui| {
-        let mut s = vm.state.settings.clone();
-        s.use_24h = ui.get_use_24h();
-        s.block_task_manager = ui.get_block_task_manager();
-        s.block_settings = ui.get_block_settings();
-        s.protection_on = ui.get_protection_on();
-        s.action = action_from(ui.get_action_index());
-        s.notify_block_start = ui.get_notify_block_start();
-        s.notify_break_start = ui.get_notify_break_start();
-        s.notify_break_end = ui.get_notify_break_end();
-        s.notify_block_end = ui.get_notify_block_end();
-        s.notify_app_blocked = ui.get_notify_app_blocked();
-        vm.save_settings(s);
-    }));
-
-    // The Chrome paths of the Settings tab (R28): one AllowChrome add, one removal per click.
-    ui.on_add_chrome(on1_str(app, ui, |vm, ui, p| {
-        ui.set_chrome_path("".into());
-        vm.add_chrome(p.as_str());
-    }));
-    ui.on_remove_chrome(on1_i32(app, ui, |vm, _ui, i| {
-        vm.remove_chrome(i.clamp(0, 1000) as usize)
-    }));
-
-    // The start date and time of the Schedules form (issue 5 of UX round 1), and its own
-    // end: the Lasts, Ends at, and Until-restart fields (issue 1 of UX round 2).
-    ui.on_sched_date_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_sched_date(s.to_string())
-    }));
-    ui.on_sched_time_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_sched_time(s.to_string())
-    }));
-    ui.on_sched_end_changed(on1_i32(app, ui, |vm, _ui, i| vm.set_sched_end_kind(i)));
-    ui.on_sched_lasts_h_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_sched_lasts_h(s.to_string())
-    }));
-    ui.on_sched_lasts_m_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_sched_lasts_m(s.to_string())
-    }));
-    ui.on_sched_end_date_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_sched_end_date(s.to_string())
-    }));
-    ui.on_sched_end_time_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_sched_end_time(s.to_string())
-    }));
-    ui.on_work_min_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_breaks(s.to_string(), vm.break_min.clone())
-    }));
-    ui.on_break_min_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_breaks(vm.work_min.clone(), s.to_string())
-    }));
-    // The Duration tab's defaults (issue 2 of UX round 3): one change fills both Ends rows.
-    ui.on_duration_lasts_h_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_def_lasts_h(s.to_string())
-    }));
-    ui.on_duration_lasts_m_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_def_lasts_m(s.to_string())
-    }));
-    ui.on_duration_end_changed(on1_i32(app, ui, |vm, _ui, i| vm.set_def_end_kind(i)));
-    // The Ends row of Start now (issue 1 of UX round 3): the kind switch and the fields of
-    // each kind, the same shape the Schedules form's row has.
-    ui.on_start_end_changed(on1_i32(app, ui, |vm, _ui, i| vm.set_start_end_kind(i)));
-    ui.on_start_lasts_h_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_start_lasts_h(s.to_string())
-    }));
-    ui.on_start_lasts_m_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_start_lasts_m(s.to_string())
-    }));
-    ui.on_start_end_date_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_start_end_date(s.to_string())
-    }));
-    ui.on_start_end_time_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_start_end_time(s.to_string())
-    }));
-    ui.on_list_picked(on1_i32(app, ui, |vm, _ui, i| vm.pick_list(i)));
-    ui.on_start_picked(on1_i32(app, ui, |vm, _ui, i| vm.set_start_list(i)));
-
-    // Lists: the adds, the checkbox row, and New list (R3 to R6, R15); the service judges R20.
-    // The Remove row of the Lists tab (issue 7): the app leaves the chosen list. The service
-    // judges whether the edit is stricter or looser (R20, R22).
-    ui.on_remove_app(on1_i32(app, ui, |vm, _ui, i| {
-        vm.remove_app(i.clamp(0, 512) as usize)
-    }));
-    ui.on_add_recent_app(on0(app, ui, |vm, _ui| vm.add_recent_app()));
-    // The recent-apps picker (R3, issue 6 of UX round 2): the chosen row rides the index.
-    ui.on_recent_picked(on1_i32(app, ui, |vm, _ui, i| vm.set_recent_index(i)));
-    ui.on_add_exe(on1_str(app, ui, |vm, _ui, p| vm.add_exe_path(&p)));
-    ui.on_do_import(on1_str(app, ui, |vm, _ui, p| vm.import_from(&p)));
-    ui.on_do_export(on1_str(app, ui, |vm, _ui, p| vm.export_to(&p)));
-    ui.on_do_new_list(on2_str(app, ui, |vm, _ui, n, k| {
+    // Lists (R3 to R6, R15): the service judges every edit (R20, R22).
+    on!(on_list_picked, |vm, i| vm.pick_list(i));
+    on!(on_do_new_list, |vm, n, k| {
         vm.set_new_list_kind(k);
         vm.new_list(&n);
-    }));
-
-    // Start and schedules: a save that cannot be undone waits for the dialog (R19, R21, R31).
-    ui.on_start_now(on0(app, ui, |vm, _ui| vm.start_now()));
-    // Test mode rides the Start tab's Lasts fields (issue 1 of UX round 3); start_test
-    // clamps the total into its 5 to 10 minutes (R31).
-    ui.on_start_test(on0(app, ui, |vm, _ui| {
-        vm.start_test(vm.start_lasts_minutes().unwrap_or(25));
-    }));
-    ui.on_do_new_schedule(on0(app, ui, |vm, ui| {
-        vm.set_schedule_list_index(ui.get_schedule_list_index());
-        vm.new_schedule();
-    }));
-
-    // The repeat picker of the Schedules tab (R46).
-    ui.on_repeat_kind_changed(on1_i32(app, ui, |vm, _ui, i| vm.set_repeat_kind(i)));
-    ui.on_repeat_until_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_repeat_until(s.to_string())
-    }));
-    ui.on_day_toggled(on2(app, ui, |vm, _ui, i, on| {
-        vm.set_repeat_day(i as usize, on)
-    }));
-
-    // The new controls: add by name, the native file dialogs, rename and delete, the
-    // Breaks choice, the Duration presets, the date picker, and the allowance buttons.
-    ui.on_add_by_name(on1_str(app, ui, |vm, ui, p| {
-        vm.add_by_name(&p);
-        if vm.message.is_none() {
-            ui.set_exe_path("".into());
-        }
-    }));
-    ui.on_browse_app(on0(app, ui, |vm, _ui| vm.open_picker()));
-    ui.on_picker_close(on0(app, ui, |vm, _ui| vm.close_picker()));
-    ui.on_picker_search(on1_str(app, ui, |vm, _ui, q| {
-        vm.set_picker_query(q.to_string())
-    }));
-    ui.on_picker_toggle(on1_i32(app, ui, |vm, _ui, i| {
-        vm.toggle_pick(i.clamp(0, 100_000) as usize)
-    }));
-    ui.on_picker_add(on0(app, ui, |vm, _ui| vm.add_picked()));
-    // The picker's way out for a program it did not find: the system's file dialog.
-    ui.on_picker_browse(on0(app, ui, |vm, _ui| {
-        if let Some(p) = dialogs::pick_app("Add an app to the list") {
-            vm.close_picker();
-            vm.add_exe_path(&p);
-        }
-    }));
-    ui.on_browse_chrome(on0(app, ui, |vm, _ui| {
-        if let Some(p) = dialogs::pick_app("Pick the chrome.exe to allow") {
-            vm.add_chrome(&p);
-        }
-    }));
-    ui.on_browse_import(on0(app, ui, |vm, _ui| {
-        if let Some(p) = dialogs::pick_list_file() {
-            vm.import_from(&p);
-        }
-    }));
-    ui.on_browse_export(on0(app, ui, |vm, _ui| {
-        let name = vm
-            .selected_list()
-            .map(|l| l.name.clone())
-            .unwrap_or_else(|| "list".to_string());
-        if let Some(p) = dialogs::save_list_file(&name) {
-            vm.export_to(&p);
-        }
-    }));
-    ui.on_rename_list(on1_str(app, ui, |vm, _ui, n| vm.rename_list(&n)));
-    ui.on_delete_list(on0(app, ui, |vm, _ui| vm.delete_list()));
-    ui.on_break_mode_changed(on1_i32(app, ui, |vm, _ui, i| vm.set_break_mode(i)));
-    ui.on_allowance_min_changed(on1_str(app, ui, |vm, _ui, s| {
-        vm.set_allowance_min(s.to_string())
-    }));
-    ui.on_preset_picked(on1_i32(app, ui, |vm, _ui, m| vm.set_preset(m)));
-    ui.on_date_picked({
-        let app = app.clone();
-        let weak = ui.as_weak();
-        move |target, y, m, d| {
-            let Some(ui) = weak.upgrade() else { return };
-            {
-                let Ok(mut vm) = app.try_borrow_mut() else {
-                    return;
-                };
-                let s = format!("{y:04}-{m:02}-{d:02}");
-                match target.as_str() {
-                    "start-end" => vm.set_start_end_date(s),
-                    "sched-start" => vm.set_sched_date(s),
-                    "sched-end" => vm.set_sched_end_date(s),
-                    "repeat-until" => vm.set_repeat_until(s),
-                    _ => {}
-                }
-            }
-            store(&app, &ui);
-        }
     });
-    ui.on_end_test(on0(app, ui, |vm, _ui| vm.end_tests()));
-    ui.on_start_allowance(on1_i32(app, ui, |vm, _ui, i| {
-        vm.start_allowance(i.clamp(0, 1000) as usize)
-    }));
-    ui.on_stop_allowance(on1_i32(app, ui, |vm, _ui, i| {
-        vm.stop_allowance(i.clamp(0, 1000) as usize)
-    }));
+    on!(on_rename_list, |vm, n| vm.rename_list(&n));
+    on!(on_delete_list, |vm| vm.delete_list());
+    on!(on_remove_app, |vm, i| vm.remove_app(index(i)));
+    on!(on_browse_app, |vm| vm.open_picker());
+    {
+        let h = hub.clone();
+        g.on_add_by_name(move |n| {
+            h.act(move |vm| {
+                vm.add_by_name(&n);
+                // The field empties only when the app went on the list.
+                vm.message.is_none().then(|| -> UiFix {
+                    Box::new(|ui| ui.global::<AppState>().set_exe_path("".into()))
+                })
+            });
+        });
+    }
+    on!(on_recent_picked, |vm, i| vm.set_recent_index(i));
+    on!(on_add_recent_app, |vm| vm.add_recent_app());
+    on!(on_do_import, |vm, p| vm.import_from(&p));
+    on!(on_do_export, |vm, p| vm.export_to(&p));
+    {
+        let h = hub.clone();
+        g.on_browse_import(move || {
+            if let Some(p) = dialogs::pick_list_file() {
+                h.run(move |vm| vm.import_from(&p));
+            }
+        });
+    }
+    {
+        let h = hub.clone();
+        let weak = ui.as_weak();
+        g.on_browse_export(move || {
+            let name = weak
+                .upgrade()
+                .map(|ui| ui.global::<AppState>().get_chosen_name().to_string())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "list".to_string());
+            if let Some(p) = dialogs::save_list_file(&name) {
+                h.run(move |vm| vm.export_to(&p));
+            }
+        });
+    }
 
-    // The confirm dialog (R19): Yes sends the waiting save, Cancel none.
-    ui.on_confirm(on0(app, ui, |vm, _ui| {
+    // The Add apps picker.
+    on!(on_picker_close, |vm| vm.close_picker());
+    on!(on_picker_search, |vm, q| vm.set_picker_query(q.to_string()));
+    on!(on_picker_toggle, |vm, i| vm.toggle_pick(index(i)));
+    on!(on_picker_add, |vm| vm.add_picked());
+    {
+        // The way out for a program the picker did not find: the system's file dialog.
+        let h = hub.clone();
+        g.on_picker_browse(move || {
+            if let Some(p) = dialogs::pick_app("Add an app to the list") {
+                h.run(move |vm| {
+                    vm.close_picker();
+                    vm.add_exe_path(&p);
+                });
+            }
+        });
+    }
+
+    // New block: a start waits for the confirm (R19, R21, R31).
+    on!(on_start_picked, |vm, i| vm.set_start_list(i));
+    on!(on_start_end_changed, |vm, i| vm.set_start_end_kind(i));
+    on!(on_preset_picked, |vm, m| vm.set_preset(m));
+    on!(on_start_lasts_h_changed, |vm, s| vm
+        .set_start_lasts_h(s.to_string()));
+    on!(on_start_lasts_m_changed, |vm, s| vm
+        .set_start_lasts_m(s.to_string()));
+    on!(on_end_chip_picked, |vm, i| vm.pick_end_chip(index(i)));
+    on!(on_break_mode_changed, |vm, i| vm.set_break_mode(i));
+    on!(on_work_min_changed, |vm, s| {
+        let brk = vm.break_min.clone();
+        vm.set_breaks(s.to_string(), brk);
+    });
+    on!(on_break_min_changed, |vm, s| {
+        let work = vm.work_min.clone();
+        vm.set_breaks(work, s.to_string());
+    });
+    on!(on_allowance_min_changed, |vm, s| vm
+        .set_allowance_min(s.to_string()));
+    on!(on_intention_changed, |vm, s| vm.set_intention(s.to_string()));
+    on!(on_start_now, |vm| {
+        vm.running_apps = installed::running_now();
+        vm.start_now();
+    });
+    // Test mode rides the Lasts fields; start_test clamps the total into 5 to 10 minutes (R31).
+    on!(on_start_test, |vm| {
+        let minutes = vm.start_lasts_minutes().unwrap_or(25);
+        vm.start_test(minutes);
+    });
+    on!(on_focus_again, |vm| {
+        vm.running_apps = installed::running_now();
+        vm.focus_again();
+    });
+    {
+        let h = hub.clone();
+        g.on_date_picked(move |t, y, m, d| h.run(move |vm| vm.pick_date(&t, y, m, d)));
+        let h = hub.clone();
+        g.on_time_picked(move |t, hr, m| h.run(move |vm| vm.pick_time(&t, hr, m)));
+    }
+
+    // Schedules (R16, R18, R46).
+    on!(on_sched_end_changed, |vm, i| vm.set_sched_end_kind(i));
+    on!(on_sched_lasts_h_changed, |vm, s| vm
+        .set_sched_lasts_h(s.to_string()));
+    on!(on_sched_lasts_m_changed, |vm, s| vm
+        .set_sched_lasts_m(s.to_string()));
+    on!(on_repeat_kind_changed, |vm, i| vm.set_repeat_kind(i));
+    on!(on_day_toggled, |vm, i, on| vm.set_repeat_day(index(i), on));
+    {
+        let h = hub.clone();
+        let weak = ui.as_weak();
+        g.on_do_new_schedule(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let list = ui.global::<AppState>().get_schedule_list_index();
+            h.run(move |vm| {
+                vm.set_schedule_list_index(list);
+                vm.new_schedule();
+            });
+        });
+    }
+
+    // Status: the frozen apps (R32), the allowance, and the end of a test (R31).
+    on!(on_restart_app, |vm, i| vm.restart_app(index(i)));
+    on!(on_start_allowance, |vm, i| vm.start_allowance(index(i)));
+    on!(on_stop_allowance, |vm, i| vm.stop_allowance(index(i)));
+    on!(on_end_test, |vm| vm.end_tests());
+
+    // The confirm (R19): Yes sends the waiting save, Cancel none.
+    on!(on_confirm, |vm| {
         vm.confirm();
         vm.poll();
-    }));
-    ui.on_cancel(on0(app, ui, |vm, _ui| vm.cancel()));
+    });
+    on!(on_cancel, |vm| vm.cancel());
 }
