@@ -1211,7 +1211,11 @@ mod tests {
             panic!("the store reloads");
         };
         let saved: Vec<String> = saved.schedules.iter().map(|s| s.id.clone()).collect();
-        assert_eq!(saved, vec!["recent", "running", "later"], "the drop is saved");
+        assert_eq!(
+            saved,
+            vec!["recent", "running", "later"],
+            "the drop is saved"
+        );
     }
 
     /// R37: an allowlist block keeps killing a non-listed app with no client ever connected.
