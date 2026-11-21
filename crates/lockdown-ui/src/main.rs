@@ -16,6 +16,7 @@ mod dialogs;
 mod focus;
 mod icons;
 mod installed;
+mod minimize;
 mod notices;
 mod resolve;
 mod selfcheck;

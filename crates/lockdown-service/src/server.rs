@@ -45,9 +45,16 @@ pub fn handle<P: Platform>(e: &mut Engine<P>, req: Request) -> Response {
         },
         Request::Change { change } => apply_change(e, change),
         Request::RestartApp { entry } => restart_app(e, entry),
-        Request::ReportWindows { pids } => {
-            e.report_windows(pids);
-            Response::Ok
+        Request::ReportWindows {
+            pids,
+            minimize_failed,
+        } => {
+            let minimize = e.report_windows(pids, minimize_failed);
+            if minimize.is_empty() {
+                Response::Ok
+            } else {
+                Response::Minimize { pids: minimize }
+            }
         }
         Request::Health => {
             let (window_reports, window_report_age_ms) = e.window_health();
@@ -338,6 +345,55 @@ mod tests {
         let (store, load) = open_store(tmp.path());
         let mut e = Engine::new(linux_platform(BOOT1, Vec::new()), store, load, INSTALL);
         assert_eq!(handle(&mut e, hello(PROTOCOL, "wrong")), Response::Ok);
+    }
+
+    /// R12 addendum (22 Nov 2026): the answer to a window report names the pids the desktop
+    /// part must minimize, and the next report's `minimize_failed` makes the service close
+    /// them. A report from a UI without the new field still decodes.
+    #[test]
+    fn r12_window_report_answers_the_pids_to_minimize() {
+        let old: Request =
+            lockdown_core::ipc::decode(r#"{"req":"report_windows","pids":[61]}"#).expect("decodes");
+        assert_eq!(
+            old,
+            Request::ReportWindows {
+                pids: vec![61],
+                minimize_failed: Vec::new()
+            }
+        );
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists
+                .push(testutil::block_list("l1", &["/opt/games/game"]));
+            st.schedules
+                .push(testutil::at_schedule("s1", "l1", T0, T0 + 30 * MIN));
+            st.settings.action = lockdown_core::model::BlockAction::Minimize;
+            st.last_trusted = Some(T0);
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(61, "/opt/games/game")]);
+        e.use_window_reports();
+        anchor_now(&mut e, T0);
+        let report = |failed: Vec<u32>| Request::ReportWindows {
+            pids: vec![61],
+            minimize_failed: failed,
+        };
+
+        assert_eq!(handle(&mut e, report(Vec::new())), Response::Ok);
+        e.tick();
+        assert!(e.platform.killed.is_empty());
+        assert_eq!(
+            handle(&mut e, report(Vec::new())),
+            Response::Minimize { pids: vec![61] }
+        );
+        assert_eq!(
+            lockdown_core::ipc::encode(&Response::Minimize { pids: vec![61] }),
+            "{\"res\":\"minimize\",\"pids\":[61]}\n"
+        );
+
+        assert_eq!(handle(&mut e, report(vec![61])), Response::Ok);
+        e.tick();
+        assert_eq!(e.platform.killed, vec![61]);
     }
 
     /// R8, R52 (UX3 finding): an Until-restart schedule sent with an empty or foreign boot id

@@ -93,6 +93,14 @@ The user chooses one action: minimize, or close. Minimize uses the platform mini
 
 Test: `r12_minimize_or_close`.
 
+Addendum (22 Nov 2026): on Windows the service runs in session 0 and cannot see or minimize the user's windows. So the desktop part of the app does the minimize: the service answers its window report with the pids to minimize (`Response::Minimize`), and the desktop part minimizes their top-level windows, a Store app through its ApplicationFrameHost frame. Lockdown still closes the app when nobody can minimize it:
+
+- there is no fresh window report (the desktop part does not run);
+- the desktop part found no window for the pid (`minimize_failed` in its next report);
+- the desktop part did not pick the minimize up within 3 seconds.
+
+On Linux the service still uses the platform minimize call. Tests: `r12_minimize_goes_through_the_desktop_part_on_windows`, `r12_window_report_answers_the_pids_to_minimize`.
+
 ### R13 24-hour clock
 
 The user can show times as 24-hour times. The stored instant does not change.
