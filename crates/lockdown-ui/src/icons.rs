@@ -153,8 +153,7 @@ mod windows {
             let mut ptr: *mut c_void = std::ptr::null_mut();
             let mut len = 0u32;
             // SAFETY: buf is the version block filled above; ptr points into it.
-            let ok =
-                unsafe { VerQueryValueW(buf.as_ptr().cast(), k.as_ptr(), &mut ptr, &mut len) };
+            let ok = unsafe { VerQueryValueW(buf.as_ptr().cast(), k.as_ptr(), &mut ptr, &mut len) };
             (ok != 0 && !ptr.is_null() && len > 0).then_some((ptr as *const c_void, len))
         };
         let (tp, tl) = query("\\VarFileInfo\\Translation")?;
@@ -331,7 +330,10 @@ mod tests {
 
     #[test]
     fn a_program_name_skips_file_names_frameworks_and_windows_itself() {
-        assert_eq!(pick_name("Google Chrome", "Google Chrome").as_deref(), Some("Google Chrome"));
+        assert_eq!(
+            pick_name("Google Chrome", "Google Chrome").as_deref(),
+            Some("Google Chrome")
+        );
         assert_eq!(pick_name("mspaint.exe", "Paint").as_deref(), Some("Paint"));
         assert_eq!(pick_name("Electron", "T3 Code").as_deref(), Some("T3 Code"));
         assert_eq!(
