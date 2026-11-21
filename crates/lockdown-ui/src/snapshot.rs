@@ -158,6 +158,7 @@ pub struct Snapshot {
     pub blocked_rows: Vec<(String, String, String, String)>,
     // The confirm (R19)
     pub confirm_shown: bool,
+    pub confirm_text: String,
     pub confirm_title: String,
     pub confirm_words: String,
     pub confirm_intention: String,
@@ -503,6 +504,7 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
     out.confirm_shown = vm.confirm_needed();
     if out.confirm_shown {
         let (title, words, intention) = vm.confirm_lines();
+        out.confirm_text = vm.confirm_text().unwrap_or(CONFIRM_TEXT).to_string();
         out.confirm_title = title;
         out.confirm_words = words;
         out.confirm_intention = intention;
@@ -842,9 +844,7 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
 
     // The confirm (R19)
     val!(get_confirm_shown, set_confirm_shown, new.confirm_shown);
-    if g.get_confirm_text().as_str() != CONFIRM_TEXT {
-        g.set_confirm_text(CONFIRM_TEXT.into());
-    }
+    text!(get_confirm_text, set_confirm_text, new.confirm_text);
     text!(get_confirm_title, set_confirm_title, new.confirm_title);
     text!(get_confirm_words, set_confirm_words, new.confirm_words);
     text!(get_confirm_intention, set_confirm_intention, new.confirm_intention);

@@ -347,15 +347,6 @@ impl Backend for FakeBackend {
     }
 }
 
-/// One row of the lists tab: the name and the kind.
-pub fn list_row(list: &AppList) -> (String, String) {
-    let kind = match list.kind {
-        ListKind::Allow => "Allow",
-        ListKind::Block => "Block",
-    };
-    (list.name.clone(), kind.to_string())
-}
-
 /// The day set of a weekday repeat in words (R46): "Every weekday" for Monday to Friday,
 /// "Every day" for all seven, else the picked days by name.
 fn weekday_words(days: &[u8]) -> String {

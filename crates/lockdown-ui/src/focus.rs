@@ -518,7 +518,8 @@ impl AppVM {
             Some(t) if t > now => format!(
                 "{} · {}",
                 friendly_date(t, now),
-                length_words(((t - now) / MIN_MS) as u32)
+                // To the nearest minute: the two clock reads lie a few ms apart.
+                length_words(((t - now + MIN_MS / 2) / MIN_MS) as u32)
             ),
             Some(_) => "That time is past".to_string(),
             None => "Pick when it ends".to_string(),
@@ -706,12 +707,12 @@ impl AppVM {
         let s = format!("{y:04}-{m:02}-{d:02}");
         match target {
             "start-end" => {
-                self.start_end_kind = 1;
-                self.start_end_date = s;
+                self.set_start_end_kind(1);
+                self.set_start_end_date(s);
             }
-            "sched-start" => self.sched_date = s,
-            "sched-end" => self.sched_end_date = s,
-            "repeat-until" => self.repeat_until = s,
+            "sched-start" => self.set_sched_date(s),
+            "sched-end" => self.set_sched_end_date(s),
+            "repeat-until" => self.set_repeat_until(s),
             _ => {}
         }
     }
@@ -721,11 +722,11 @@ impl AppVM {
         let s = format!("{:02}:{:02}", h.clamp(0, 23), m.clamp(0, 59));
         match target {
             "start-end" => {
-                self.start_end_kind = 1;
-                self.start_end_time = s;
+                self.set_start_end_kind(1);
+                self.set_start_end_time(s);
             }
-            "sched-start" => self.sched_time = s,
-            "sched-end" => self.sched_end_time = s,
+            "sched-start" => self.set_sched_time(s),
+            "sched-end" => self.set_sched_end_time(s),
             _ => {}
         }
     }
@@ -748,6 +749,7 @@ impl AppVM {
     }
 
     /// The tray's tooltip: `Lockdown · Coding · 42 min left`, or `Lockdown · Not locked`.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn tray_tooltip(&self) -> String {
         let Some(st) = &self.status else {
             return if self.service_down {
@@ -815,12 +817,6 @@ pub fn time_button_words(time: &str, use_24h: bool) -> String {
         Some((y, mo, d, h, mi)) => ist_clock_words(ist::from_ist(y, mo, d, h, mi), use_24h),
         None => "Pick a time".to_string(),
     }
-}
-
-/// The open windowed apps of a running computer, for the Start summary (Windows; elsewhere
-/// none are named).
-pub fn running_now() -> Vec<FoundApp> {
-    crate::installed::running_now()
 }
 
 #[cfg(test)]

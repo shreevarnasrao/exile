@@ -121,13 +121,6 @@ fn parse_lasts(s: &str, max: i64) -> Option<i64> {
     ((0..=max).contains(&v)).then_some(v)
 }
 
-/// The minutes of a `StartNow` (R21): a whole count from 1 to 525600, what the lock accepts
-/// (one minute to one year).
-fn parse_start_minutes(s: &str) -> Option<u32> {
-    let m = s.trim().parse::<u32>().ok()?;
-    ((1..=525_600).contains(&m)).then_some(m)
-}
-
 /// The Start tab's "Lasts" total (issue 1 of UX round 3): the hours and minutes fields give
 /// the minutes a `StartNow` runs, the same caps the new-schedule form's Lasts fields have,
 /// and at least one minute in all.
@@ -224,27 +217,6 @@ fn breaks_words(work: &str, brk: &str) -> String {
     }
 }
 
-/// The summary under Start now (issue 4 of UX round 1): exactly what the click will do, from
-/// the chosen list, the minutes, and the Breaks tab. The end is `now` plus the minutes, shown
-/// in the clock the settings picked (R13). The Start tab names the zone once in its
-/// "Times are IST." note, so no time here repeats it (issue 4 of UX round 3). Pure, so the
-/// test nails the words.
-pub fn start_summary(
-    list: &str,
-    minutes: &str,
-    now: Millis,
-    use_24h: bool,
-    breaks: &str,
-) -> String {
-    match parse_start_minutes(minutes) {
-        Some(m) => {
-            let until = crate::backend::ist_clock_words(now + i64::from(m) * 60_000, use_24h);
-            format!("Blocks the apps in {list} for {m} minutes, until {until}.{breaks}")
-        }
-        None => "Pick the length first: a count of minutes from 1 to 525600.".to_string(),
-    }
-}
-
 /// The view-model the window reads. The backend stays private: a save request is not sent
 /// outside the confirm flow (R19).
 pub struct AppVM {
@@ -292,13 +264,6 @@ pub struct AppVM {
     /// The "Ends at" fields of the Start tab: an IST date (YYYY-MM-DD) and time (HH:MM).
     pub start_end_date: String,
     pub start_end_time: String,
-    /// The defaults of the Duration tab (issue 2 of UX round 3): the length (hours and
-    /// minutes) and the end (0 = Lasts, 1 = Until restart) that fill the Ends rows of the
-    /// Start tab and the new-schedule form when they change. View-model only: nothing of
-    /// it rides a Request, and it resets when the UI restarts.
-    pub def_lasts_h: String,
-    pub def_lasts_m: String,
-    pub def_end_kind: usize,
     /// The repeat picker of the Schedules tab (R46): 0 no repeat, 1 daily, 2 weekdays.
     pub repeat_kind: usize,
     /// The seven weekdays of the repeat, Monday first (R46).
@@ -447,9 +412,6 @@ impl AppVM {
             start_lasts_m: "0".to_string(),
             start_end_date: format!("{ey:04}-{emo:02}-{ed:02}"),
             start_end_time: format!("{:02}:{:02}", etod / 3_600_000, (etod % 3_600_000) / 60_000),
-            def_lasts_h: "4".to_string(),
-            def_lasts_m: "0".to_string(),
-            def_end_kind: 0,
             repeat_kind: 0,
             repeat_days: [true, true, true, true, true, false, false],
             repeat_until: default_repeat_until(now_millis()),
@@ -1230,55 +1192,6 @@ impl AppVM {
         }
     }
 
-    /// The summary line of the Start tab (issue 4 of UX round 1, issue 1 of UX round 3):
-    /// it follows the Ends choice. `Lasts` says the minutes and the end clock, `Ends at`
-    /// says the friendly end, `Until restart` says the restart, and the Breaks tab's span
-    /// rides in every one. The clock to count from is the trusted now (R23), or the wall
-    /// clock before the first status lands.
-    pub fn start_summary_text(&self) -> String {
-        let list = self
-            .state
-            .lists
-            .get(self.start_index)
-            .map(|l| l.name.as_str())
-            .unwrap_or("the picked list");
-        let now = self.trusted_now().unwrap_or_else(now_millis);
-        let use_24h = self.state.settings.use_24h;
-        let breaks = self.breaks_line();
-        match self.start_end_kind {
-            2 => format!("Blocks the apps in {list} until the next restart.{breaks}"),
-            1 => match (
-                parse_date(&self.start_end_date),
-                parse_time(&self.start_end_time),
-            ) {
-                (Some((y, mo, d)), Some((h, mi))) => {
-                    format!(
-                        "Blocks the apps in {list} until {}.{breaks}",
-                        friendly(ist::from_ist(y, mo, d, h, mi), now, use_24h)
-                    )
-                }
-                _ => "The end needs a date as YYYY-MM-DD and a time as HH:MM.".to_string(),
-            },
-            _ => match self.start_lasts_minutes() {
-                Some(m) => start_summary(list, &m.to_string(), now, use_24h, &breaks),
-                None => {
-                    "The end needs hours and minutes as numbers, at least one minute.".to_string()
-                }
-            },
-        }
-    }
-
-    /// The Start page's heading: what the chosen list does while the block runs.
-    pub fn start_heading(&self) -> String {
-        match self.state.lists.get(self.start_index) {
-            Some(l) if l.kind == ListKind::Allow => {
-                format!("Only these apps can run ({})", l.name)
-            }
-            Some(l) => format!("These apps are blocked ({})", l.name),
-            None => "Make a list first.".to_string(),
-        }
-    }
-
     /// A warning over the Start panel when the block would surprise: an allow list with no
     /// app blocks every app but the system's own.
     pub fn start_warning(&self) -> String {
@@ -1293,18 +1206,6 @@ impl AppVM {
             ),
             _ => String::new(),
         }
-    }
-
-    /// The Start page's app lines: at most 8 names, then "and N more".
-    pub fn start_apps(&self) -> Vec<String> {
-        let Some(l) = self.state.lists.get(self.start_index) else {
-            return Vec::new();
-        };
-        let mut v: Vec<String> = l.apps.iter().take(8).map(entry_label).collect();
-        if l.apps.len() > 8 {
-            v.push(format!("and {} more", l.apps.len() - 8));
-        }
-        v
     }
 
     /// The Start page's end line, from the Duration page: `For 1 h 30 min, until 4:13 PM.`
@@ -1670,32 +1571,6 @@ impl AppVM {
         self.start_end_kind = 0;
         self.start_lasts_h = (m / 60).to_string();
         self.start_lasts_m = (m % 60).to_string();
-    }
-
-    // ---- the Duration tab's defaults (issue 2 of UX round 3) ----
-
-    /// One change to the Duration tab's default length lands in both Ends rows at once:
-    /// the Start tab's Lasts and the new-schedule form's Lasts.
-    pub fn set_def_lasts_h(&mut self, s: String) {
-        self.def_lasts_h = s.clone();
-        self.start_lasts_h = s.clone();
-        self.sched_lasts_h = s;
-    }
-
-    pub fn set_def_lasts_m(&mut self, s: String) {
-        self.def_lasts_m = s.clone();
-        self.start_lasts_m = s.clone();
-        self.sched_lasts_m = s;
-    }
-
-    /// The Duration tab's default end (issue 2 of UX round 3): Lasts in both rows, or Until
-    /// restart in both. The rows' own "Ends at" kind is not a choice here; only the rows
-    /// themselves can pick it.
-    pub fn set_def_end_kind(&mut self, i: i32) {
-        self.def_end_kind = i.clamp(0, 1) as usize;
-        let kind = if self.def_end_kind == 1 { 2 } else { 0 };
-        self.start_end_kind = kind;
-        self.sched_end_kind = kind;
     }
 
     /// R31: test mode, 5 to 10 minutes. It can be cancelled, so it needs no confirm.
@@ -2560,59 +2435,31 @@ mod tests {
     }
 
     #[test]
-    fn r50_start_summary_text() {
-        // The summary under Start now says exactly what the click will do (issue 4): the
-        // list, the minutes, the end, and the Breaks tab's span. The tab's "Times are IST."
-        // note names the zone once, so the summary says no "IST" after the time (issue 4 of
-        // UX round 3).
-        let now = ist::from_ist(2026, 11, 19, 15, 13);
-        let s = start_summary("Focus", "60", now, false, &breaks_words("25", "5"));
-        assert_eq!(
-            s,
-            "Blocks the apps in Focus for 60 minutes, until 4:13 PM. Breaks: 5 minutes after every 25."
-        );
-        // The 24-hour clock setting shows the same instant in that clock (R13).
-        assert_eq!(
-            start_summary("Focus", "60", now, true, &breaks_words("25", "5")),
-            "Blocks the apps in Focus for 60 minutes, until 16:13. Breaks: 5 minutes after every 25."
-        );
-        // A break that does not fit (not shorter than the work span) reads as none.
-        assert_eq!(
-            start_summary("Focus", "60", now, false, &breaks_words("5", "5")),
-            "Blocks the apps in Focus for 60 minutes, until 4:13 PM. Breaks: none."
-        );
-        // Text that cannot be a minute count says what to fix, and promises no time.
-        let bad = start_summary("Focus", "abc", now, false, &breaks_words("25", "5"));
-        assert!(bad.contains("minutes"), "got {bad}");
-        assert!(!bad.contains("until"));
-        // The view-model method picks the same words from the live fields.
+    fn r50_start_bar_says_what_the_click_does() {
+        // The Start bar says exactly what the click will do (R55): the end, big, how far off
+        // it is, and the list with its kind. Text that cannot be a length promises no time.
         let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
         vm.set_start_list(0);
-        vm.set_breaks("25".to_string(), "5".to_string());
-        let summary = vm.start_summary_text();
+        vm.set_preset(60);
+        assert_eq!(vm.start_list_line(), "Coding · Block list");
+        let big = vm.start_end_big();
+        assert!(big.ends_with("AM") || big.ends_with("PM"), "got {big}");
         assert!(
-            summary.starts_with("Blocks the apps in Coding for 60 minutes, until "),
-            "the view-model summary names the list and the minutes, got {summary}"
+            vm.start_end_caption().ends_with("1 hour"),
+            "got {}",
+            vm.start_end_caption()
         );
-        assert!(
-            summary.ends_with(". Breaks: 5 minutes after every 25."),
-            "no zone rides after the time, got {summary}"
-        );
-    }
-
-    /// A state with one list and a trusted now, for the Start tab's end rows.
-    fn state_one_list_trusted(now: Millis) -> State {
-        State {
-            lists: vec![AppList {
-                id: "l1".into(),
-                name: "Coding".into(),
-                kind: ListKind::Allow,
-                apps: Vec::new(),
-            }],
-            last_trusted: Some(now),
-            allowance_use: Vec::new(),
-            ..State::default()
-        }
+        // The 24-hour clock setting shows the same end in that clock (R13).
+        vm.state.settings.use_24h = true;
+        let big = vm.start_end_big();
+        assert!(!big.contains('M') && big.contains(':'), "got {big}");
+        // Bad fields say what to fix.
+        vm.set_start_lasts_h("abc".to_string());
+        assert_eq!(vm.start_end_big(), "--:--");
+        assert_eq!(vm.start_end_caption(), "Pick when it ends");
+        // Until restart says so.
+        vm.set_start_end_kind(2);
+        assert_eq!(vm.start_end_big(), "Restart");
     }
 
     #[test]
@@ -2687,12 +2534,10 @@ mod tests {
         assert_eq!(vm.state.schedules.len(), 1);
         // The summary line follows the choice (issue 1 of UX round 3), with the Breaks tab.
         // A new window opens on No breaks; the Pomodoro choice adds its span to the line.
-        assert!(vm.start_summary_text().ends_with(" Breaks: none."));
+        assert_eq!(vm.breaks_line(), " Breaks: none.");
         vm.set_break_mode(1);
-        assert_eq!(
-            vm.start_summary_text(),
-            "Blocks the apps in Coding until the next restart. Breaks: 5 minutes after every 25."
-        );
+        assert_eq!(vm.breaks_line(), " Breaks: 5 minutes after every 25.");
+        assert_eq!(vm.start_end_big(), "Restart");
         // With no trusted time nothing goes out (R26, fail closed).
         let mut no_time = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
         no_time.refresh();
@@ -2755,12 +2600,10 @@ mod tests {
         // The summary follows the choice and repeats no zone: the tab already says
         // "Times are IST." (issues 1 and 4 of UX round 3).
         // A new window opens on No breaks; the Pomodoro choice adds its span to the line.
-        assert!(vm.start_summary_text().ends_with(" Breaks: none."));
+        assert_eq!(vm.breaks_line(), " Breaks: none.");
         vm.set_break_mode(1);
-        assert_eq!(
-            vm.start_summary_text(),
-            "Blocks the apps in Coding until Today 5:30 PM. Breaks: 5 minutes after every 25."
-        );
+        assert_eq!(vm.breaks_line(), " Breaks: 5 minutes after every 25.");
+        assert_eq!(vm.start_end_big(), "5:30 PM");
         // Bad end fields refuse and send nothing.
         vm.set_start_end_time("late".to_string());
         vm.start_now();
@@ -2810,31 +2653,6 @@ mod tests {
             empty.message
         );
         assert!(!empty.confirm_needed(), "nothing waits to be sent");
-    }
-
-    #[test]
-    fn r21_duration_defaults_fill_ends_rows() {
-        // The Duration tab's defaults (issue 2 of UX round 3): changing the default length
-        // fills the Lasts fields of the Start tab's Ends row and of the new-schedule form,
-        // and the default end switches both rows at once. View-model only.
-        let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
-        vm.set_def_lasts_h("2".to_string());
-        vm.set_def_lasts_m("15".to_string());
-        assert_eq!(vm.start_lasts_h, "2");
-        assert_eq!(vm.start_lasts_m, "15");
-        assert_eq!(vm.sched_lasts_h, "2");
-        assert_eq!(vm.sched_lasts_m, "15");
-        assert_eq!(vm.def_end_kind, 0, "the default end opens on Lasts");
-        vm.set_def_end_kind(1);
-        assert_eq!(
-            vm.start_end_kind, 2,
-            "the Start tab switches to Until restart"
-        );
-        assert_eq!(vm.sched_end_kind, 2, "the new-schedule form switches too");
-        assert!(!vm.confirm_needed(), "a default change sends nothing");
-        vm.set_def_end_kind(0);
-        assert_eq!(vm.start_end_kind, 0, "and back to Lasts, both forms");
-        assert_eq!(vm.sched_end_kind, 0);
     }
 
     #[test]
@@ -3134,7 +2952,7 @@ mod tests {
         assert_eq!(vm.state.lists[1].kind, ListKind::Block);
         assert_eq!(vm.list_index, 1);
         assert_eq!(vm.start_index, 1);
-        assert!(vm.start_heading().starts_with("These apps are blocked"));
+        assert_eq!(vm.start_list_line(), "Games · Block list");
         vm.delete_list();
         assert_eq!(vm.state.lists.len(), 1);
         // An unknown bare name adds nothing and says so.
