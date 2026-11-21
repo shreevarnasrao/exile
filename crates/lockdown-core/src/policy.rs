@@ -2,7 +2,8 @@
 
 use crate::chrome::{chrome_is_allowed, is_chrome};
 use crate::exempt::{
-    is_settings_app, is_system_exempt_in, is_task_manager, is_windowless_background,
+    is_essential_tool, is_settings_app, is_system_exempt_in, is_task_manager,
+    is_windowless_background,
 };
 use crate::matching::{
     allow_entry_matches_in, block_entry_matches_in, is_shared_folder_in, path_eq,
@@ -183,6 +184,11 @@ fn decide_one(input: &PolicyInput, p: &ProcessInfo) -> Decision {
         // (step 3). An allow list that does not name them does not close them.
         if is_task_manager(p, input.os) || is_settings_app(p, input.os) {
             return Decision::Allow;
+        }
+        // R1 addendum: Windows' own essential tools stay open, and so do their windowless
+        // children (the programs a shell runs), as if the list named them.
+        if is_essential_tool(p, input.os, input.windows_dir) {
+            return Decision::Listed;
         }
         if is_windowless_background(p, input.os, input.windows_dir, input.host_hashes) {
             return Decision::Background;

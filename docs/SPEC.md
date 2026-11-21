@@ -21,6 +21,8 @@ While an allowlist block is active, a checked app may run. Every other app is bl
 
 On Windows, a process with no window that a checked app started (also through a chain of such processes) is part of that app and may run: the shells, git and build tools an allowed editor uses. A child that shows a window is an app of its own and is blocked. A blocklist still blocks what it names (21 Nov 2026). Test: `allowed_app_keeps_its_windowless_children`.
 
+On Windows, the essential Windows tools may run without being checked: Command Prompt, PowerShell (also PowerShell 7 and the ISE), Windows Terminal, Windows Security, Snipping Tool, the Memory Diagnostic and Windows Backup. Each counts only in the folder Windows installs it to. Their windowless children may run too. A blocklist still blocks them, and Task Manager and Settings still follow their switches (21 Nov 2026, owner's request). Test: `allow_list_keeps_essential_windows_tools`.
+
 Test: `r01_allowlist_blocks_other_apps`.
 
 ### R2 Blocklist
@@ -377,7 +379,7 @@ These lines come from defects the lead verified on the owner's laptop. They add 
 ### R45 addendum: background processes and processes Lockdown cannot act on
 
 - Under an allow list only, on Windows, a process with no visible window whose file lives in a protected folder is not blocked. The protected folders are the Windows folder, Program Files, Program Files (x86), `ProgramData\Microsoft\Windows Defender`, and WindowsApps (inside Program Files), all on the drive of the Windows folder. Example: `SECOCL64.exe`, `DefenderSessionHelper.exe`, `msedgewebview2.exe`.
-- These stay enforced: a process with a window; a process in any other folder (AppData, Downloads, Desktop, another drive, and the subfolders of the Windows folder that a normal user can write, such as `Temp` and `Tasks`); a path with a `.` or `..` part; script hosts; admin, kill and settings tools; Chrome (R28, R29); Task Manager (R10) and Settings (R11).
+- These stay enforced: a process with a window; a process in any other folder (AppData, Downloads, Desktop, another drive, and the subfolders of the Windows folder that a normal user can write, such as `Temp` and `Tasks`); a path with a `.` or `..` part; script hosts other than the R1 essential tools (Command Prompt and PowerShell); admin, kill and settings tools; Chrome (R28, R29); Task Manager (R10) and Settings (R11).
 - R30 still holds: a windowless process in a protected folder is blocked when its parent is blocked, or when it runs from the install folder of a blocked app or below it.
 - Block lists do not change. On Linux there is no window data, so this rule does not apply there.
 - On every system, a process is not enforced when Lockdown cannot act on it: pid 0 and pid 4 on Windows, a process with no file path, and a process whose session could not be read.

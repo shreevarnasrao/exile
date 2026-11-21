@@ -156,3 +156,13 @@ The offline lower bound counts awake time only. The clock must never run ahead o
 
 What changes if we choose otherwise: with `GetTickCount64` or `CLOCK_BOOTTIME`, a user who sets the firmware clock forward during sleep could end a block early. With the uptime before the service start, the bound could count the same time twice.
 
+
+## 21 Nov 2026: Windows' essential tools stay open under an allow list (R1 addendum)
+
+The owner asked that Command Prompt, PowerShell, Windows Security and the other essential Windows tools never need to be on an allow list.
+
+- Decision: under an allow list, Command Prompt, PowerShell (5, 7 and the ISE), Windows Terminal, Windows Security, Snipping Tool, the Memory Diagnostic and Windows Backup stay open, with their windowless children. The code is `exempt::is_essential_tool`.
+- Change to an earlier rule: the 21 Nov R45 addendum kept script hosts enforced under an allow list. cmd.exe and PowerShell are now open there. A program they start that shows a window still closes, and the service cannot be stopped from them (R36), so the block holds.
+- Each tool counts only in the folder Windows installs it to, which a normal user cannot write. A renamed copy elsewhere still closes.
+- A block list still closes these tools, and Task Manager and Settings still follow their switches.
+- Notepad is not on the list: it is an ordinary app the owner may want to block.

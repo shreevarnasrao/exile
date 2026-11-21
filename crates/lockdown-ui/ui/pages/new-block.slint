@@ -111,6 +111,7 @@ export component NewBlockPage inherits VerticalLayout {
                     horizontal-stretch: 1;
                     icon: app.icon;
                     name: app.name;
+                    detail: app.path;
                     remove => { AppState.remove-app(i); }
                 }
             }

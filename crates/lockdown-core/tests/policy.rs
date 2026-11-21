@@ -568,7 +568,7 @@ fn allowed_app_keeps_its_windowless_children() {
         // Named by a block list: closes even as a child.
         with(r"C:\Games\game.exe", 15, 11, false),
         // Not a child of the allowed app.
-        with(r"C:\Windows\System32\cmd.exe", 16, 1, false),
+        with(r"C:\Users\u\Apps\tool.exe", 16, 1, false),
     ];
     assert_eq!(
         decide_all(&ip, &procs),
@@ -856,7 +856,7 @@ fn r45_addendum_allowlist_keeps_windowless_system_processes() {
 /// Fix 1 counter-cases (R52): what the addendum does NOT exempt. A windowless exe in a
 /// user-writable folder (%LOCALAPPDATA%, Downloads, Desktop, Windows\Temp), the same exe from
 /// a protected folder once it shows a window, a path that climbs out with `..`, script hosts
-/// and admin tools, and every block-list match stay blocked.
+/// (except the R1 essential tools) and admin tools, and every block-list match stay blocked.
 #[test]
 fn r45_addendum_counter_cases_stay_blocked() {
     let st = vscode_allow_state();
@@ -871,8 +871,8 @@ fn r45_addendum_counter_cases_stay_blocked() {
         r"C:\Windows\System32\Tasks\x.exe",
         r"C:\Program Files\..\Users\bob\agent.exe",
         r"D:\Program Files\Agent\agent.exe",
-        r"C:\Windows\System32\cmd.exe",
-        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        // cmd.exe and PowerShell are essential tools (R1 addendum, 21 Nov 2026): see
+        // `allow_list_keeps_essential_windows_tools`.
         r"C:\Program Files\Python312\python.exe",
         r"C:\Windows\System32\taskkill.exe",
         r"C:\Windows\System32\sc.exe",
@@ -1039,4 +1039,83 @@ fn r45_addendum_windows_folder_comes_from_the_platform() {
         decide(&c, &proc(r"C:\Windows\explorer.exe")),
         Verdict::Allow
     );
+}
+
+/// R1 addendum (21 Nov 2026): under an allow list, Windows' essential tools stay open in their
+/// real folders, with their windowless children. A renamed copy elsewhere, and a tool a block
+/// list names, still close.
+#[test]
+fn allow_list_keeps_essential_windows_tools() {
+    let mut st = state();
+    st.lists.push(allow_list(
+        "work",
+        &[r"C:\Users\u\AppData\Local\Programs\t3code\T3 Code (Beta).exe"],
+    ));
+    st.schedules.push(sched("s1", "work", at(9, 0), at(12, 0)));
+    let ip = input(&st);
+    let open_paths = [
+        r"C:\Windows\System32\cmd.exe",
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell_ise.exe",
+        r"C:\Program Files\PowerShell\7\pwsh.exe",
+        r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.25.3131.0_x64__8wekyb3d8bbwe\WindowsTerminal.exe",
+        r"C:\Program Files\WindowsApps\Microsoft.SecHealthUI_1000.29429.1000.0_x64__8wekyb3d8bbwe\SecHealthUI.exe",
+        r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch_11.2609.15.0_x64__8wekyb3d8bbwe\SnippingTool\SnippingTool.exe",
+        r"C:\Windows\System32\MdSched.exe",
+    ];
+    for path in open_paths {
+        let mut p = proc(path);
+        p.has_window = true;
+        assert_eq!(decide(&ip, &p), Verdict::Allow, "{path}");
+    }
+    let closed_paths = [
+        // Renamed copies outside Windows' folders.
+        r"C:\Users\u\Downloads\cmd.exe",
+        r"C:\Games\PowerShell\7\pwsh.exe",
+        r"C:\Program Files\PowerShell\7\sub\pwsh.exe",
+        r"C:\Windows\Temp\..\System32\cmd.exe",
+        // Other Microsoft store apps and Windows programs.
+        r"C:\Program Files\WindowsApps\Microsoft.MicrosoftSolitaireCollection_4.20.0_x64__8wekyb3d8bbwe\Solitaire.exe",
+        r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.25.3131.0_x64__8wekyb3d8bbwe\game.exe",
+        r"C:\Program Files (x86)\Windows Media Player\wmplayer.exe",
+        r"C:\Windows\System32\notepad.exe",
+    ];
+    for path in closed_paths {
+        let mut p = proc(path);
+        p.has_window = true;
+        assert_eq!(decide(&ip, &p), Verdict::Block, "{path}");
+    }
+
+    // A windowless program a shell runs stays open; one with a window closes.
+    let with = |path: &str, pid: u32, ppid: u32, window: bool| {
+        let mut p = proc(path);
+        p.pid = pid;
+        p.ppid = ppid;
+        p.has_window = window;
+        p
+    };
+    let procs = vec![
+        with(r"C:\Windows\System32\cmd.exe", 20, 1, true),
+        with(
+            r"C:\Users\u\AppData\Local\Programs\Python\Python311\python.exe",
+            21,
+            20,
+            false,
+        ),
+        with(r"C:\Users\u\Apps\other.exe", 22, 20, true),
+    ];
+    assert_eq!(
+        decide_all(&ip, &procs),
+        vec![Verdict::Allow, Verdict::Allow, Verdict::Block]
+    );
+
+    // A block list that names one still closes it.
+    st.lists
+        .push(block_list("shells", &[r"C:\Windows\System32\cmd.exe"]));
+    st.schedules
+        .push(sched("s2", "shells", at(9, 0), at(12, 0)));
+    let ip = input(&st);
+    let mut cmd = proc(r"C:\Windows\System32\cmd.exe");
+    cmd.has_window = true;
+    assert_eq!(decide(&ip, &cmd), Verdict::Block);
 }
