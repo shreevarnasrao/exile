@@ -985,8 +985,7 @@ mod windows {
             let mut class = [0u16; 64];
             // SAFETY: class holds 64 units.
             let n = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
-            if n > 0 && String::from_utf16_lossy(&class[..n as usize]) == "ApplicationFrameWindow"
-            {
+            if n > 0 && String::from_utf16_lossy(&class[..n as usize]) == "ApplicationFrameWindow" {
                 // SAFETY: the callback only uses the set, which outlives this call.
                 unsafe { EnumChildWindows(hwnd, Some(child), lp) };
             }
