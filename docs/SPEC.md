@@ -190,6 +190,21 @@ A block survives sleep, hibernate, and reboot. The next online check resyncs tru
 
 Test: `r27_survive_reboot`.
 
+### Addendum to R26 and R27 (21 Nov 2026): the offline lower bound
+
+Defect: after a reboot with no network, trusted time is unknown, so a 25-minute block stayed on until the network came back. An allow list then also blocked the browser and the Settings app needed to get online.
+
+- The service keeps a lower bound of the real time. It is the saved `last_trusted` plus the awake time counted since. Awake time comes from a clock that never counts sleep and that a normal user cannot set (see `docs/DECISIONS.md`). 0.1 % of the counted time comes off for clock-rate error.
+- While trusted time is unknown, the service moves `last_trusted` on to this bound and saves it in the sealed state about once a minute and when the service stops. So the bound carries over each offline reboot.
+- With trusted time unknown, a timed block whose last end is at or before the bound ends. Every other block stays on, as R26 and R27 say.
+- The bound is never later than the real time, so uncertain time still never ends a block early (R26). The PC clock and the time zone are never read (R25).
+- When trusted time returns, trusted time wins, as before.
+- A bad clock reading (it went back, or the call failed) moves nothing. A state file that fails its seal loads as tampered (R35).
+- Until-restart blocks (R8) and test mode (R31) do not change.
+- Cost: sleep time, the time before the service starts, and up to one minute before an unclean stop are not counted. So offline, a block can end a little later than its end, never earlier.
+
+Tests: `r27_offline_reboot_ends_by_awake_time`, `r27_offline_reboot_before_end_stays_on`, `r25_offline_bound_ignores_clock_and_sleep`, `r35_bad_awake_reading_keeps_block_on`, `r27_trusted_time_overrides_bound`, and the `offline_bound` tests in `lockdown-core/tests/time.rs`.
+
 ## Chrome and hard cases
 
 ### R28 Chrome default
