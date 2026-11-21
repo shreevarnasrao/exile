@@ -370,9 +370,7 @@ impl<P: Platform> Engine<P> {
     /// The latest window report's pids, when it is at most [`WINDOW_REPORT_MAX_AGE_MS`] old.
     fn fresh_window_report(&self, mono: i64) -> Option<&BTreeSet<u32>> {
         match &self.window_report {
-            Some((at, pids)) if mono >= *at && mono - *at <= WINDOW_REPORT_MAX_AGE_MS => {
-                Some(pids)
-            }
+            Some((at, pids)) if mono >= *at && mono - *at <= WINDOW_REPORT_MAX_AGE_MS => Some(pids),
             _ => None,
         }
     }
@@ -518,7 +516,8 @@ impl<P: Platform> Engine<P> {
                 })
                 .collect();
             self.minimize_queue.retain(|pid, _| wanted.contains(pid));
-            self.minimize_refused.retain(|pid| procs.iter().any(|p| p.pid == *pid));
+            self.minimize_refused
+                .retain(|pid| procs.iter().any(|p| p.pid == *pid));
 
             let os = self.platform.os();
             self.update_recent(&procs, os);
