@@ -1,8 +1,12 @@
 //! The stricter-union decision (R1, R2, R17, R28, R10, R11, R45).
 
 use crate::chrome::{chrome_is_allowed, is_chrome};
-use crate::exempt::{is_settings_app, is_system_exempt, is_task_manager};
-use crate::matching::{allow_entry_matches, block_entry_matches};
+use crate::exempt::{
+    is_settings_app, is_system_exempt_in, is_task_manager, is_windowless_background,
+};
+use crate::matching::{
+    allow_entry_matches_in, block_entry_matches_in, is_shared_folder_in, path_eq,
+};
 use crate::model::{AppList, EndRule, ListKind, Millis, Os, ProcessInfo, State};
 use crate::schedule::{allowance_running, is_enforcing};
 
@@ -20,6 +24,10 @@ pub struct PolicyInput<'a> {
     pub boot_id: &'a str,
     pub os: Os,
     pub install_dir: &'a str,
+    /// The real Windows folder, read once by the Windows service (`GetSystemWindowsDirectoryW`,
+    /// then `%SystemRoot%`); `model::DEFAULT_WINDOWS_DIR` when no platform is at hand. Unused
+    /// on Linux.
+    pub windows_dir: &'a str,
     pub chrome_hashes: &'a [String],
     /// RT2-03: SHA-256 of this machine's script hosts, hashed once at start. A process whose
     /// running file matches one is a script host whatever its name, so the block side still
@@ -80,56 +88,172 @@ pub fn enforcing_lists<'a>(input: &PolicyInput<'a>) -> Vec<&'a AppList> {
 
 /// Decide one process. Rules in order:
 /// 1. protection off, or no enforcing schedule: Allow.
-/// 2. system exempt (R45): Allow.
+/// 2. system exempt or not enforceable (R45): Allow.
 /// 3. Task Manager / settings app with the switch on: Block.
 /// 4. Chrome not allowed in settings: Block (R28, R29).
 /// 5. any enforcing blocklist matches: Block.
-/// 6. some enforcing allowlist does not match: Block.
+/// 6. some enforcing allowlist does not match: Block, except a windowless background
+///    process in a protected Windows folder (R45 addendum, 21 Nov 2026).
 /// 7. otherwise Allow.
+///
+/// One process alone cannot show the R30 tie of a windowless helper to its blocked app; a
+/// whole snapshot goes through [`decide_all`], which adds it.
 pub fn decide(input: &PolicyInput, p: &ProcessInfo) -> Verdict {
+    match decide_one(input, p) {
+        Decision::Block => Verdict::Block,
+        Decision::Allow | Decision::Background => Verdict::Allow,
+    }
+}
+
+/// One decision with its reason: `Background` is an Allow given only by the R45 addendum
+/// (a windowless process in a protected folder that no allow list names).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    Allow,
+    Block,
+    Background,
+}
+
+fn decide_one(input: &PolicyInput, p: &ProcessInfo) -> Decision {
     // 1. Protection off, or no enforcing schedule: Allow.
     if !input.state.settings.protection_on || !any_enforcing(input) {
-        return Verdict::Allow;
+        return Decision::Allow;
     }
-    // 2. System exempt (R45): Allow.
-    if is_system_exempt(p, input.os, input.install_dir) {
-        return Verdict::Allow;
+    // 2. System exempt, or a process the platform cannot act on (R45): Allow.
+    if is_system_exempt_in(p, input.os, input.install_dir, input.windows_dir) {
+        return Decision::Allow;
     }
     let settings = &input.state.settings;
     // 3. Task Manager / settings app with the switch on: Block (R10, R11).
     if (settings.block_task_manager && is_task_manager(p, input.os))
         || (settings.block_settings && is_settings_app(p, input.os))
     {
-        return Verdict::Block;
+        return Decision::Block;
     }
     // 4. Chrome not allowed in settings: Block (R28, R29).
     if is_chrome(p, input.chrome_hashes, input.os)
         && !chrome_is_allowed(p, &settings.chrome_allowed, input.os)
     {
-        return Verdict::Block;
+        return Decision::Block;
     }
     let lists = enforcing_lists(input);
     // 5. Any enforcing blocklist matches: Block (R2, R17).
     if lists.iter().any(|l| {
         l.kind == ListKind::Block
-            && l.apps
-                .iter()
-                .any(|e| block_entry_matches(e, p, input.os, input.host_hashes))
+            && l.apps.iter().any(|e| {
+                block_entry_matches_in(e, p, input.os, input.host_hashes, input.windows_dir)
+            })
     }) {
-        return Verdict::Block;
+        return Decision::Block;
     }
     // 6. Some enforcing allowlist does not match: Block (R1, R17). An app is allowed only when
-    // every enforcing allowlist allows it.
+    // every enforcing allowlist allows it. R45 addendum: a windowless process in a protected
+    // Windows folder is a background part of the system or of an installed program.
     let allow_lists: Vec<&&AppList> = lists.iter().filter(|l| l.kind == ListKind::Allow).collect();
     if !allow_lists.is_empty()
-        && allow_lists
-            .iter()
-            .any(|l| !l.apps.iter().any(|e| allow_entry_matches(e, p, input.os)))
+        && allow_lists.iter().any(|l| {
+            !l.apps
+                .iter()
+                .any(|e| allow_entry_matches_in(e, p, input.os, input.windows_dir))
+        })
     {
-        return Verdict::Block;
+        if is_windowless_background(p, input.os, input.windows_dir, input.host_hashes) {
+            return Decision::Background;
+        }
+        return Decision::Block;
     }
     // 7. Otherwise Allow.
-    Verdict::Allow
+    Decision::Allow
+}
+
+/// Decide a whole snapshot, one verdict per process in the same order. Like [`decide`], plus
+/// R30 for the R45 addendum: a windowless background process still goes with a blocked app
+/// when its parent is blocked (also through a chain of such processes), or when it runs from
+/// the blocked app's own install folder or below it (not a shared folder such as Program
+/// Files itself). So the helpers of a blocked app that share its install path stay blocked.
+pub fn decide_all(input: &PolicyInput, procs: &[ProcessInfo]) -> Vec<Verdict> {
+    let mut decisions: Vec<Decision> = procs.iter().map(|p| decide_one(input, p)).collect();
+    if !decisions.contains(&Decision::Background) {
+        return decisions.into_iter().map(to_verdict).collect();
+    }
+    let blocked_folders: Vec<String> = procs
+        .iter()
+        .zip(&decisions)
+        .filter(|(_, d)| **d == Decision::Block)
+        .filter_map(|(p, _)| private_folder(&p.path, input))
+        .collect();
+    // A blocked parent passes its block to a background child; a newly blocked child passes
+    // it on, so the loop runs until nothing changes (at most once per process).
+    loop {
+        let blocked_pids: Vec<u32> = procs
+            .iter()
+            .zip(&decisions)
+            .filter(|(_, d)| **d == Decision::Block)
+            .map(|(p, _)| p.pid)
+            .collect();
+        let mut changed = false;
+        for (p, d) in procs.iter().zip(decisions.iter_mut()) {
+            if *d != Decision::Background {
+                continue;
+            }
+            let in_blocked_folder = blocked_folders
+                .iter()
+                .any(|f| under_folder(&p.path, f, input));
+            if in_blocked_folder || (p.ppid != p.pid && blocked_pids.contains(&p.ppid)) {
+                *d = Decision::Block;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    decisions.into_iter().map(to_verdict).collect()
+}
+
+/// The path separators of `os`: both on Windows, `/` on Linux.
+fn separators(os: Os) -> &'static [char] {
+    const WINDOWS: &[char] = &['\\', '/'];
+    const LINUX: &[char] = &['/'];
+    match os {
+        Os::Windows => WINDOWS,
+        Os::Linux => LINUX,
+    }
+}
+
+fn to_verdict(d: Decision) -> Verdict {
+    match d {
+        Decision::Block => Verdict::Block,
+        Decision::Allow | Decision::Background => Verdict::Allow,
+    }
+}
+
+/// The install folder of a blocked app for the R30 tie: the folder of its exe, `None` when
+/// that folder is shared (DECISIONS.md: a shared folder does not group).
+fn private_folder(path: &str, input: &PolicyInput) -> Option<String> {
+    let sep = separators(input.os);
+    let folder = &path[..path.rfind(sep)?];
+    if folder.is_empty() || is_shared_folder_in(folder, input.os, input.windows_dir) {
+        return None;
+    }
+    Some(folder.to_string())
+}
+
+/// True when `path` lies in `folder` or below it, compared the way the matching compares
+/// paths (case-insensitive with either separator on Windows).
+fn under_folder(path: &str, folder: &str, input: &PolicyInput) -> bool {
+    let sep = separators(input.os);
+    let mut dir = path;
+    while let Some(i) = dir.rfind(sep) {
+        dir = &dir[..i];
+        if dir.is_empty() {
+            return false;
+        }
+        if path_eq(dir, folder, input.os) {
+            return true;
+        }
+    }
+    false
 }
 
 /// True when any schedule is enforcing now (for the status tab and notices).

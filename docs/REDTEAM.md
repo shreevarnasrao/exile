@@ -22,6 +22,12 @@ The target: two passes in a row with no high and no medium finding, on Windows a
 - **Missing files (pass 8, RT8L-01 and RT8W-02).** A block entry saved while its file was missing had no hash or size, so a renamed copy could run. Now the service refuses a new block entry it cannot read, and says why.
 - **Time.** Changing the PC clock does not end a block: Lockdown keeps its own trusted time, and a block holds while the trusted time is unknown.
 
+- **Allow lists and Windows background processes (21 Nov 2026, fixes 1 to 6).** An allow list closed Windows background processes (`SECOCL64.exe`, `DefenderSessionHelper.exe`, `msedgewebview2.exe`, "[System Process]") and logged closes of pid 0 and 4 that never happened. Now a windowless process in a protected folder is left alone under an allow list (SPEC R45 addendum), while a windowless helper of a blocked app is still blocked (R30), and a refused kill is not logged. The holes this closes and the ones it must not open:
+  - Hard-coded `C:\Windows`: with Windows on another drive, a user could create `C:\Windows\explorer.exe` and have it exempt. The Windows folder now comes from Windows.
+  - The windowless rule cannot be borrowed from a folder a user can write: AppData, Downloads, Desktop, another drive, `Windows\Temp`, `Windows\Tasks` and the other user-writable subfolders of the Windows folder stay enforced, and a path with `..` never counts. Script hosts (also renamed, by PE name or hash) and the admin and kill tools stay enforced, so `cmd`, PowerShell, Python, `taskkill`, `sc` and `rundll32` cannot run without a window.
+  - Store apps: the version-free match only works inside the real `Program Files\WindowsApps`; a copy of the package layout under the user's profile does not match.
+  - The client now times out after 3 s, and the service no longer holds the engine lock during a snapshot, so a slow snapshot cannot freeze the window.
+
 ## Known limits
 
 These are design limits, written down in `docs/DECISIONS.md`. None lets a normal user end or skip a block that a correct list covers.
@@ -33,6 +39,8 @@ These are design limits, written down in `docs/DECISIONS.md`. None lets a normal
 5. While no block is active or scheduled, a normal user can stop the service; the SYSTEM task starts it again within a minute (RT5W-05, RT9W-02, RT9W-03).
 6. A Windows hash is cached by path, size and change time; a file rewritten in place to the same size with its time set back keeps the old hash. Path and name checks still apply.
 7. Lockdown needs 64-bit Windows 10 or later, installed under Program Files.
+8. Under an allow list, a windowless program from a protected folder runs (R45 addendum, 21 Nov 2026). This covers a console tool from Program Files or System32 that is not a script host or an admin tool (its console window belongs to the console host), and a tray-only app in Program Files or WindowsApps until it shows a window. A user cannot put a new program in these folders without admin rights. A program installer that loosens the rights of its own Program Files folder makes that folder writable; Lockdown does not check this.
+9. The Store app match (R43 addendum) covers the WindowsApps folder on the Windows drive only. A Store app moved to another drive needs its entry added again after an update.
 
 ## Pass 10: the features after pass 9
 

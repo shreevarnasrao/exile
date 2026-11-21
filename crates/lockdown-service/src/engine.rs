@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use lockdown_core::enforce::{self, Action};
-use lockdown_core::exempt::is_system_exempt;
+use lockdown_core::exempt::is_system_exempt_in;
 use lockdown_core::ipc;
 use lockdown_core::lock;
 use lockdown_core::model::{AppEntry, EndRule, ListKind, Millis, Os, ProcessInfo, Schedule, State};
@@ -74,6 +74,15 @@ pub enum Event {
     Tampered,
 }
 
+/// What a tick's process snapshot must be taken with (see [`Engine::snapshot_request`]): the
+/// arg-file switch and the RTF8 hash sizes, as `Platform::set_arg_files` takes them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnapshotRequest {
+    pub arg_files: bool,
+    pub hash_sizes: Vec<u64>,
+    pub hash_any: bool,
+}
+
 /// The enforcing state machine: state + trusted time + the platform's answers.
 pub struct Engine<P: Platform> {
     pub platform: P,
@@ -84,6 +93,8 @@ pub struct Engine<P: Platform> {
     /// until the session ends.
     pub(crate) tampered: bool,
     install_dir: String,
+    /// The real Windows folder, read once in `new` from the platform (unused on Linux).
+    windows_dir: String,
     chrome_hashes: Vec<String>,
     /// RT2-03: SHA-256 of this machine's script hosts (interpreters and the Linux ELF
     /// loader), hashed once in `new`. A renamed host is still known by its content.
@@ -127,6 +138,7 @@ impl<P: Platform> Engine<P> {
         };
         let chrome_hashes = platform.chrome_hashes();
         let boot_id = platform.boot_id();
+        let windows_dir = platform.windows_dir();
         let awake_saved = platform.awake_ms();
         // Unit tests keep an empty list so fake platforms are unaffected; a real build
         // hashes the host files on disk once, right here.
@@ -142,6 +154,7 @@ impl<P: Platform> Engine<P> {
             store,
             tampered,
             install_dir: install_dir.to_string(),
+            windows_dir,
             chrome_hashes,
             host_hashes,
             last_tick_mono: -1,
@@ -164,6 +177,7 @@ impl<P: Platform> Engine<P> {
             store,
             tampered,
             install_dir: install_dir.to_string(),
+            windows_dir,
             chrome_hashes,
             host_hashes,
             last_tick_mono: -1,
@@ -283,8 +297,59 @@ impl<P: Platform> Engine<P> {
     }
 
     /// One loop step: snapshot, plan, act, update the recent list, emit events on transitions,
-    /// and save the trusted instant about once a minute. Never reads SystemTime (R25).
+    /// and save the trusted instant about once a minute. Never reads SystemTime (R25). The
+    /// snapshot comes from this engine's own platform; the services take it outside the
+    /// engine lock instead, through [`Engine::snapshot_request`] and [`Engine::tick_with`].
     pub fn tick(&mut self) -> Vec<Event> {
+        let procs = self.snapshot_request().map(|req| {
+            self.platform
+                .set_arg_files(req.arg_files, &req.hash_sizes, req.hash_any);
+            self.platform.snapshot()
+        });
+        self.tick_with(procs)
+    }
+
+    /// The first half of a tick: `Some` when this tick needs a process snapshot, with the
+    /// arg-file settings it must be taken with; `None` while idle inside the 5 s idle cadence
+    /// (R38). The caller takes the snapshot with no engine lock held, so a pipe request never
+    /// waits for a snapshot, and then calls [`Engine::tick_with`].
+    pub fn snapshot_request(&mut self) -> Option<SnapshotRequest> {
+        let mono = self.platform.mono_ms();
+        let now = self.trusted_now();
+        let boot_id = self.boot_id.clone();
+        // Offline, the lower bound moves first (R26, R27 addendum), as in `tick_with`: the
+        // idle test below reads it.
+        self.advance_bound(now);
+        // The allowance pieces close first, so a used-up allowance asks for a snapshot now.
+        self.allowance_housekeeping(now, &boot_id);
+        // R38: while idle (nothing enforcing or in a break, and none starting within the
+        // start lookahead) the process snapshot waits until 5 s have passed; the recent-apps
+        // list (R3) follows. An enforcing or about-to-enforce tick snapshots every time
+        // (R1, R2, R12), so the tick that sees a block start acts at once.
+        let idle = self.idle_now(now);
+        let due = !idle
+            || self.last_snapshot_mono < 0
+            || mono - self.last_snapshot_mono >= IDLE_SNAPSHOT_MS;
+        if !due {
+            return None;
+        }
+        // RTF8 (RT4L-01): the sizes of the enforcing block entries gate the arg-file
+        // hashing: a named file is hashed only when its size equals a blocked entry's size,
+        // since equal hashes need equal sizes; `hash_any` set means some such entry has no
+        // known size, so every named file of at most 32 MiB is hashed as before.
+        let (hash_sizes, hash_any) = self.arg_hash_sizes(now, &boot_id);
+        Some(SnapshotRequest {
+            arg_files: !idle,
+            hash_sizes,
+            hash_any,
+        })
+    }
+
+    /// The second half of a tick: plan and act on `procs` (the snapshot that
+    /// [`Engine::snapshot_request`] asked for, or `None` when it asked for none), update the
+    /// recent list, emit events on transitions, and save the trusted instant about once a
+    /// minute.
+    pub fn tick_with(&mut self, procs: Option<Vec<ProcessInfo>>) -> Vec<Event> {
         let mono = self.platform.mono_ms();
         let first_tick = self.last_tick_mono < 0;
         if !first_tick && mono - self.last_tick_mono > JUMP_MS {
@@ -305,28 +370,14 @@ impl<P: Platform> Engine<P> {
         // so a used-up allowance enforces in this very tick.
         self.allowance_housekeeping(now, &boot_id);
 
-        // R38: while idle (nothing enforcing or in a break, and none starting within the
-        // start lookahead) the process snapshot waits until 5 s have passed; the recent-apps
-        // list (R3) follows. An enforcing or about-to-enforce tick snapshots every time
-        // (R1, R2, R12), so the tick that sees a block start acts at once.
-        let idle = self.idle_now(now);
-        let snapshot_due = !idle
-            || self.last_snapshot_mono < 0
-            || mono - self.last_snapshot_mono >= IDLE_SNAPSHOT_MS;
-        let procs: Vec<ProcessInfo> = if snapshot_due {
-            // RTF8 (RT4L-01): the sizes of the enforcing block entries gate the arg-file
-            // hashing: a named file is hashed only when its size equals a blocked
-            // entry's size, since equal hashes need equal sizes; `hash_any` set means
-            // some such entry has no known size, so every named file of at most 32 MiB
-            // is hashed as before.
-            let (hash_sizes, hash_any) = self.arg_hash_sizes(now, &boot_id);
-            self.platform.set_arg_files(!idle, &hash_sizes, hash_any);
-            let mut procs = self.platform.snapshot();
-            self.apply_scope(&mut procs);
-            self.last_snapshot_mono = mono;
-            procs
-        } else {
-            Vec::new()
+        let snapshot_due = procs.is_some();
+        let procs: Vec<ProcessInfo> = match procs {
+            Some(mut procs) => {
+                self.apply_scope(&mut procs);
+                self.last_snapshot_mono = mono;
+                procs
+            }
+            None => Vec::new(),
         };
 
         if snapshot_due {
@@ -334,17 +385,20 @@ impl<P: Platform> Engine<P> {
                 let input = self.policy_input(now, &boot_id);
                 enforce::plan(&input, &procs)
             };
+            // Fix 3 (21 Nov 2026): only an action that worked counts. A kill Windows refused
+            // (pid 0 or 4, a protected process) is no close, so it gets no "Recently blocked"
+            // row and no notice; the next tick tries again.
+            let mut done: Vec<Action> = Vec::new();
             for action in &actions {
-                match action {
+                let worked = match action {
                     // R12: minimize a windowed app; when it has no window, close it.
                     Action::Minimize(pid) => {
-                        if !self.platform.minimize(*pid) {
-                            self.platform.kill(*pid);
-                        }
+                        self.platform.minimize(*pid) || self.platform.kill(*pid)
                     }
-                    Action::Kill(pid) => {
-                        self.platform.kill(*pid);
-                    }
+                    Action::Kill(pid) => self.platform.kill(*pid),
+                };
+                if worked {
+                    done.push(*action);
                 }
             }
 
@@ -352,7 +406,7 @@ impl<P: Platform> Engine<P> {
             self.update_recent(&procs, os);
             // Part 2: remember what was closed or minimized, one row per pid, and fire one
             // AppBlocked per pid new to the list.
-            self.record_blocked(&actions, &procs, now, &mut events);
+            self.record_blocked(&done, &procs, now, &mut events);
         }
 
         // Events fire on set transitions, flags or not; the runner checks the notify flags (R14).
@@ -502,6 +556,7 @@ impl<P: Platform> Engine<P> {
             boot_id,
             os: self.platform.os(),
             install_dir: &self.install_dir,
+            windows_dir: &self.windows_dir,
             chrome_hashes: &self.chrome_hashes,
             host_hashes: &self.host_hashes,
         }
@@ -529,7 +584,10 @@ impl<P: Platform> Engine<P> {
     fn update_recent(&mut self, procs: &[ProcessInfo], os: Os) {
         let mut recent: Vec<AppEntry> = Vec::new();
         for p in procs {
-            if !p.has_window || p.session == 0 || is_system_exempt(p, os, &self.install_dir) {
+            if !p.has_window
+                || p.session == 0
+                || is_system_exempt_in(p, os, &self.install_dir, &self.windows_dir)
+            {
                 continue;
             }
             if recent.iter().any(|e| e.path == p.path) {
@@ -702,6 +760,29 @@ impl<P: Platform> Engine<P> {
     }
 }
 
+/// One service tick with the process snapshot taken OUTSIDE the engine lock (fix 7, 21 Nov
+/// 2026). A full Windows snapshot can take seconds on a busy machine; while the tick held the
+/// lock through it, every pipe request waited and the window froze. Now the lock is held
+/// only to ask what the snapshot needs, and again to decide and act. `snapper` is a platform
+/// owned by the tick thread, used only for snapshots; the engine's own platform still kills
+/// and minimizes.
+pub fn tick_unlocked<P: Platform, S: Platform>(
+    engine: &std::sync::Mutex<Engine<P>>,
+    snapper: &mut S,
+) -> Vec<Event> {
+    let lock = || {
+        engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let request = lock().snapshot_request();
+    let procs = request.map(|req| {
+        snapper.set_arg_files(req.arg_files, &req.hash_sizes, req.hash_any);
+        snapper.snapshot()
+    });
+    lock().tick_with(procs)
+}
+
 /// True when the block is running (an occurrence that has not ended, break minutes included).
 /// With no trusted time (R26, R27) the block stays on unless it is provably over, like the
 /// policy's `now_unknown_enforcing`: an until-restart block from another boot, or a timed block
@@ -796,6 +877,8 @@ pub(crate) mod testutil {
         pub chrome: Vec<String>,
         pub minimized: Vec<u32>,
         pub killed: Vec<u32>,
+        /// What `kill` answers (fix 3): false plays a kill Windows refused.
+        pub kill_ok: bool,
         /// R38: how many times `snapshot` ran.
         pub snapshots: usize,
         /// R38: how many times `boot_id` ran (a cell: the trait takes `&self`).
@@ -814,6 +897,7 @@ pub(crate) mod testutil {
                 chrome: Vec::new(),
                 minimized: Vec::new(),
                 killed: Vec::new(),
+                kill_ok: true,
                 snapshots: 0,
                 boot_reads: std::cell::Cell::new(0),
             }
@@ -835,7 +919,7 @@ pub(crate) mod testutil {
         }
         fn kill(&mut self, pid: u32) -> bool {
             self.killed.push(pid);
-            true
+            self.kill_ok
         }
         fn mono_ms(&self) -> i64 {
             self.mono
@@ -1932,6 +2016,159 @@ mod tests {
         assert!(e.platform.killed.is_empty());
         assert!(e.platform.minimized.is_empty());
         assert!(!events
+            .iter()
+            .any(|ev| matches!(ev, Event::AppBlocked { .. })));
+    }
+
+    /// Fix 3 (21 Nov 2026, R52): a kill the platform refused (Windows refuses pid 0 and 4, and
+    /// a protected process) is no close: no "Recently blocked" row and no notice. The next
+    /// tick tries again, and the row and the notice come with the first kill that works.
+    #[test]
+    fn r14_failed_kill_is_not_recorded() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(block_list("lb", &["/opt/games/game"]));
+            st.schedules
+                .push(at_schedule("s1", "lb", T0, T0 + 30 * MIN));
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(3, "/opt/games/game")]);
+        anchor_now(&mut e, T0);
+        e.platform.kill_ok = false;
+
+        let events = e.tick();
+
+        assert_eq!(e.platform.killed, vec![3], "the kill was tried");
+        assert!(
+            e.status().recent_blocked.is_empty(),
+            "a refused kill gets no row"
+        );
+        assert!(!events
+            .iter()
+            .any(|ev| matches!(ev, Event::AppBlocked { .. })));
+
+        // The same block, a minimize that finds no window and a kill that fails: no row.
+        e.state.settings.action = BlockAction::Minimize;
+        e.platform.procs = vec![windowless(proc(4, "/opt/games/game"))];
+        e.platform.mono += 500;
+        let events = e.tick();
+        assert!(e.status().recent_blocked.is_empty());
+        assert!(!events
+            .iter()
+            .any(|ev| matches!(ev, Event::AppBlocked { .. })));
+
+        // The kill works on the next tick: one row and one notice.
+        e.platform.kill_ok = true;
+        e.platform.mono += 500;
+        let events = e.tick();
+        assert_eq!(e.status().recent_blocked.len(), 1);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|ev| matches!(ev, Event::AppBlocked { .. }))
+                .count(),
+            1
+        );
+    }
+
+    /// Fix 3 (21 Nov 2026, R52): a process whose session lookup failed (the platform reports
+    /// `SESSION_UNKNOWN`) is not enforceable: it is not killed and not recorded. Before the
+    /// fix it counted as a user session.
+    #[test]
+    fn r45_unknown_session_is_skipped() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(block_list("lb", &["/opt/games/game"]));
+            st.schedules
+                .push(at_schedule("s1", "lb", T0, T0 + 30 * MIN));
+        });
+        let mut unknown = proc(3, "/opt/games/game");
+        unknown.session = lockdown_core::model::SESSION_UNKNOWN;
+        let mut e = engine_with(&dir, BOOT1, vec![unknown]);
+        anchor_now(&mut e, T0);
+
+        let events = e.tick();
+
+        assert!(e.platform.killed.is_empty());
+        assert!(e.status().recent_blocked.is_empty());
+        assert!(!events
+            .iter()
+            .any(|ev| matches!(ev, Event::AppBlocked { .. })));
+    }
+
+    /// A snapshot platform that records whether the engine lock was free while it ran.
+    struct ProbeSnapper {
+        engine: std::sync::Arc<std::sync::Mutex<Engine<FakePlatform>>>,
+        procs: Vec<ProcessInfo>,
+        lock_free_during_snapshot: Vec<bool>,
+    }
+
+    impl Platform for ProbeSnapper {
+        fn os(&self) -> Os {
+            Os::Linux
+        }
+        fn snapshot(&mut self) -> Vec<ProcessInfo> {
+            let free = self.engine.try_lock().is_ok();
+            self.lock_free_during_snapshot.push(free);
+            self.procs.clone()
+        }
+        fn minimize(&mut self, _pid: u32) -> bool {
+            false
+        }
+        fn kill(&mut self, _pid: u32) -> bool {
+            false
+        }
+        fn mono_ms(&self) -> i64 {
+            0
+        }
+        fn awake_ms(&self) -> i64 {
+            0
+        }
+        fn boot_id(&self) -> String {
+            String::new()
+        }
+        fn chrome_hashes(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    /// Fix 7 (21 Nov 2026, R52): the window froze because the tick held the engine lock while
+    /// it took the process snapshot, so every pipe request waited for it. The service tick
+    /// now takes the snapshot with the lock free, then locks to decide and act: the blocked
+    /// app is still killed by the engine's own platform in the same tick.
+    #[test]
+    fn r34_snapshot_runs_outside_the_engine_lock() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(block_list("lb", &["/opt/games/game"]));
+            st.schedules
+                .push(at_schedule("s1", "lb", T0, T0 + 30 * MIN));
+        });
+        let mut e = engine_with(&dir, BOOT1, Vec::new());
+        anchor_now(&mut e, T0);
+        let engine = std::sync::Arc::new(std::sync::Mutex::new(e));
+        let mut snapper = ProbeSnapper {
+            engine: std::sync::Arc::clone(&engine),
+            procs: vec![proc(3, "/opt/games/game")],
+            lock_free_during_snapshot: Vec::new(),
+        };
+
+        let events = tick_unlocked(&engine, &mut snapper);
+
+        assert_eq!(
+            snapper.lock_free_during_snapshot,
+            vec![true],
+            "one snapshot, taken while the engine lock was free"
+        );
+        let e = engine.lock().expect("engine lock");
+        assert_eq!(e.platform.killed, vec![3], "the engine still acts on it");
+        assert_eq!(
+            e.platform.snapshots, 0,
+            "the engine's platform took no snapshot"
+        );
+        assert!(events
             .iter()
             .any(|ev| matches!(ev, Event::AppBlocked { .. })));
     }

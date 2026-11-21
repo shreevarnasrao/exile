@@ -366,6 +366,35 @@ Every bug that is found gets a test that fails before the fix.
 
 Test: the review checklist in `docs/PLAN.md`. A commit that fixes a bug names its regression test.
 
+## Added on 21 Nov 2026
+
+These lines come from defects the lead verified on the owner's laptop. They add rules. They do not remove one.
+
+### R45 addendum: background processes and processes Lockdown cannot act on
+
+- Under an allow list only, on Windows, a process with no visible window whose file lives in a protected folder is not blocked. The protected folders are the Windows folder, Program Files, Program Files (x86), `ProgramData\Microsoft\Windows Defender`, and WindowsApps (inside Program Files), all on the drive of the Windows folder. Example: `SECOCL64.exe`, `DefenderSessionHelper.exe`, `msedgewebview2.exe`.
+- These stay enforced: a process with a window; a process in any other folder (AppData, Downloads, Desktop, another drive, and the subfolders of the Windows folder that a normal user can write, such as `Temp` and `Tasks`); a path with a `.` or `..` part; script hosts; admin, kill and settings tools; Chrome (R28, R29); Task Manager (R10) and Settings (R11).
+- R30 still holds: a windowless process in a protected folder is blocked when its parent is blocked, or when it runs from the install folder of a blocked app or below it.
+- Block lists do not change. On Linux there is no window data, so this rule does not apply there.
+- On every system, a process is not enforced when Lockdown cannot act on it: pid 0 and pid 4 on Windows, a process with no file path, and a process whose session could not be read.
+- A closed or minimized app gets a "Recently blocked" row and a notice only when the close or the minimize worked.
+- The Windows folder is the one Windows reports (`GetSystemWindowsDirectoryW`, then `%SystemRoot%`), never a fixed `C:\Windows`. Program Files, ProgramData and Users are read on its drive.
+- `ShellHost.exe` (System32) and `SearchApp.exe` (SystemApps) are in the exempt set.
+
+Tests: `r45_addendum_allowlist_keeps_windowless_system_processes`, `r45_addendum_counter_cases_stay_blocked`, `r45_addendum_r30_helpers_of_a_blocked_app_stay_blocked`, `r45_addendum_pid_0_4_and_empty_path_are_not_enforced`, `r45_addendum_windows_folder_comes_from_the_platform`, `r45_unknown_session_is_skipped`, `r14_failed_kill_is_not_recorded`, `r45_shellhost_and_searchapp_are_exempt`, `r45_exempt_set_follows_the_windows_folder`, `r30_shared_folders_follow_the_windows_folder`.
+
+### R43 addendum: Store apps
+
+An allow-list entry under `Program Files\WindowsApps` matches by the package name, the resource id, the publisher id, and the exe path inside the package. The version and the architecture in the package folder name do not count, so a Store update keeps the entry. The PE names must still be equal. Another exe of the same package is the same app (R30). The same layout outside the real WindowsApps folder does not match.
+
+Test: `r43_store_app_update_keeps_the_allow_entry`.
+
+### R34 addendum: no frozen window
+
+The client gives up after 3 seconds when the service does not accept the connection, take a request, or reply, and reports "The Lockdown service does not answer". The service takes the process snapshot without the engine lock, so a pipe request never waits for a snapshot.
+
+Tests: `r34_client_times_out_when_the_service_does_not_answer`, `r34_call_times_out_when_the_reply_never_comes`, `r34_pipe_client_times_out_when_the_service_does_not_answer`, `r34_snapshot_runs_outside_the_engine_lock`.
+
 ## Out of scope for the first code drop
 
 - A kernel driver.
