@@ -171,7 +171,12 @@ pub fn allow_entry_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
 
 /// True when an allowlist entry allows this process (R43; R30 helpers in a private folder).
 /// `windows_dir` is the real Windows folder (unused on Linux).
-pub fn allow_entry_matches_in(entry: &AppEntry, p: &ProcessInfo, os: Os, windows_dir: &str) -> bool {
+pub fn allow_entry_matches_in(
+    entry: &AppEntry,
+    p: &ProcessInfo,
+    os: Os,
+    windows_dir: &str,
+) -> bool {
     // Store apps (R43 addendum, 21 Nov 2026): a Store update moves the app to a new versioned
     // package folder under `<drive>\Program Files\WindowsApps`. Both sides there compare by
     // package name, resource id and publisher id, then by the exe path inside the package;

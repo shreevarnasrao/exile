@@ -214,9 +214,8 @@ mod pipe {
             };
             // Byte mode: the client reads one JSON object per line, never a message block.
             let mode = PIPE_READMODE_BYTE;
-            if unsafe {
-                SetNamedPipeHandleState(handle, &mode, std::ptr::null(), std::ptr::null())
-            } == 0
+            if unsafe { SetNamedPipeHandleState(handle, &mode, std::ptr::null(), std::ptr::null()) }
+                == 0
             {
                 return Err(io::Error::last_os_error());
             }
@@ -295,7 +294,13 @@ mod pipe {
             let len = buf.len().min(u32::MAX as usize) as u32;
             let mut ov = self.overlapped();
             let started = unsafe {
-                WriteFile(self.handle, buf.as_ptr(), len, std::ptr::null_mut(), &mut ov)
+                WriteFile(
+                    self.handle,
+                    buf.as_ptr(),
+                    len,
+                    std::ptr::null_mut(),
+                    &mut ov,
+                )
             };
             match self.finish(started, &mut ov)? {
                 0 if !buf.is_empty() => Err(io::Error::new(

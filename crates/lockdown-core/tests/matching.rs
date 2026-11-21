@@ -990,7 +990,9 @@ fn r43_store_app_update_keeps_the_allow_entry() {
     use lockdown_core::matching::allow_entry_matches_in;
     const WINDIR: &str = r"C:\Windows";
     let e = pe(
-        entry(r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.56.21872.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe"),
+        entry(
+            r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.56.21872.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe",
+        ),
         "Microsoft.Msn.News.exe",
         "Microsoft News",
     );
@@ -1001,8 +1003,12 @@ fn r43_store_app_update_keeps_the_allow_entry() {
             Some("Microsoft News"),
         )
     };
-    let v456 = news(r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.56.21872.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe");
-    let v457 = news(r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.57.30011.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe");
+    let v456 = news(
+        r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.56.21872.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe",
+    );
+    let v457 = news(
+        r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.57.30011.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe",
+    );
     assert!(allow_entry_matches_in(&e, &v456, WIN, WINDIR));
     assert!(
         allow_entry_matches_in(&e, &v457, WIN, WINDIR),
@@ -1011,7 +1017,9 @@ fn r43_store_app_update_keeps_the_allow_entry() {
     // The default-folder wrapper reads the same rule.
     assert!(allow_entry_matches(&e, &v457, WIN));
     // An update that also changed the architecture folder part still matches.
-    let arm = news(r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.57.30011.0_arm64__8wekyb3d8bbwe\Microsoft.Msn.News.exe");
+    let arm = news(
+        r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.57.30011.0_arm64__8wekyb3d8bbwe\Microsoft.Msn.News.exe",
+    );
     assert!(allow_entry_matches_in(&e, &arm, WIN, WINDIR));
     // A user-writable flag (the platform's ancestor walk) does not ask for the old hash here:
     // only Windows writes WindowsApps.
@@ -1020,11 +1028,19 @@ fn r43_store_app_update_keeps_the_allow_entry() {
     assert!(allow_entry_matches_in(&e, &flagged, WIN, WINDIR));
 
     // A different package, another publisher, another exe, or other PE names: no match.
-    let weather = news(r"C:\Program Files\WindowsApps\Microsoft.BingWeather_4.57.30011.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe");
-    let publisher = news(r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.57.30011.0_x64__aaaaaaaaaaaaa\Microsoft.Msn.News.exe");
-    let other_exe = news(r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.57.30011.0_x64__8wekyb3d8bbwe\Other.exe");
+    let weather = news(
+        r"C:\Program Files\WindowsApps\Microsoft.BingWeather_4.57.30011.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe",
+    );
+    let publisher = news(
+        r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.57.30011.0_x64__aaaaaaaaaaaaa\Microsoft.Msn.News.exe",
+    );
+    let other_exe = news(
+        r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.57.30011.0_x64__8wekyb3d8bbwe\Other.exe",
+    );
     let other_pe = with(
-        proc(r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.57.30011.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe"),
+        proc(
+            r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.57.30011.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe",
+        ),
         Some("game.exe"),
         Some("Game"),
     );
@@ -1037,9 +1053,13 @@ fn r43_store_app_update_keeps_the_allow_entry() {
     }
     // The same package layout outside the real WindowsApps folder is an ordinary path: a
     // folder a user made cannot borrow the rule.
-    let fake = news(r"C:\Users\bob\WindowsApps\Microsoft.BingNews_4.57.30011.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe");
+    let fake = news(
+        r"C:\Users\bob\WindowsApps\Microsoft.BingNews_4.57.30011.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe",
+    );
     assert!(!allow_entry_matches_in(&e, &fake, WIN, WINDIR));
-    let fake_root = news(r"C:\Program Files\WindowsApps\..\..\Users\bob\Microsoft.BingNews_4.57.30011.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe");
+    let fake_root = news(
+        r"C:\Program Files\WindowsApps\..\..\Users\bob\Microsoft.BingNews_4.57.30011.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe",
+    );
     assert!(!allow_entry_matches_in(&e, &fake_root, WIN, WINDIR));
 }
 
@@ -1047,11 +1067,27 @@ fn r43_store_app_update_keeps_the_allow_entry() {
 #[test]
 fn r30_shared_folders_follow_the_windows_folder() {
     use lockdown_core::matching::is_shared_folder_in;
-    assert!(is_shared_folder_in(r"D:\Windows\System32", WIN, r"D:\Windows"));
+    assert!(is_shared_folder_in(
+        r"D:\Windows\System32",
+        WIN,
+        r"D:\Windows"
+    ));
     assert!(is_shared_folder_in(r"D:\Program Files", WIN, r"D:\Windows"));
-    assert!(is_shared_folder_in(r"D:\Users\bob\Downloads", WIN, r"D:\Windows"));
-    assert!(!is_shared_folder_in(r"C:\Windows\System32", WIN, r"D:\Windows"));
-    assert!(is_shared_folder_in(r"C:\Windows\System32", WIN, r"C:\Windows"));
+    assert!(is_shared_folder_in(
+        r"D:\Users\bob\Downloads",
+        WIN,
+        r"D:\Windows"
+    ));
+    assert!(!is_shared_folder_in(
+        r"C:\Windows\System32",
+        WIN,
+        r"D:\Windows"
+    ));
+    assert!(is_shared_folder_in(
+        r"C:\Windows\System32",
+        WIN,
+        r"C:\Windows"
+    ));
     // An unreadable folder falls back to the stock C:\Windows.
     assert!(is_shared_folder_in(r"C:\Windows\System32", WIN, ""));
 }

@@ -445,10 +445,24 @@ fn r45_exempt_set_follows_the_windows_folder() {
     use lockdown_core::exempt::is_system_exempt_in;
     let explorer_d = make(r"D:\Windows\explorer.exe", "explorer.exe", 1);
     let explorer_c = make(r"C:\Windows\explorer.exe", "explorer.exe", 1);
-    assert!(is_system_exempt_in(&explorer_d, Os::Windows, WIN_INSTALL, r"D:\Windows"));
-    assert!(!is_system_exempt_in(&explorer_c, Os::Windows, WIN_INSTALL, r"D:\Windows"));
     assert!(is_system_exempt_in(
-        &make(r"D:\Windows\SystemApps\X_cw5n1h2txyewy\SearchApp.exe", "SearchApp.exe", 1),
+        &explorer_d,
+        Os::Windows,
+        WIN_INSTALL,
+        r"D:\Windows"
+    ));
+    assert!(!is_system_exempt_in(
+        &explorer_c,
+        Os::Windows,
+        WIN_INSTALL,
+        r"D:\Windows"
+    ));
+    assert!(is_system_exempt_in(
+        &make(
+            r"D:\Windows\SystemApps\X_cw5n1h2txyewy\SearchApp.exe",
+            "SearchApp.exe",
+            1
+        ),
         Os::Windows,
         WIN_INSTALL,
         r"D:\Windows"

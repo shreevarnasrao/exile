@@ -733,7 +733,11 @@ pub fn tick_unlocked<P: Platform, S: Platform>(
     engine: &std::sync::Mutex<Engine<P>>,
     snapper: &mut S,
 ) -> Vec<Event> {
-    let lock = || engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let lock = || {
+        engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
     let request = lock().snapshot_request();
     let procs = request.map(|req| {
         snapper.set_arg_files(req.arg_files, &req.hash_sizes, req.hash_any);
@@ -1979,7 +1983,10 @@ mod tests {
         );
         let e = engine.lock().expect("engine lock");
         assert_eq!(e.platform.killed, vec![3], "the engine still acts on it");
-        assert_eq!(e.platform.snapshots, 0, "the engine's platform took no snapshot");
+        assert_eq!(
+            e.platform.snapshots, 0,
+            "the engine's platform took no snapshot"
+        );
         assert!(events
             .iter()
             .any(|ev| matches!(ev, Event::AppBlocked { .. })));

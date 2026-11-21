@@ -695,7 +695,11 @@ fn r45_addendum_allowlist_keeps_windowless_system_processes() {
         r"C:\Program Files\WindowsApps\Microsoft.YourPhone_1.24102.99.0_x64__8wekyb3d8bbwe\PhoneExperienceHost.exe",
     ] {
         let p = background(path, 200, 300);
-        assert_eq!(decide(&ip, &p), Verdict::Allow, "{path} is a background process");
+        assert_eq!(
+            decide(&ip, &p),
+            Verdict::Allow,
+            "{path} is a background process"
+        );
         assert!(plan(&ip, &[p]).is_empty(), "{path} gets no action");
     }
 }
@@ -882,5 +886,8 @@ fn r45_addendum_windows_folder_comes_from_the_platform() {
     // The default input still reads C:\Windows.
     let mut c = input(&st);
     c.now = Some(at(10, 0));
-    assert_eq!(decide(&c, &proc(r"C:\Windows\explorer.exe")), Verdict::Allow);
+    assert_eq!(
+        decide(&c, &proc(r"C:\Windows\explorer.exe")),
+        Verdict::Allow
+    );
 }

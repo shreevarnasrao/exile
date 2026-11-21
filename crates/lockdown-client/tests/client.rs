@@ -229,7 +229,9 @@ fn fix7_call_times_out_when_the_reply_never_comes() {
             "tok",
             std::time::Duration::from_millis(500),
         )?;
-        client.call(&lockdown_core::ipc::Request::GetStatus).map(|_| ())
+        client
+            .call(&lockdown_core::ipc::Request::GetStatus)
+            .map(|_| ())
     })
     .expect("call returned within 10 s");
     let err = result.expect_err("no reply is an error");
