@@ -1205,7 +1205,11 @@ mod tests {
 
         let ids: Vec<&str> = e.state.schedules.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, vec!["recent", "running", "later"]);
-        assert_eq!(e.platform.killed, vec![3], "the running block still enforces");
+        assert_eq!(
+            e.platform.killed,
+            vec![3],
+            "the running block still enforces"
+        );
         let (_, load) = open_store(&dir);
         let LoadResult::Loaded(saved) = load else {
             panic!("the store reloads");
