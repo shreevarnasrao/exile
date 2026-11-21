@@ -403,17 +403,12 @@ const REPORT_LOG_EVERY: Duration = Duration::from_secs(60);
 /// finding 5 (22 Nov 2026): a failed status report never ends the loop. The SCM can refuse
 /// one report (a busy or locked service database); the loop logs it, keeps enforcing, and
 /// reports again on the next tick. Only `stop` ends the loop.
-fn tick_loop(engine: EngineRef, stop: Arc<AtomicBool>, mut reporter: Option<Reporter>) {
-    let mut report_failures: u32 = 0;
-    let mut report_logged: Option<Instant> = None;
+fn tick_loop(engine: EngineRef, stop: Arc<AtomicBool>, reporter: Option<Reporter>) {
     let mut own_exe = ExeWatch::new();
     // Fix 7: the snapshot runs on this thread's own platform with the engine lock free, so
     // a pipe request never waits for a snapshot (the window froze while it did).
     let mut snapper = WinPlatform::new();
-    loop {
-        if stop.load(Ordering::SeqCst) {
-            return;
-        }
+    let step = move || {
         if own_exe.replaced() {
             // An update put a new lockdownd.exe in place (the installer renamed this one).
             // Exit without reporting Stopped: the SCM failure actions start the new file
@@ -434,6 +429,27 @@ fn tick_loop(engine: EngineRef, stop: Arc<AtomicBool>, mut reporter: Option<Repo
         for event in &events {
             log_event(event);
         }
+        controls
+    };
+    run_ticks(&stop, reporter, step);
+}
+
+/// The loop of [`tick_loop`]: run `step` (one engine tick; it answers the controls to
+/// accept), report Running with them, rest, until `stop`. A failed report is logged at
+/// most once per [`REPORT_LOG_EVERY`] and retried on the next tick; it never ends the loop
+/// (service finding 5).
+fn run_ticks(
+    stop: &AtomicBool,
+    mut reporter: Option<Reporter>,
+    mut step: impl FnMut() -> ServiceControlAccept,
+) {
+    let mut report_failures: u32 = 0;
+    let mut report_logged: Option<Instant> = None;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let controls = step();
         if let Some(report_running) = reporter.as_mut() {
             match report_running(controls) {
                 Ok(()) => {
@@ -456,7 +472,7 @@ fn tick_loop(engine: EngineRef, stop: Arc<AtomicBool>, mut reporter: Option<Repo
                 }
             }
         }
-        rest(&stop, TICK_MS);
+        rest(stop, TICK_MS);
     }
 }
 
@@ -870,19 +886,14 @@ mod tests {
 
     /// Service finding 5 (22 Nov 2026): a failed SCM status report does not end the tick
     /// loop. The reporter fails its first 3 calls; the loop keeps ticking and reporting
-    /// until `stop`. Before the fix the first failure ended the loop: one call, no more.
+    /// until `stop`. Before the fix the first failure ended the loop: one tick, one call.
+    /// The step stands in for the engine tick, so a slow process snapshot on a busy test
+    /// machine cannot change the result.
     #[test]
     fn r33_tick_loop_survives_a_failed_status_report() {
-        let tmp = tempfile::tempdir().expect("temp dir");
-        let (store, load) = open_store(tmp.path());
-        let engine: EngineRef = Arc::new(Mutex::new(Engine::new(
-            WinPlatform::new(),
-            store,
-            load,
-            INSTALL,
-        )));
         let stop = Arc::new(AtomicBool::new(false));
         let calls = Arc::new(AtomicUsize::new(0));
+        let ticks = Arc::new(AtomicUsize::new(0));
         let reporter: Reporter = {
             let calls = Arc::clone(&calls);
             Box::new(move |_controls: ServiceControlAccept| {
@@ -896,12 +907,16 @@ mod tests {
         };
         let done = {
             let stop = Arc::clone(&stop);
-            thread::spawn(move || tick_loop(engine, stop, Some(reporter)))
+            let ticks = Arc::clone(&ticks);
+            thread::spawn(move || {
+                run_ticks(&stop, Some(reporter), || {
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                    ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
+                })
+            })
         };
-        // 3 failed reports and 1 good one prove the loop went on past the failures. Each
-        // tick takes a real process snapshot, which a busy test machine makes slow.
-        let deadline = Instant::now() + Duration::from_secs(120);
-        while calls.load(Ordering::SeqCst) < 4 {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while calls.load(Ordering::SeqCst) < 6 {
             assert!(
                 !done.is_finished(),
                 "the tick loop ended after {} reports",
@@ -912,6 +927,10 @@ mod tests {
         }
         stop.store(true, Ordering::SeqCst);
         done.join().expect("the tick loop ends on stop");
+        assert!(
+            ticks.load(Ordering::SeqCst) >= 6,
+            "every report follows a tick"
+        );
     }
 
     /// RT7W-02: a user process that holds the pipe name must not keep the UI's pipe down
