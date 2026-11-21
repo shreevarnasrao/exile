@@ -194,6 +194,17 @@ pub struct State {
     pub allowance_use: Vec<AllowanceUse>,
 }
 
+/// The stock Windows folder. Only a fallback: the service reads the real folder once
+/// (`GetSystemWindowsDirectoryW`, then `%SystemRoot%`) and passes it in `PolicyInput`, so a
+/// Windows installed on another drive or folder is still recognised (R45). Tests and callers
+/// with no platform at hand use this value.
+pub const DEFAULT_WINDOWS_DIR: &str = "C:\\Windows";
+
+/// The session id a platform reports when it could not read the session of a process. Such a
+/// process is not enforceable: the policy skips it and the engine neither acts on it nor
+/// records it (R45 addendum, 21 Nov 2026).
+pub const SESSION_UNKNOWN: u32 = u32::MAX;
+
 /// One running process, as the platform layer reports it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessInfo {
@@ -205,6 +216,7 @@ pub struct ProcessInfo {
     pub product_name: Option<String>,
     pub sha256: Option<String>,
     /// Windows session id, or 1 on Linux for a process of a human user (uid >= 1000), 0 otherwise.
+    /// [`SESSION_UNKNOWN`] when the platform could not read it.
     pub session: u32,
     pub has_window: bool,
     /// Linux: true when the user who runs the process cannot write the file. Windows: unused.

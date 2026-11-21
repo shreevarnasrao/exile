@@ -82,6 +82,9 @@ fn now_millis() -> Millis {
         .unwrap_or(0)
 }
 
+/// The longest wait for a change, which may hash new app files (R34 addendum).
+const SLOW_CALL: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// The backend for the pipe to the service (R34). It connects on the first call and drops the
 /// client after any failure, so the next call reconnects: a window that opened before the
 /// service ran keeps working, one poll every 2 s (R37).
@@ -108,10 +111,23 @@ impl Backend for PipeBackend {
                 Client::connect(&read_token()?).map_err(|e| BackendError::Pipe(e.to_string()))?,
             );
         }
+        // A change can make the service read and hash new app files, which takes longer
+        // than the client's usual limit; the window's thread never waits for it (it runs on
+        // the worker), so the limit only says when the service is really gone.
+        let slow = matches!(req, Request::Change { .. } | Request::RestartApp { .. });
         let res = match self.client.as_mut() {
-            Some(client) => client
-                .call(&req)
-                .map_err(|e| BackendError::Pipe(e.to_string())),
+            Some(client) => {
+                if slow {
+                    let _ = client.set_timeout(SLOW_CALL);
+                }
+                let res = client
+                    .call(&req)
+                    .map_err(|e| BackendError::Pipe(e.to_string()));
+                if slow {
+                    let _ = client.set_timeout(lockdown_client::IO_TIMEOUT);
+                }
+                res
+            }
             None => Err(BackendError::Pipe("not connected".into())),
         };
         if res.is_err() {

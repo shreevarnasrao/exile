@@ -258,6 +258,7 @@ mod offline_bound {
             boot_id: BOOT,
             os: Os::Windows,
             install_dir: "",
+            windows_dir: lockdown_core::model::DEFAULT_WINDOWS_DIR,
             chrome_hashes: &[],
             host_hashes: &[],
         };

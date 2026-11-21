@@ -979,3 +979,118 @@ fn rtf9_overflow_blocks_and_never_allows() {
         );
     }
 }
+
+/// Fix 6 (R43 addendum, 21 Nov 2026, R52): a Store update moves the app to a new versioned
+/// package folder, and the allow entry used to need the exact path. Under
+/// `Program Files\WindowsApps` the entry now matches by package name, publisher id and the exe
+/// path inside the package: version 4.56 is allowed, version 4.57 of the same package still
+/// matches, and a different package or publisher does not. The PE names of the exe still count.
+#[test]
+fn r43_store_app_update_keeps_the_allow_entry() {
+    use lockdown_core::matching::allow_entry_matches_in;
+    const WINDIR: &str = r"C:\Windows";
+    let e = pe(
+        entry(
+            r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.56.21872.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe",
+        ),
+        "Microsoft.Msn.News.exe",
+        "Microsoft News",
+    );
+    let news = |path: &str| {
+        with(
+            proc(path),
+            Some("Microsoft.Msn.News.exe"),
+            Some("Microsoft News"),
+        )
+    };
+    let v456 = news(
+        r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.56.21872.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe",
+    );
+    let v457 = news(
+        r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.57.30011.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe",
+    );
+    assert!(allow_entry_matches_in(&e, &v456, WIN, WINDIR));
+    assert!(
+        allow_entry_matches_in(&e, &v457, WIN, WINDIR),
+        "the updated package still matches"
+    );
+    // The default-folder wrapper reads the same rule.
+    assert!(allow_entry_matches(&e, &v457, WIN));
+    // An update that also changed the architecture folder part still matches.
+    let arm = news(
+        r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.57.30011.0_arm64__8wekyb3d8bbwe\Microsoft.Msn.News.exe",
+    );
+    assert!(allow_entry_matches_in(&e, &arm, WIN, WINDIR));
+    // A user-writable flag (the platform's ancestor walk) does not ask for the old hash here:
+    // only Windows writes WindowsApps.
+    let mut flagged = v457.clone();
+    flagged.file_user_writable = true;
+    assert!(allow_entry_matches_in(&e, &flagged, WIN, WINDIR));
+
+    // A different package, another publisher, another exe, or other PE names: no match.
+    let weather = news(
+        r"C:\Program Files\WindowsApps\Microsoft.BingWeather_4.57.30011.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe",
+    );
+    let publisher = news(
+        r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.57.30011.0_x64__aaaaaaaaaaaaa\Microsoft.Msn.News.exe",
+    );
+    let other_exe = news(
+        r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.57.30011.0_x64__8wekyb3d8bbwe\Other.exe",
+    );
+    let other_pe = with(
+        proc(
+            r"C:\Program Files\WindowsApps\Microsoft.BingNews_4.57.30011.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe",
+        ),
+        Some("game.exe"),
+        Some("Game"),
+    );
+    // Another exe of the same package is the same app as a helper (R30), as before the fix
+    // for one version folder; now also across versions.
+    assert!(allow_entry_matches_in(&e, &other_exe, WIN, WINDIR));
+    for p in [&weather, &publisher, &other_pe] {
+        assert!(
+            !allow_entry_matches_in(&e, p, WIN, WINDIR),
+            "{} must not match",
+            p.path
+        );
+    }
+    // The same package layout outside the real WindowsApps folder is an ordinary path: a
+    // folder a user made cannot borrow the rule.
+    let fake = news(
+        r"C:\Users\bob\WindowsApps\Microsoft.BingNews_4.57.30011.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe",
+    );
+    assert!(!allow_entry_matches_in(&e, &fake, WIN, WINDIR));
+    let fake_root = news(
+        r"C:\Program Files\WindowsApps\..\..\Users\bob\Microsoft.BingNews_4.57.30011.0_x64__8wekyb3d8bbwe\Microsoft.Msn.News.exe",
+    );
+    assert!(!allow_entry_matches_in(&e, &fake_root, WIN, WINDIR));
+}
+
+/// Fix 4 (R52): the shared-folder rule reads the real Windows folder and its drive.
+#[test]
+fn r30_shared_folders_follow_the_windows_folder() {
+    use lockdown_core::matching::is_shared_folder_in;
+    assert!(is_shared_folder_in(
+        r"D:\Windows\System32",
+        WIN,
+        r"D:\Windows"
+    ));
+    assert!(is_shared_folder_in(r"D:\Program Files", WIN, r"D:\Windows"));
+    assert!(is_shared_folder_in(
+        r"D:\Users\bob\Downloads",
+        WIN,
+        r"D:\Windows"
+    ));
+    assert!(!is_shared_folder_in(
+        r"C:\Windows\System32",
+        WIN,
+        r"D:\Windows"
+    ));
+    assert!(is_shared_folder_in(
+        r"C:\Windows\System32",
+        WIN,
+        r"C:\Windows"
+    ));
+    // An unreadable folder falls back to the stock C:\Windows.
+    assert!(is_shared_folder_in(r"C:\Windows\System32", WIN, ""));
+}
