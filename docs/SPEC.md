@@ -447,6 +447,36 @@ No pipe call runs on the window's thread. The view-model lives on a worker threa
 
 Test: the `--screenshot` run (the scenes `connecting` and `service-down`).
 
+## Added on 22 Nov 2026
+
+These lines come from a review of the Windows service. They add rules. They do not remove one.
+
+### R14 addendum: an app that keeps coming back
+
+An app file that is closed and starts again with a new process (a helper its parent relaunches every second) is still closed every time. It gets at most one "Recently blocked" row and one app-blocked event per 60 seconds, so the service log line, the notice and the blocked card (R58) come at most once a minute for that file. Another app file has its own minute.
+
+Test: `r14_relaunching_app_one_event_per_minute`.
+
+### R33 addendum: the service keeps enforcing
+
+- A failed status report to the SCM does not stop the tick. The service logs it, keeps enforcing, and reports again on the next tick. Only a stop ends the tick.
+- The service log `service.log` in the data folder has an IST time stamp on each line. When it would pass 1 MB it moves to `service.log.1` (the older one goes), so the log takes at most about 2 MB. The time stamp reads the PC clock; it is a label only and nothing enforces with it (R25).
+- A client that opens the pipe and closes it at once leaves no thread behind.
+
+Tests: `r33_tick_loop_survives_a_failed_status_report`, `svclog_rotates_at_the_cap`, `svclog_lines_carry_the_stamp`, `r34_stop_watcher_released_on_drop`, `r34_clients_that_hang_up_leave_no_watchers`.
+
+### R35 addendum: the key file
+
+The service writes a new store key to a temp file, syncs it, gives it the SYSTEM-only DACL, and renames it over the key file. A power cut while the key is written leaves the old key file whole, so the saved state is not read as tampered.
+
+Test: `r35_store_key_written_atomically`.
+
+### R36 addendum: the UI gets the user's environment
+
+The watchdog starts the UI with the logged-on user's own environment (`CreateEnvironmentBlock` for the user's token), not the service's SYSTEM environment, so `APPDATA`, `USERPROFILE` and `TEMP` are the user's. If that environment cannot be built, the UI still starts, and the failure is logged.
+
+Test: `r36_ui_environment_is_the_users`.
+
 ## Out of scope for the first code drop
 
 - A kernel driver.

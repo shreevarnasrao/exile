@@ -7,6 +7,8 @@ mod engine;
 mod platform;
 mod server;
 mod store;
+#[cfg(any(windows, test))]
+mod svclog;
 mod timesrc;
 
 fn main() {

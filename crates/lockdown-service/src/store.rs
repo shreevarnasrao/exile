@@ -40,14 +40,26 @@ impl Store {
     /// Open the store in `dir`. Creates the directory, and on first run with no state files a
     /// fresh key of 32 random bytes. Returns the store and what was loaded.
     pub fn open(dir: &Path) -> io::Result<(Store, LoadResult)> {
+        Store::open_with(dir, &|_| Ok(()))
+    }
+
+    /// [`Store::open`], with `secure_key` run on a freshly written key's temp file before the
+    /// rename puts it in place: Windows gives it the SYSTEM-only DACL there (R35), since the
+    /// renamed file keeps the temp file's DACL, not the old key file's.
+    pub fn open_with(
+        dir: &Path,
+        secure_key: &dyn Fn(&Path) -> io::Result<()>,
+    ) -> io::Result<(Store, LoadResult)> {
         fs::create_dir_all(dir)?;
         let key_path = dir.join("key");
         let key = match fs::read(&key_path) {
             Ok(bytes) if bytes.len() == KEY_LEN => bytes,
             // Missing or wrong length: mint a new key. With state files present the check below
             // then fails the MAC and the engine starts tampered (fail closed, R35).
-            Ok(_) => new_key(&key_path)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => new_key(&key_path)?,
+            Ok(_) => new_key(&key_path, &dir.join("key.tmp"), secure_key)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                new_key(&key_path, &dir.join("key.tmp"), secure_key)?
+            }
             Err(e) => return Err(e),
         };
         let store = Store {
@@ -88,17 +100,24 @@ impl Store {
 }
 
 /// A fresh random key, written at once so later runs can still open the saved state.
-fn new_key(path: &Path) -> io::Result<Vec<u8>> {
+/// Service finding 6 (22 Nov 2026): the key goes to `tmp_path` first (flushed and synced),
+/// `secure_key` runs on it, and a rename puts it over `path`. A crash or power cut mid-write
+/// leaves the old key file whole, never a torn key that would make the next start read the
+/// saved state as tampered.
+fn new_key(
+    path: &Path,
+    tmp_path: &Path,
+    secure_key: &dyn Fn(&Path) -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
     let mut key = vec![0u8; KEY_LEN];
     rand::thread_rng().fill_bytes(&mut key);
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)?;
+    let mut file = fs::File::create(tmp_path)?;
     file.write_all(&key)?;
     file.flush()?;
     file.sync_all()?;
+    drop(file);
+    secure_key(tmp_path)?;
+    fs::rename(tmp_path, path)?;
     Ok(key)
 }
 
@@ -211,6 +230,41 @@ mod tests {
         fs::remove_file(tmp.path().join("key")).expect("remove the key");
         let (_, load) = Store::open(tmp.path()).expect("reopen");
         assert_eq!(load, LoadResult::Tampered);
+    }
+
+    /// Service finding 6 (22 Nov 2026): the key is written whole to `key.tmp` and renamed
+    /// into place. While the new key is being written the old key file is untouched, and a
+    /// write that fails before the rename (a crash, here an error from the secure step)
+    /// leaves the old key file as it was.
+    #[test]
+    fn r35_store_key_written_atomically() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let key = tmp.path().join("key");
+        // The installer's empty placeholder (install.rs prepare_key_file).
+        fs::write(&key, b"").expect("placeholder key");
+
+        // A write that fails before the rename: the placeholder stays as it was.
+        let failed = Store::open_with(tmp.path(), &|_| Err(io::Error::other("power cut")));
+        assert!(failed.is_err());
+        assert_eq!(fs::read(&key).expect("key read"), b"", "the old key file is untouched");
+
+        // A write that works: at the secure step the temp file holds the whole new key and
+        // the final key file is still the old one; after open the key is in place.
+        let seen = std::cell::RefCell::new(None);
+        let (store, load) = Store::open_with(tmp.path(), &|tmp_key| {
+            let staged = fs::read(tmp_key)?;
+            let old = fs::read(tmp.path().join("key"))?;
+            *seen.borrow_mut() = Some((staged.len(), old.len()));
+            Ok(())
+        })
+        .expect("open");
+        assert_eq!(load, LoadResult::Fresh);
+        assert_eq!(*seen.borrow(), Some((32, 0)), "32-byte temp key, old key untouched");
+        assert_eq!(fs::read(&key).expect("key read").len(), 32);
+        assert!(!tmp.path().join("key.tmp").exists(), "the temp key is renamed away");
+        store.save(&seeded()).expect("save");
+        let (_, load) = Store::open(tmp.path()).expect("reopen");
+        assert_eq!(load, LoadResult::Loaded(seeded()));
     }
 
     #[test]

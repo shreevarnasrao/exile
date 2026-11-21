@@ -6,7 +6,7 @@
 
 #![allow(dead_code)] // used by the pipe server and the runner loop (T19, T23)
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use lockdown_core::enforce::{self, Action};
 use lockdown_core::exempt::is_system_exempt_in;
@@ -30,6 +30,11 @@ const SAVE_PERIOD_MS: Millis = 60_000;
 const MAX_RECENT: usize = 50;
 /// Part 2 (Micromanager parity): the last 20 closed or minimized apps, in memory only.
 const MAX_RECENT_BLOCKED: usize = 20;
+/// Service finding 7 (22 Nov 2026): an app file that comes back after each close (a helper
+/// its parent relaunches every second) is still closed every time, but it gets at most one
+/// "Recently blocked" row and one `AppBlocked` per this span, so the journal, the notice and
+/// the blocked card do not repeat all day.
+pub const BLOCKED_EVENT_EVERY_MS: i64 = 60_000;
 /// R38: while idle the process snapshot is taken at most every 5 s instead of every tick; the
 /// recent-apps list (R3) then follows the same 5 s rhythm.
 const IDLE_SNAPSHOT_MS: Millis = 5_000;
@@ -119,6 +124,10 @@ pub struct Engine<P: Platform> {
     /// Part 2: the apps closed or minimized recently, newest first, at most 20, in memory
     /// only — never in the saved state. The pid rides with the row, so one pid is one row.
     recent_blocked: Vec<(u32, ipc::BlockedApp)>,
+    /// Service finding 7: the monotonic time of the last `AppBlocked` per app file (the path,
+    /// or the name when the path is unknown). Entries older than
+    /// [`BLOCKED_EVENT_EVERY_MS`] are dropped, so the map stays small.
+    last_blocked_event: BTreeMap<String, i64>,
     /// R38: the boot id, read once in `new`. A boot id cannot change while the process lives
     /// (R8), so every later use in the engine reads this field, not the platform.
     boot_id: String,
@@ -175,6 +184,7 @@ impl<P: Platform> Engine<P> {
             last_saved_trusted: 0,
             awake_saved,
             recent_blocked: Vec::new(),
+            last_blocked_event: BTreeMap::new(),
             boot_id,
             last_snapshot_mono: -1,
             window_reports_on: false,
@@ -200,6 +210,7 @@ impl<P: Platform> Engine<P> {
             last_saved_trusted: 0,
             awake_saved,
             recent_blocked: Vec::new(),
+            last_blocked_event: BTreeMap::new(),
             boot_id,
             last_snapshot_mono: -1,
             window_reports_on: false,
@@ -462,7 +473,7 @@ impl<P: Platform> Engine<P> {
             self.update_recent(&procs, os);
             // Part 2: remember what was closed or minimized, one row per pid, and fire one
             // AppBlocked per pid new to the list.
-            self.record_blocked(&done, &procs, now, &mut events);
+            self.record_blocked(&done, &procs, now, mono, &mut events);
         }
 
         // Events fire on set transitions, flags or not; the runner checks the notify flags (R14).
@@ -676,15 +687,19 @@ impl<P: Platform> Engine<P> {
 
     /// Part 2 (Micromanager parity): the apps closed or minimized now, newest first, at most
     /// [`MAX_RECENT_BLOCKED`], one row per pid. In memory only: the saved state never holds
-    /// them. One `AppBlocked` for the journal, at the pid's first close.
+    /// them. One `AppBlocked` for the journal, at the pid's first close. A new pid of an app
+    /// file that got its `AppBlocked` less than [`BLOCKED_EVENT_EVERY_MS`] ago (a helper that
+    /// relaunches) gets no new row and no new event; it is still closed (service finding 7).
     fn record_blocked(
         &mut self,
         actions: &[Action],
         procs: &[ProcessInfo],
         now: Option<Millis>,
+        mono: i64,
         events: &mut Vec<Event>,
     ) {
         let at = now.unwrap_or(0);
+        self.last_blocked_event.retain(|_, last| mono - *last < BLOCKED_EVENT_EVERY_MS);
         // One tick can touch a pid once (the plan names each blocked process once); the
         // dedup keeps a repeated pid in the same tick from moving its own row twice.
         let mut acted: Vec<u32> = Vec::new();
@@ -718,6 +733,16 @@ impl<P: Platform> Engine<P> {
                     self.recent_blocked.insert(0, (pid, row));
                 }
                 None => {
+                    let file = if p.path.is_empty() {
+                        p.name.clone()
+                    } else {
+                        p.path.clone()
+                    };
+                    if self.last_blocked_event.contains_key(&file) {
+                        // The same app file was reported less than a minute ago.
+                        continue;
+                    }
+                    self.last_blocked_event.insert(file, mono);
                     self.recent_blocked.insert(0, (pid, row));
                     if self.recent_blocked.len() > MAX_RECENT_BLOCKED {
                         self.recent_blocked.pop();
@@ -2126,6 +2151,52 @@ mod tests {
         assert!(!events
             .iter()
             .any(|ev| matches!(ev, Event::AppBlocked { .. })));
+    }
+
+    /// Service finding 7 (22 Nov 2026): a helper that comes back with a new pid after each
+    /// close is still closed every time, but its app file gets one row and one AppBlocked
+    /// per minute, not one per pid.
+    #[test]
+    fn r14_relaunching_app_one_event_per_minute() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists
+                .push(block_list("lb", &["/opt/games/game", "/opt/apps/other"]));
+            st.schedules
+                .push(at_schedule("s1", "lb", T0, T0 + 30 * MIN));
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(100, "/opt/games/game")]);
+        anchor_now(&mut e, T0);
+        fn blocked(events: &[Event]) -> usize {
+            events
+                .iter()
+                .filter(|ev| matches!(ev, Event::AppBlocked { .. }))
+                .count()
+        }
+
+        // 2 ticks a second for 59.5 s, a new pid each tick: every pid is closed.
+        let mut total = blocked(&e.tick());
+        for i in 1..120u32 {
+            e.platform.procs = vec![proc(100 + i, "/opt/games/game")];
+            e.platform.mono += 500;
+            total += blocked(&e.tick());
+        }
+        assert_eq!(e.platform.killed.len(), 120, "every relaunch is closed");
+        assert_eq!(total, 1, "one AppBlocked in the first minute");
+        assert_eq!(e.status().recent_blocked.len(), 1, "one row in the first minute");
+
+        // 60 s after the first event the next pid gets one row and one event again.
+        e.platform.procs = vec![proc(500, "/opt/games/game")];
+        e.platform.mono += 500;
+        assert_eq!(blocked(&e.tick()), 1, "the next minute gets its own event");
+        assert_eq!(e.status().recent_blocked.len(), 2);
+
+        // Another app file is not held back by the first one.
+        e.platform.procs = vec![proc(600, "/opt/games/game"), proc(601, "/opt/apps/other")];
+        e.platform.mono += 500;
+        assert_eq!(blocked(&e.tick()), 1, "only the other app file is new");
+        assert_eq!(e.platform.killed.len(), 123);
     }
 
     /// Fix 3 (21 Nov 2026, R52): a kill the platform refused (Windows refuses pid 0 and 4, and

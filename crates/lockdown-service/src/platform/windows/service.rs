@@ -37,10 +37,11 @@ use windows_service::service_dispatcher;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_SERVICE_CANNOT_ACCEPT_CTRL, FALSE, HANDLE,
 };
+use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken};
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessAsUserW, PROCESS_INFORMATION, STARTUPINFOW,
+    CreateProcessAsUserW, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTUPINFOW,
 };
 
 use super::super::api::Platform;
@@ -113,41 +114,66 @@ pub fn run_service() -> i32 {
     }
 }
 
-/// Largest service log before it starts over (keeps the data dir small).
+/// Largest service log file; past it the file moves to `service.log.1` (service finding 7).
 const LOG_MAX: u64 = 1 << 20;
 
+/// The stderr pipe buffer: a stalled log thread can hold this much before a write waits.
+const LOG_PIPE_BUFFER: u32 = 1 << 20;
+
 /// A service has no console: send stderr (every `eprintln!` of the service, events included)
-/// to `DATA_DIR\service.log`, so a failure can be read afterwards. The file starts over when
-/// it passes [`LOG_MAX`]. Any failure here leaves stderr as it is: logging never stops the
-/// service.
+/// to `DATA_DIR\service.log`, so a failure can be read afterwards. Stderr goes into a pipe;
+/// a log thread reads it line by line and writes each line with an IST time stamp, and the
+/// file moves to `service.log.1` when it would pass [`LOG_MAX`] (service finding 7, 22 Nov
+/// 2026: before, the file only started over at a service start and grew for as long as the
+/// service ran). Any failure here leaves stderr as it is: logging never stops the service.
 fn log_to_file() {
-    use std::os::windows::io::AsRawHandle;
+    use std::io::BufRead;
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+
     let dir = data_dir();
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let path = dir.join("service.log");
-    let too_big = std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX);
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(!too_big)
-        .write(true)
-        .truncate(too_big)
-        .open(&path);
-    let Ok(file) = file else { return };
-    let handle = file.as_raw_handle();
-    // SAFETY: the handle is a valid file handle; the file is leaked below so the handle
-    // stays open for the life of the process.
+    let mut read: HANDLE = null_mut();
+    let mut write: HANDLE = null_mut();
+    if unsafe { CreatePipe(&mut read, &mut write, std::ptr::null(), LOG_PIPE_BUFFER) } == 0 {
+        return;
+    }
+    // SAFETY: `write` is the valid write end of the new pipe. It is never closed, so stderr
+    // stays valid for the life of the process.
     let ok = unsafe {
         windows_sys::Win32::System::Console::SetStdHandle(
             windows_sys::Win32::System::Console::STD_ERROR_HANDLE,
-            handle as _,
+            write,
         )
     };
-    if ok != 0 {
-        std::mem::forget(file);
-        eprintln!("[lockdownd] service start, pid {}", std::process::id());
+    if ok == 0 {
+        unsafe {
+            CloseHandle(read);
+            CloseHandle(write);
+        }
+        return;
     }
+    // SAFETY: `read` is the valid read end of the pipe, owned by this File from here on.
+    let reader = unsafe { std::fs::File::from_raw_handle(read as _) };
+    let mut log = crate::svclog::RotatingLog::open(&dir.join("service.log"), LOG_MAX);
+    thread::spawn(move || {
+        // The read end must never close: a write to a pipe without a reader fails, and a
+        // failed eprintln! panics. So the loop never ends and never drops the reader.
+        let mut reader = std::mem::ManuallyDrop::new(io::BufReader::new(reader));
+        let mut line: Vec<u8> = Vec::new();
+        loop {
+            line.clear();
+            let got = reader.read_until(b'\n', &mut line);
+            if matches!(got, Ok(n) if n > 0) {
+                log.write_line(crate::svclog::pc_now(), &String::from_utf8_lossy(&line));
+            } else {
+                thread::sleep(Duration::from_millis(500));
+            }
+        }
+    });
+    eprintln!("[lockdownd] service start, pid {}", std::process::id());
 }
 
 /// `lockdownd console`: the same engine loop in the foreground, no SCM (R33).
@@ -300,7 +326,7 @@ fn build_engine() -> Result<(EngineRef, PathBuf), String> {
     let dir = data_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     set_dir_acl(&dir).map_err(|e| format!("cannot set the ACL of {}: {e}", dir.display()))?;
-    let (store, load) = Store::open(&dir)
+    let (store, load) = Store::open_with(&dir, &super::install::set_key_acl)
         .map_err(|e| format!("cannot open the store in {}: {e}", dir.display()))?;
     let mut engine = Engine::new(WinPlatform::new(), store, load, &install.to_string_lossy());
     // Session 0 sees none of the user's windows: take them from the desktop part's reports.
@@ -324,7 +350,15 @@ fn spawn_workers(
     spawn_worker(Arc::clone(&left), {
         let engine = Arc::clone(&engine);
         let stop = Arc::clone(&stop);
-        move || tick_loop(engine, stop, status)
+        move || {
+            let reporter = status.map(|handle| {
+                Box::new(move |controls: ServiceControlAccept| {
+                    report(&handle, ServiceState::Running, controls, RUN_WAIT_HINT)
+                        .map_err(|e| e.to_string())
+                }) as Reporter
+            });
+            tick_loop(engine, stop, reporter)
+        }
     });
     spawn_worker(Arc::clone(&left), {
         let engine = Arc::clone(&engine);
@@ -358,9 +392,20 @@ impl Drop for WorkerDone {
     }
 }
 
+/// One Running report to the SCM with the controls the tick allows (R22).
+type Reporter = Box<dyn FnMut(ServiceControlAccept) -> Result<(), String> + Send>;
+
+/// A failed SCM report is logged at most once per this span.
+const REPORT_LOG_EVERY: Duration = Duration::from_secs(60);
+
 /// The tick loop (R33): one engine step every 500 ms, log the events, and refresh the
-/// accepted controls each tick — Stop only when the machine is not locked (R22).
-fn tick_loop(engine: EngineRef, stop: Arc<AtomicBool>, status: Option<ServiceStatusHandle>) {
+/// accepted controls each tick — Stop only when the machine is not locked (R22). Service
+/// finding 5 (22 Nov 2026): a failed status report never ends the loop. The SCM can refuse
+/// one report (a busy or locked service database); the loop logs it, keeps enforcing, and
+/// reports again on the next tick. Only `stop` ends the loop.
+fn tick_loop(engine: EngineRef, stop: Arc<AtomicBool>, mut reporter: Option<Reporter>) {
+    let mut report_failures: u32 = 0;
+    let mut report_logged: Option<Instant> = None;
     let mut own_exe = ExeWatch::new();
     // Fix 7: the snapshot runs on this thread's own platform with the engine lock free, so
     // a pipe request never waits for a snapshot (the window froze while it did).
@@ -389,9 +434,26 @@ fn tick_loop(engine: EngineRef, stop: Arc<AtomicBool>, status: Option<ServiceSta
         for event in &events {
             log_event(event);
         }
-        if let Some(handle) = status {
-            if report(&handle, ServiceState::Running, controls, RUN_WAIT_HINT).is_err() {
-                return; // the SCM is gone; nothing left to report to
+        if let Some(report_running) = reporter.as_mut() {
+            match report_running(controls) {
+                Ok(()) => {
+                    if report_failures > 0 {
+                        eprintln!(
+                            "[lockdownd] the SCM status report works again after {report_failures} failed ticks"
+                        );
+                    }
+                    report_failures = 0;
+                    report_logged = None;
+                }
+                Err(err) => {
+                    if report_logged.is_none_or(|t| t.elapsed() >= REPORT_LOG_EVERY) {
+                        eprintln!(
+                            "[lockdownd] the SCM status report failed (still enforcing, retrying each tick): {err}"
+                        );
+                    }
+                    report_logged = Some(Instant::now());
+                    report_failures = report_failures.saturating_add(1);
+                }
             }
         }
         rest(&stop, TICK_MS);
@@ -559,8 +621,52 @@ fn path_in_folder(path: &str, folder: &str) -> bool {
     key.starts_with(&prefix)
 }
 
-/// Start the UI in `session` as the logged-on user (R36). Every failure is logged, never
-/// fatal: the watchdog tries again in 10 s.
+/// The environment block of a user token (CreateEnvironmentBlock), freed on drop. Service
+/// finding 9 (22 Nov 2026): without it the UI started by the watchdog inherited the
+/// service's SYSTEM environment (APPDATA, USERPROFILE and TEMP of the system profile).
+struct UserEnvironment(*mut std::ffi::c_void);
+
+impl UserEnvironment {
+    /// The user's own environment, without the service's variables (bInherit = FALSE).
+    fn of(token: HANDLE) -> io::Result<UserEnvironment> {
+        let mut block: *mut std::ffi::c_void = null_mut();
+        if unsafe { CreateEnvironmentBlock(&mut block, token, FALSE) } == 0 || block.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(UserEnvironment(block))
+    }
+
+    /// The block's `NAME=value` entries (UTF-16, each NUL-ended, a second NUL at the end).
+    #[cfg(test)]
+    fn entries(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut at = self.0 as *const u16;
+        loop {
+            let mut len = 0usize;
+            // SAFETY: the block is a list of NUL-ended strings ended by an empty string.
+            while unsafe { *at.add(len) } != 0 {
+                len += 1;
+            }
+            if len == 0 {
+                return out;
+            }
+            let units = unsafe { std::slice::from_raw_parts(at, len) };
+            out.push(String::from_utf16_lossy(units));
+            at = unsafe { at.add(len + 1) };
+        }
+    }
+}
+
+impl Drop for UserEnvironment {
+    fn drop(&mut self) {
+        unsafe { DestroyEnvironmentBlock(self.0) };
+    }
+}
+
+/// Start the UI in `session` as the logged-on user (R36), with the user's own environment
+/// (service finding 9). Every failure is logged, never fatal: the watchdog tries again in
+/// 10 s. When the user's environment cannot be built, the UI still starts, with the
+/// service's environment as before, and the failure is logged.
 fn start_ui(install: &Path, session: u32) {
     let exe = install.join(UI_EXE);
     if !exe.exists() {
@@ -571,6 +677,19 @@ fn start_ui(install: &Path, session: u32) {
         return; // no user is logged on in that session (R36)
     }
     let _keep = HandleGuard(token);
+    let env = match UserEnvironment::of(token) {
+        Ok(env) => Some(env),
+        Err(err) => {
+            eprintln!(
+                "[lockdownd] cannot build the user environment for session {session}: {err}"
+            );
+            None
+        }
+    };
+    let (env_ptr, env_flags) = match &env {
+        Some(env) => (env.0 as *const std::ffi::c_void, CREATE_UNICODE_ENVIRONMENT),
+        None => (std::ptr::null(), 0),
+    };
     let app: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
     let mut params: Vec<u16> = format!("\"{}\" --background", exe.display())
         .encode_utf16()
@@ -591,8 +710,8 @@ fn start_ui(install: &Path, session: u32) {
             std::ptr::null(),
             std::ptr::null(),
             FALSE,
-            0,
-            std::ptr::null(),
+            env_flags,
+            env_ptr,
             std::ptr::null(),
             &si,
             &mut pi,
@@ -717,6 +836,82 @@ mod tests {
             r"C:\Program Files\Lockdown\lockdown.exe",
             other
         ));
+    }
+
+    /// Service finding 9 (22 Nov 2026): the environment the watchdog hands the UI is the
+    /// token user's own: it holds that user's USERPROFILE and APPDATA. The test uses this
+    /// process's token (the test user), the same call the watchdog makes for the console
+    /// user's token.
+    #[test]
+    fn r36_ui_environment_is_the_users() {
+        use windows_sys::Win32::Security::TOKEN_QUERY;
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+        let mut token: HANDLE = null_mut();
+        assert_ne!(
+            unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) },
+            0,
+            "the process token opens"
+        );
+        let _keep = HandleGuard(token);
+        let env = UserEnvironment::of(token).expect("the user environment builds");
+        let entries = env.entries();
+        let profile = entries
+            .iter()
+            .find_map(|e| e.strip_prefix("USERPROFILE="))
+            .expect("the block names USERPROFILE");
+        assert!(
+            !profile.to_ascii_lowercase().contains("systemprofile"),
+            "the block holds a user profile, not SYSTEM's: {profile}"
+        );
+        assert!(
+            entries.iter().any(|e| e.starts_with("APPDATA=")),
+            "the block names APPDATA"
+        );
+    }
+
+    /// Service finding 5 (22 Nov 2026): a failed SCM status report does not end the tick
+    /// loop. The reporter fails its first 3 calls; the loop keeps ticking and reporting
+    /// until `stop`. Before the fix the first failure ended the loop: one call, no more.
+    #[test]
+    fn r33_tick_loop_survives_a_failed_status_report() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let (store, load) = open_store(tmp.path());
+        let engine: EngineRef = Arc::new(Mutex::new(Engine::new(
+            WinPlatform::new(),
+            store,
+            load,
+            INSTALL,
+        )));
+        let stop = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let reporter: Reporter = {
+            let calls = Arc::clone(&calls);
+            Box::new(move |_controls: ServiceControlAccept| {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                if n < 3 {
+                    Err("the SCM database is locked".to_string())
+                } else {
+                    Ok(())
+                }
+            })
+        };
+        let done = {
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || tick_loop(engine, stop, Some(reporter)))
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while calls.load(Ordering::SeqCst) < 6 {
+            assert!(
+                !done.is_finished(),
+                "the tick loop ended after {} reports",
+                calls.load(Ordering::SeqCst)
+            );
+            assert!(Instant::now() < deadline, "the tick loop stopped reporting");
+            thread::sleep(Duration::from_millis(50));
+        }
+        stop.store(true, Ordering::SeqCst);
+        done.join().expect("the tick loop ends on stop");
     }
 
     /// RT7W-02: a user process that holds the pipe name must not keep the UI's pipe down

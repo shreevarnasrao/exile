@@ -176,3 +176,15 @@ The owner asked to edit a block and its list during the block or once it is sche
 - Repeating blocks are left out: their end is the last day of the repeat, not today's end, so "later" would mean more days, not more minutes. A new block covers that case.
 - The window asks the R19 confirm first, because the change cannot be undone.
 - A dev build refuses any extension (R40), so a dev block never runs past 5 minutes.
+
+## 22 Nov 2026: the Windows service keeps running and keeps quiet (R14, R33, R35, R36 addenda)
+
+A review of the Windows service found five defects. Each fix has a test.
+
+- An app that relaunches every second (OneDrive's FileCoAuth.exe under an allow list) is still closed every time; the policy does not change. Its app file gets one "Recently blocked" row and one event per 60 seconds, not one per new process. Reason: one notice, card and log line per relaunch filled the day.
+- What changes if we choose otherwise: a per-pid event gives two cards a second for as long as the helper keeps coming back.
+- The service log gets an IST time stamp on each line and moves to `service.log.1` at 1 MB. Before, it only started over at a service start and grew for as long as the service ran.
+- One failed SCM status report no longer ends the tick thread. Before, the service could show Running and enforce nothing for the rest of the boot.
+- The store key is written to a temp file and renamed into place, like the state copies. Before, a power cut mid-write made the next start read the saved state as tampered and drop every list.
+- The watchdog starts the UI with the user's own environment, not SYSTEM's.
+- The pipe's stop watcher thread ends on every path. Before, a client that went away before the connect left one thread that woke every 15 ms for ever.

@@ -801,6 +801,13 @@ pub(super) fn set_dir_acl(dir: &Path) -> io::Result<()> {
     set_path_acl(dir, SDDL_DATA_DIR)
 }
 
+/// The SYSTEM-only key DACL on a key file the service just wrote (R35). The store writes a
+/// new key to a temp file and renames it over the key (service finding 6), and the renamed
+/// file keeps the temp file's DACL, so the temp file gets this DACL before the rename.
+pub(super) fn set_key_acl(key: &Path) -> io::Result<()> {
+    set_path_acl(key, SDDL_KEY)
+}
+
 /// An empty key file with the SYSTEM-only DACL; the service fills it on first start.
 fn prepare_key_file(key: &Path) -> io::Result<()> {
     if !key.exists() {
