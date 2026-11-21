@@ -518,6 +518,9 @@ fn allow_list_leaves_task_manager_and_settings_to_their_switches() {
         "Settings",
     );
     let mut st = state();
+    // Both switches are on by default; turn them off to see what the allow list alone does.
+    st.settings.block_task_manager = false;
+    st.settings.block_settings = false;
     st.lists.push(allow_list(
         "work",
         &[r"C:\Users\u\AppData\Local\Programs\t3code\T3 Code (Beta).exe"],

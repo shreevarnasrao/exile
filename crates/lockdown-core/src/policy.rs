@@ -257,7 +257,7 @@ fn free_listed_children(input: &PolicyInput, procs: &[ProcessInfo], decisions: &
             .collect();
         let mut changed = false;
         for (p, d) in procs.iter().zip(decisions.iter_mut()) {
-            if *d == Decision::NotListed
+            if matches!(*d, Decision::NotListed | Decision::Background)
                 && !p.has_window
                 && p.ppid != p.pid
                 && listed.contains(&p.ppid)
