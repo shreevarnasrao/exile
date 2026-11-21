@@ -1436,7 +1436,8 @@ mod tests {
     fn window_reports_are_per_session_and_empty_ones_are_ignored() {
         let tmp = tempfile::tempdir().expect("temp dir");
         let helper = r"C:\Program Files\Common Files\Vendor\helper.exe";
-        let mut other = windowless(proc(9, helper));
+        // Its own folder: a blocked process would tie a helper in its folder to it (R30).
+        let mut other = windowless(proc(9, r"C:\Program Files\Other Vendor\agent.exe"));
         other.session = 2;
         let mut e = windows_report_engine(
             tmp.path(),
