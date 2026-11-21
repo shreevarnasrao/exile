@@ -47,6 +47,13 @@ pub const START_GRACE_MS: i64 = 30_000;
 /// The desktop part of the app on Windows: the only program whose window reports count
 /// (R45 addendum, 22 Nov 2026). It must run from Lockdown's own install folder.
 pub const UI_EXE_WINDOWS: &str = "lockdown.exe";
+/// R12 addendum (22 Nov 2026): a minimize the desktop part has not picked up within this time
+/// is a close. The desktop part reports about every second, so a live one always picks it up.
+pub const MINIMIZE_HANDOFF_MS: i64 = 3_000;
+const _: () = assert!(
+    MINIMIZE_HANDOFF_MS < WINDOW_REPORT_MAX_AGE_MS,
+    "a minimize nobody picks up must close before the window report goes stale"
+);
 /// R38: a schedule that starts within this horizon keeps the snapshot on every tick, so a block
 /// that starts is enforced on the first tick after it (R12: kill within 1 s). RT7L-04: the
 /// horizon must cover a whole idle-snapshot span, so a start can never sit inside a fresh
@@ -175,6 +182,13 @@ pub struct Engine<P: Platform> {
     window_reports_since: i64,
     /// Per session: the monotonic time and the pids of that session's latest accepted report.
     window_reports: BTreeMap<u32, (i64, BTreeSet<u32>)>,
+    /// R12 addendum (22 Nov 2026): with window reports on, session 0 cannot minimize the
+    /// user's windows, so the desktop part does it. The pids to minimize wait here, with the
+    /// monotonic time each was first asked for and the pid's session, until the next report
+    /// from that session takes them.
+    minimize_queue: BTreeMap<u32, (i64, u32)>,
+    /// The pids the desktop part could not minimize (no window it could find). They close.
+    minimize_refused: BTreeSet<u32>,
     /// R47: the dev-only fixture scope. From `dev_scope_from_env`, settable by tests.
     #[cfg(feature = "dev-escape")]
     scope: Option<String>,
@@ -223,6 +237,8 @@ impl<P: Platform> Engine<P> {
             window_reports_on: false,
             window_reports_since: 0,
             window_reports: BTreeMap::new(),
+            minimize_queue: BTreeMap::new(),
+            minimize_refused: BTreeSet::new(),
             scope: dev_scope_from_env(),
         };
         #[cfg(not(feature = "dev-escape"))]
@@ -249,6 +265,8 @@ impl<P: Platform> Engine<P> {
             window_reports_on: false,
             window_reports_since: 0,
             window_reports: BTreeMap::new(),
+            minimize_queue: BTreeMap::new(),
+            minimize_refused: BTreeSet::new(),
         };
         engine
     }
@@ -386,15 +404,24 @@ impl<P: Platform> Engine<P> {
         (self.window_reports_on, age)
     }
 
-    /// The pids that own a visible top-level window on the caller's desktop now (R45
-    /// addendum, 22 Nov 2026). Only `lockdown.exe` in Lockdown's install folder, in a user
-    /// session, may report, and a report counts only for the processes of the caller's own
-    /// session: any other caller is refused and changes nothing, so a lying client cannot
-    /// make windowed apps look windowless. An empty report is accepted but ignored (it does
-    /// not refresh that session's last report): a real desktop always has at least the
-    /// taskbar, so "no windows" is a broken or lying reporter, and the session then fails
-    /// closed once its last good report is 5 s old.
-    pub fn report_windows(&mut self, pids: Vec<u32>, caller: &Caller) -> Result<(), ReportRefused> {
+    /// A window report from the desktop part (R45 and R12 addenda, 22 Nov 2026): `pids` own a
+    /// visible top-level window on the caller's desktop now; `minimize_failed` are pids it was
+    /// asked to minimize last time and found no window for. The answer is the pids of the
+    /// caller's session that it must minimize now; they leave the queue, and the next tick
+    /// asks again while the block still wants them minimized.
+    ///
+    /// Only `lockdown.exe` in Lockdown's install folder, in a user session, may report, and a
+    /// report counts only for the processes of the caller's own session: any other caller is
+    /// refused and changes nothing, so a lying client cannot make windowed apps look
+    /// windowless. An empty window list is accepted but does not refresh that session's last
+    /// report: a real desktop always has at least the taskbar, so "no windows" is a broken or
+    /// lying reporter, and the session then fails closed once its last good report is 5 s old.
+    pub fn report_windows(
+        &mut self,
+        pids: Vec<u32>,
+        minimize_failed: Vec<u32>,
+        caller: &Caller,
+    ) -> Result<Vec<u32>, ReportRefused> {
         if !self.is_ui_exe(caller.path.as_deref()) {
             return Err(ReportRefused::NotTheApp);
         }
@@ -402,13 +429,31 @@ impl<P: Platform> Engine<P> {
             Some(s) if s != 0 && s != SESSION_UNKNOWN => s,
             _ => return Err(ReportRefused::NoSession),
         };
-        if pids.is_empty() {
-            return Ok(());
+        if !pids.is_empty() {
+            let at = self.platform.mono_ms();
+            self.window_reports
+                .insert(session, (at, pids.into_iter().collect()));
         }
-        let at = self.platform.mono_ms();
-        self.window_reports
-            .insert(session, (at, pids.into_iter().collect()));
-        Ok(())
+        self.minimize_refused.extend(minimize_failed);
+        let mine: Vec<u32> = self
+            .minimize_queue
+            .iter()
+            .filter(|(_, (_, s))| *s == session)
+            .map(|(pid, _)| *pid)
+            .collect();
+        for pid in &mine {
+            self.minimize_queue.remove(pid);
+        }
+        Ok(mine)
+    }
+
+    /// The pids of `session`'s latest window report, when it is at most
+    /// [`WINDOW_REPORT_MAX_AGE_MS`] old.
+    fn fresh_window_report(&self, session: u32, mono: i64) -> Option<&BTreeSet<u32>> {
+        match self.window_reports.get(&session) {
+            Some((at, pids)) if mono >= *at && mono - *at <= WINDOW_REPORT_MAX_AGE_MS => Some(pids),
+            _ => None,
+        }
     }
 
     /// True when `path` is the desktop app in Lockdown's install folder (Windows only; the
@@ -440,14 +485,36 @@ impl<P: Platform> Engine<P> {
         let in_grace =
             mono >= self.window_reports_since && mono - self.window_reports_since < START_GRACE_MS;
         for p in procs.iter_mut() {
-            p.has_window = match self.window_reports.get(&p.session) {
-                Some((at, pids)) if mono >= *at && mono - *at <= WINDOW_REPORT_MAX_AGE_MS => {
-                    pids.contains(&p.pid)
+            p.has_window = match self.fresh_window_report(p.session, mono) {
+                Some(pids) => pids.contains(&p.pid),
+                None if in_grace && !self.window_reports.contains_key(&p.session) => {
+                    !in_protected_folder_windows(&p.path, &self.windows_dir)
                 }
-                None if in_grace => !in_protected_folder_windows(&p.path, &self.windows_dir),
-                _ => true,
+                None => true,
             };
         }
+    }
+
+    /// R12: minimize a windowed app; when it has no window, close it. Without window reports
+    /// (Linux, tests) the platform minimizes. With them (the Windows service in session 0,
+    /// which cannot touch the user's windows) the pid is queued for the desktop part, which
+    /// minimizes it on its next report. It closes instead when there is no fresh report (no
+    /// desktop part to do it), when the desktop part found no window for it, or when the
+    /// desktop part has not picked it up within [`MINIMIZE_HANDOFF_MS`]: fail closed.
+    fn minimize_or_close(&mut self, pid: u32, session: u32, mono: i64) -> bool {
+        if !self.window_reports_on {
+            return self.platform.minimize(pid) || self.platform.kill(pid);
+        }
+        // Only the desktop part of the pid's own session can minimize it (R45 addendum).
+        let handed_over = self.fresh_window_report(session, mono).is_some()
+            && !self.minimize_refused.contains(&pid)
+            && mono - self.minimize_queue.entry(pid).or_insert((mono, session)).0
+                <= MINIMIZE_HANDOFF_MS;
+        if handed_over {
+            return true;
+        }
+        self.minimize_queue.remove(&pid);
+        self.platform.kill(pid)
     }
 
     /// The first half of a tick: `Some` when this tick needs a process snapshot, with the
@@ -533,9 +600,12 @@ impl<P: Platform> Engine<P> {
             let mut done: Vec<Action> = Vec::new();
             for action in &actions {
                 let worked = match action {
-                    // R12: minimize a windowed app; when it has no window, close it.
                     Action::Minimize(pid) => {
-                        self.platform.minimize(*pid) || self.platform.kill(*pid)
+                        let session = procs
+                            .iter()
+                            .find(|p| p.pid == *pid)
+                            .map_or(SESSION_UNKNOWN, |p| p.session);
+                        self.minimize_or_close(*pid, session, mono)
                     }
                     Action::Kill(pid) => self.platform.kill(*pid),
                 };
@@ -543,6 +613,19 @@ impl<P: Platform> Engine<P> {
                     done.push(*action);
                 }
             }
+            // A queued minimize the plan no longer asks for (the block ended, the app was
+            // closed or exited) is dropped, so the desktop part never minimizes it late; a
+            // refusal is kept only while its pid still runs.
+            let wanted: BTreeSet<u32> = actions
+                .iter()
+                .filter_map(|a| match a {
+                    Action::Minimize(pid) => Some(*pid),
+                    Action::Kill(_) => None,
+                })
+                .collect();
+            self.minimize_queue.retain(|pid, _| wanted.contains(pid));
+            self.minimize_refused
+                .retain(|pid| procs.iter().any(|p| p.pid == *pid));
 
             let os = self.platform.os();
             self.update_recent(&procs, os);
@@ -1304,6 +1387,12 @@ mod tests {
         }
     }
 
+    /// A report from the real desktop app in session 1; the answer is the pids to minimize.
+    fn report(e: &mut Engine<FakePlatform>, pids: Vec<u32>, failed: Vec<u32>) -> Vec<u32> {
+        e.report_windows(pids, failed, &ui_caller(1))
+            .expect("the app's report is taken")
+    }
+
     fn sorted_kills(e: &Engine<FakePlatform>) -> Vec<u32> {
         let mut killed = e.platform.killed.clone();
         killed.sort_unstable();
@@ -1338,7 +1427,7 @@ mod tests {
 
         // A fresh report: Notion shows a window and closes; the windowless helper stays.
         e.platform.killed.clear();
-        e.report_windows(vec![7], &ui_caller(1))
+        e.report_windows(vec![7], Vec::new(), &ui_caller(1))
             .expect("the app's report is taken");
         assert_eq!(e.window_health(), (true, Some(0)));
         e.tick();
@@ -1391,7 +1480,7 @@ mod tests {
         ];
         for liar in &liars {
             assert_eq!(
-                e.report_windows(vec![8], liar),
+                e.report_windows(vec![8], Vec::new(), liar),
                 Err(ReportRefused::NotTheApp),
                 "{liar:?}"
             );
@@ -1403,7 +1492,7 @@ mod tests {
                 session,
             };
             assert_eq!(
-                e.report_windows(vec![8], &caller),
+                e.report_windows(vec![8], Vec::new(), &caller),
                 Err(ReportRefused::NoSession)
             );
         }
@@ -1414,7 +1503,13 @@ mod tests {
         assert_eq!(sorted_kills(&e), vec![7, 8]);
 
         // The pipe path: a refused report is an error answer.
-        let resp = crate::server::handle(&mut e, ipc::Request::ReportWindows { pids: vec![8] });
+        let resp = crate::server::handle(
+            &mut e,
+            ipc::Request::ReportWindows {
+                pids: vec![8],
+                minimize_failed: Vec::new(),
+            },
+        );
         assert!(matches!(resp, ipc::Response::Error { .. }), "{resp:?}");
 
         // The real app, spelled in another case and with forward slashes, is taken: the game
@@ -1423,7 +1518,7 @@ mod tests {
             path: Some(r"c:/program files/lockdown/LOCKDOWN.EXE".to_string()),
             session: Some(1),
         };
-        assert_eq!(e.report_windows(vec![7], &real), Ok(()));
+        assert_eq!(e.report_windows(vec![7], Vec::new(), &real), Ok(Vec::new()));
         e.platform.killed.clear();
         e.tick();
         assert_eq!(e.platform.killed, vec![7]);
@@ -1455,7 +1550,8 @@ mod tests {
         // Session 1 reports its explorer only: its helper (8) stays, its game (7) is not in
         // the report so it counts windowless and stays too, but session 2 has no report of
         // its own, so its helper (9) counts as an app and closes.
-        e.report_windows(vec![100], &ui_caller(1)).expect("taken");
+        e.report_windows(vec![100], Vec::new(), &ui_caller(1))
+            .expect("taken");
         e.platform.killed.clear();
         e.tick();
         assert_eq!(e.platform.killed, vec![9]);
@@ -1463,7 +1559,10 @@ mod tests {
         // An empty report is taken without error but changes nothing; once the last real
         // report is stale, session 1 fails closed although empty reports keep coming.
         e.platform.mono += WINDOW_REPORT_MAX_AGE_MS + 1;
-        assert_eq!(e.report_windows(Vec::new(), &ui_caller(1)), Ok(()));
+        assert_eq!(
+            e.report_windows(Vec::new(), Vec::new(), &ui_caller(1)),
+            Ok(Vec::new())
+        );
         e.platform.killed.clear();
         e.tick();
         assert_eq!(sorted_kills(&e), vec![7, 8, 9]);
@@ -1517,7 +1616,8 @@ mod tests {
                 r"C:\Program Files\Common Files\Vendor\SECOCL64.exe",
             ))],
         );
-        e.report_windows(vec![100], &ui_caller(1)).expect("taken");
+        e.report_windows(vec![100], Vec::new(), &ui_caller(1))
+            .expect("taken");
         e.tick();
         assert!(e.platform.killed.is_empty());
         e.platform.mono += WINDOW_REPORT_MAX_AGE_MS + 1;
@@ -1551,6 +1651,86 @@ mod tests {
 
         assert_eq!(e.platform.minimized, vec![1]);
         assert_eq!(e.platform.killed, vec![2]);
+    }
+
+    /// R12 addendum (22 Nov 2026, service finding 1): the Windows service runs in session 0
+    /// and cannot minimize the user's windows (EnumWindows there sees none), so the minimize
+    /// goes to the desktop part in the answer to its window report. The app is closed only
+    /// when nobody can minimize it: no fresh report, the desktop part found no window, or
+    /// the desktop part did not pick the minimize up in time.
+    #[test]
+    fn r12_minimize_goes_through_the_desktop_part_on_windows() {
+        let game = r"C:\Games\game.exe";
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(block_list("l1", &[game]));
+            st.schedules
+                .push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
+            st.settings.action = BlockAction::Minimize;
+            st.last_trusted = Some(T0);
+        });
+        let mut plat = FakePlatform::new(Os::Windows, BOOT1);
+        plat.procs = vec![proc(7, game)];
+        let (store, load) = open_store(&dir);
+        let mut e = Engine::new(plat, store, load, WIN_INSTALL);
+        e.use_window_reports();
+        anchor_now(&mut e, T0);
+
+        // No report: no desktop part runs to minimize, so the app closes (fail closed).
+        e.tick();
+        assert_eq!(e.platform.killed, vec![7]);
+        e.platform.killed.clear();
+
+        // A fresh report shows its window: the tick asks the desktop part, the session-0
+        // platform minimize is never used, and nothing is killed.
+        assert!(report(&mut e, vec![7], Vec::new()).is_empty());
+        e.tick();
+        assert!(e.platform.killed.is_empty());
+        assert!(e.platform.minimized.is_empty());
+        assert_eq!(report(&mut e, vec![7], Vec::new()), vec![7]);
+        // Taken once: the next report has nothing new until the next tick asks again.
+        assert!(report(&mut e, vec![7], Vec::new()).is_empty());
+        e.platform.mono += 1_000;
+        report(&mut e, vec![7], Vec::new());
+        e.tick();
+        assert!(e.platform.killed.is_empty());
+        assert_eq!(report(&mut e, vec![7], Vec::new()), vec![7]);
+
+        // The desktop part found no window for it: the next tick closes it.
+        report(&mut e, vec![7], vec![7]);
+        e.tick();
+        assert_eq!(e.platform.killed, vec![7]);
+        assert!(report(&mut e, vec![7], Vec::new()).is_empty());
+        e.platform.killed.clear();
+
+        // A new process (new pid) that nobody picks up within the handoff time closes, while
+        // the report itself is still fresh.
+        e.platform.procs = vec![proc(8, game)];
+        e.platform.mono += 1_000;
+        report(&mut e, vec![8], Vec::new());
+        e.tick();
+        assert!(e.platform.killed.is_empty());
+        e.platform.mono += MINIMIZE_HANDOFF_MS + 1;
+        e.tick();
+        assert_eq!(e.platform.killed, vec![8]);
+        e.platform.killed.clear();
+
+        // An app that is gone is never minimized late.
+        e.platform.mono += 1_000;
+        report(&mut e, vec![8], Vec::new());
+        e.tick();
+        e.platform.procs.clear();
+        e.tick();
+        assert!(report(&mut e, Vec::new(), Vec::new()).is_empty());
+
+        // A stale report closes again, even with a window in it.
+        e.platform.procs = vec![proc(9, game)];
+        report(&mut e, vec![9], Vec::new());
+        e.platform.mono += WINDOW_REPORT_MAX_AGE_MS + 1;
+        e.tick();
+        assert_eq!(e.platform.killed, vec![9]);
+        assert!(e.platform.minimized.is_empty());
     }
 
     /// R24: between checks the trusted time moves with the monotonic clock, never the PC clock.

@@ -177,6 +177,17 @@ The owner asked to edit a block and its list during the block or once it is sche
 - The window asks the R19 confirm first, because the change cannot be undone.
 - A dev build refuses any extension (R40), so a dev block never runs past 5 minutes.
 
+## 22 Nov 2026: the desktop part minimizes blocked apps on Windows (R12 addendum)
+
+A review found that the Minimize block action closed apps on the real Windows service. The service runs in session 0, where EnumWindows sees none of the user's windows. So its minimize found no window, and the engine closed the app. Unsaved work was lost, which Minimize exists to prevent. The tests passed only because the fake platform's minimize always worked.
+
+- Decision: the desktop part (the `--background` process in the user's session) minimizes. It already sends a window report every second. The service now answers that report with the pids to minimize. The desktop part minimizes their windows with `SW_FORCEMINIMIZE`, which does not wait for a hung app. A Store app is minimized through its ApplicationFrameHost frame.
+- Fail closed, as R12 says: the app closes when there is no fresh window report, when the desktop part found no window for it, or when the desktop part did not pick the minimize up within 3 seconds. 3 seconds is shorter than the 5-second report age, so a stopped desktop part never leaves an app open longer than before.
+- Wire format: `ReportWindows` gets `minimize_failed` with `#[serde(default)]`, so an older report still decodes. The answer stays `Ok` when there is nothing to minimize, so an older desktop part keeps working until a block asks it to minimize.
+- Linux is unchanged: the service has no window reports there and uses the platform minimize call.
+
+What changes if we choose otherwise: with the session-0 minimize, Minimize means Close on Windows. With a separate request that the desktop part polls, there would be a second connection and a second cadence for the same data.
+
 ## 22 Nov 2026: who may report windows, the start grace, and short paths (R45, R36, R43 addenda)
 
 Red-team findings: any local program could send the service an empty window report, so every app in Program Files counted as windowless and stayed open under an allow list. After every service start, the first report came 10 s or more later, and in that gap the service closed the protected windowless helpers the R45 addendum keeps open. An app started through an 8.3 short path did not match its allow entry and was closed.
@@ -187,3 +198,4 @@ Red-team findings: any local program could send the service an empty window repo
 - Decision: an empty report is ignored, not trusted. A real desktop always has the taskbar window. What changes if we choose otherwise: with explorer.exe dead and no window open, a session would keep the protected helpers open; with this choice it closes them after 5 s. That case is rare and short.
 - Decision: a 30 s start grace. In it, a session with no report yet counts only its protected-folder processes as windowless. Trade-off: for at most 30 s after a service start (boot, install, update, crash restart), a windowed app in a protected folder that the allow list does not name can stay open. The watchdog now starts the desktop part at once, so the first report normally comes in 1 to 3 s and ends the grace early. A user cannot restart the service during a block (R22, R36). What changes if we choose otherwise: without the grace, every start closes Defender helpers, WebView2 and similar helpers until the first report.
 - Decision: process paths are expanded with `GetLongPathNameW` (only a path with a `~` needs it). `GetFinalPathNameByHandleW` is not used: it opens the file by path at snapshot time, and a user can point a junction somewhere else after the program started, so a blocked program could look like an allowed one. A short name always names the same entry in the same folder.
+- With both: the minimize queue keeps each pid's session, and a report hands over only the pids of its own session. A minimize goes to the desktop part only while the pid's own session has a fresh report; otherwise the app closes.

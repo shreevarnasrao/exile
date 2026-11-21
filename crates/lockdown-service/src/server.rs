@@ -53,8 +53,12 @@ pub fn handle_from<P: Platform>(e: &mut Engine<P>, req: Request, caller: &Caller
         },
         Request::Change { change } => apply_change(e, change),
         Request::RestartApp { entry } => restart_app(e, entry),
-        Request::ReportWindows { pids } => match e.report_windows(pids, caller) {
-            Ok(()) => Response::Ok,
+        Request::ReportWindows {
+            pids,
+            minimize_failed,
+        } => match e.report_windows(pids, minimize_failed, caller) {
+            Ok(minimize) if minimize.is_empty() => Response::Ok,
+            Ok(minimize) => Response::Minimize { pids: minimize },
             Err(refused) => Response::Error {
                 message: refused.to_string(),
             },
@@ -348,6 +352,65 @@ mod tests {
         let (store, load) = open_store(tmp.path());
         let mut e = Engine::new(linux_platform(BOOT1, Vec::new()), store, load, INSTALL);
         assert_eq!(handle(&mut e, hello(PROTOCOL, "wrong")), Response::Ok);
+    }
+
+    /// R12 addendum (22 Nov 2026): the answer to a window report names the pids the desktop
+    /// part must minimize, and the next report's `minimize_failed` makes the service close
+    /// them. A report from a UI without the new field still decodes.
+    #[test]
+    fn r12_window_report_answers_the_pids_to_minimize() {
+        let old: Request =
+            lockdown_core::ipc::decode(r#"{"req":"report_windows","pids":[61]}"#).expect("decodes");
+        assert_eq!(
+            old,
+            Request::ReportWindows {
+                pids: vec![61],
+                minimize_failed: Vec::new()
+            }
+        );
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        let game = r"C:\Games\game.exe";
+        save_seed(&dir, |st| {
+            st.lists.push(testutil::block_list("l1", &[game]));
+            st.schedules
+                .push(testutil::at_schedule("s1", "l1", T0, T0 + 30 * MIN));
+            st.settings.action = lockdown_core::model::BlockAction::Minimize;
+            st.last_trusted = Some(T0);
+        });
+        let mut plat = testutil::FakePlatform::new(Os::Windows, BOOT1);
+        plat.procs = vec![proc(61, game)];
+        let (store, load) = open_store(&dir);
+        let install = r"C:\Program Files\Lockdown";
+        let mut e = Engine::new(plat, store, load, install);
+        e.use_window_reports();
+        anchor_now(&mut e, T0);
+        // The real desktop app in session 1 (R45 addendum: only it may report).
+        let app = Caller {
+            path: Some(format!(r"{install}\lockdown.exe")),
+            session: Some(1),
+        };
+        let report = |failed: Vec<u32>| Request::ReportWindows {
+            pids: vec![61],
+            minimize_failed: failed,
+        };
+        let handle = |e: &mut Engine<testutil::FakePlatform>, req| handle_from(e, req, &app);
+
+        assert_eq!(handle(&mut e, report(Vec::new())), Response::Ok);
+        e.tick();
+        assert!(e.platform.killed.is_empty());
+        assert_eq!(
+            handle(&mut e, report(Vec::new())),
+            Response::Minimize { pids: vec![61] }
+        );
+        assert_eq!(
+            lockdown_core::ipc::encode(&Response::Minimize { pids: vec![61] }),
+            "{\"res\":\"minimize\",\"pids\":[61]}\n"
+        );
+
+        assert_eq!(handle(&mut e, report(vec![61])), Response::Ok);
+        e.tick();
+        assert_eq!(e.platform.killed, vec![61]);
     }
 
     /// R8, R52 (UX3 finding): an Until-restart schedule sent with an empty or foreign boot id
