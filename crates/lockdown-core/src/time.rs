@@ -1,6 +1,7 @@
 //! Trusted time (R23 to R27). The core never reads a clock. The service passes samples in.
 
-use crate::model::Millis;
+use crate::model::{EndRule, Millis, Schedule};
+use crate::schedule;
 use serde::{Deserialize, Serialize};
 
 /// One answer from a time source, taken at monotonic time `mono`.
@@ -114,6 +115,32 @@ pub fn now(
         }
     }
     Some(t)
+}
+
+/// The offline lower bound (R26, R27 addendum of 21 Nov 2026): `saved` (the sealed
+/// `last_trusted`, itself never later than the real time) plus the awake time counted since it
+/// was set, read at `awake_saved` and `awake_now` on the same awake clock of this process. The
+/// awake clock never counts sleep and a user cannot set it, so the sum is never later than the
+/// real time. 0.1 % (rounded up) comes off the count for clock-rate error. `None` when nothing
+/// is saved or the readings are bad (negative, or the clock went back): then nothing ends early.
+pub fn lower_bound(
+    saved: Option<Millis>,
+    awake_saved: Millis,
+    awake_now: Millis,
+) -> Option<Millis> {
+    let saved = saved?;
+    if awake_saved < 0 || awake_now < awake_saved {
+        return None;
+    }
+    let delta = awake_now - awake_saved;
+    saved.checked_add(delta - delta / 1000 - i64::from(delta % 1000 != 0))
+}
+
+/// True when `bound`, a lower bound of the real time, proves that a timed block is over: its
+/// last occurrence ended at or before `bound`. Only `At` ends count; an until-restart block
+/// (R8) keeps its boot rule. With no bound nothing is proved (R26, R27).
+pub fn ended_by(s: &Schedule, bound: Option<Millis>, boot_id: &str) -> bool {
+    matches!(s.end, EndRule::At { .. }) && bound.is_some_and(|b| schedule::has_ended(s, b, boot_id))
 }
 
 /// Read one 32.32 fixed point NTP timestamp as UTC ms.

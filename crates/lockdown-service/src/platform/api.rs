@@ -21,6 +21,10 @@ pub trait Platform {
     /// Milliseconds since boot, including sleep and hibernate (Windows GetTickCount64 / QueryInterruptTime;
     /// Linux CLOCK_BOOTTIME). Not the PC clock (R24).
     fn mono_ms(&self) -> i64;
+    /// Milliseconds the machine has been awake, for the offline lower bound (R26, R27 addendum).
+    /// It never counts sleep or hibernate and a normal user cannot set or speed it, so it never
+    /// runs ahead of the real time. Windows QueryUnbiasedInterruptTime; Linux CLOCK_MONOTONIC.
+    fn awake_ms(&self) -> i64;
     /// Changes on every real restart, not on sleep or hibernate or Fast Startup resume (R8).
     /// Windows: HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters\BootId.
     /// Linux: /proc/sys/kernel/random/boot_id.

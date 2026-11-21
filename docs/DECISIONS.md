@@ -143,3 +143,16 @@ An allow list closed Windows background processes, logged closes that never happ
 - The Windows folder comes from `GetSystemWindowsDirectoryW` once at start. `model::DEFAULT_WINDOWS_DIR` is only the fallback for tests and for a failed read.
 - Store apps match without the version (R43 addendum). Only Windows writes `Program Files\WindowsApps`, so the RT1-11 hash rule for user-writable files does not apply there.
 - The client times out after 3 s (`lockdown_client::IO_TIMEOUT`). A request that takes longer (a big file hashed for a new block entry) can call `Client::set_timeout`.
+
+## 21 Nov 2026: the awake clock for the offline lower bound (R26, R27 addendum)
+
+The offline lower bound counts awake time only. The clock must never run ahead of the real time, and a normal user must not be able to set it.
+
+- Windows: `QueryUnbiasedInterruptTime`. It does not count sleep or hibernate. `GetTickCount64` counts sleep, but Windows measures the sleep with the RTC, and the RTC can be set in the firmware while the machine sleeps or hibernates. So `GetTickCount64` could run fast, and it is not used for the bound.
+- Linux: `CLOCK_MONOTONIC`. It does not count suspend. `CLOCK_BOOTTIME` adds the suspend time, which the kernel reads from the RTC, so it is not used for the bound. Only root can slew `CLOCK_MONOTONIC`, and root is out of scope.
+- 0.1 % of each counted span comes off (rounded up), so clock-rate error cannot push the bound ahead of the real time.
+- The bound is saved in the existing sealed `last_trusted`, not in a new state field. Reason: `State` is built field by field in the UI crate and in shared tests, so a new field would break those builds. `last_trusted` is still never later than the real time, so its floor role (R27) holds.
+- The count starts when the service starts in each boot. The time before that is not counted. Reason: a boot id that changed while the clock did not reset would otherwise count the same time twice.
+
+What changes if we choose otherwise: with `GetTickCount64` or `CLOCK_BOOTTIME`, a user who sets the firmware clock forward during sleep could end a block early. With the uptime before the service start, the bound could count the same time twice.
+

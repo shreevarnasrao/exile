@@ -62,6 +62,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_TERMINATE, PROCESS_VM_READ,
 };
+use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
 use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetWindowLongPtrW, GetWindowTextLengthW,
@@ -756,6 +757,17 @@ impl Platform for WinPlatform {
 
     fn mono_ms(&self) -> i64 {
         (unsafe { GetTickCount64() }) as i64
+    }
+
+    fn awake_ms(&self) -> i64 {
+        // Not GetTickCount64: it adds the sleep time, which Windows measures with the RTC, and
+        // the RTC can be set in the firmware while the machine sleeps or hibernates.
+        let mut ticks: u64 = 0;
+        // SAFETY: QueryUnbiasedInterruptTime writes one u64 into our stack variable.
+        if unsafe { QueryUnbiasedInterruptTime(&mut ticks) } == 0 {
+            return 0;
+        }
+        (ticks / 10_000) as i64
     }
 
     fn boot_id(&self) -> String {

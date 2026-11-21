@@ -621,6 +621,11 @@ impl Platform for LinuxPlatform {
         }
     }
 
+    fn awake_ms(&self) -> i64 {
+        // Not CLOCK_BOOTTIME: it adds the suspend time, which the kernel reads from the RTC.
+        clock_ms(libc::CLOCK_MONOTONIC)
+    }
+
     fn boot_id(&self) -> String {
         fs::read_to_string(BOOT_ID)
             .unwrap_or_default()
