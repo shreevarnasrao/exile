@@ -1,10 +1,17 @@
 //! System processes that are never blocked (R45). Admin and kill tools are NOT here.
 
-use crate::model::{Os, ProcessInfo};
+use crate::matching::{is_script_host, win_roots};
+use crate::model::{Os, ProcessInfo, DEFAULT_WINDOWS_DIR, SESSION_UNKNOWN};
 
-/// `install_dir` is Lockdown's own install folder; its files are exempt.
+/// [`is_system_exempt_in`] with the stock Windows folder.
 pub fn is_system_exempt(p: &ProcessInfo, os: Os, install_dir: &str) -> bool {
-    if p.session == 0 {
+    is_system_exempt_in(p, os, install_dir, DEFAULT_WINDOWS_DIR)
+}
+
+/// `install_dir` is Lockdown's own install folder; its files are exempt. `windows_dir` is the
+/// real Windows folder the platform read (unused on Linux).
+pub fn is_system_exempt_in(p: &ProcessInfo, os: Os, install_dir: &str, windows_dir: &str) -> bool {
+    if p.session == 0 || !is_enforceable(p, os) {
         return true;
     }
     match os {
@@ -14,16 +21,23 @@ pub fn is_system_exempt(p: &ProcessInfo, os: Os, install_dir: &str) -> bool {
             if under_dir(&path, &dir, '\\') {
                 return true;
             }
-            if WINDOWS_EXACT.contains(&path.as_str()) {
+            let windows = win_roots(windows_dir).windows;
+            let Some(in_windows) = path
+                .strip_prefix(windows.as_str())
+                .and_then(|r| r.strip_prefix('\\'))
+            else {
+                return false;
+            };
+            if WINDOWS_EXACT.contains(&in_windows) {
                 return true;
             }
-            if let Some(rest) = path.strip_prefix(WINDOWS_SYSTEM32_ROOT) {
+            if let Some(rest) = in_windows.strip_prefix("system32\\") {
                 if WINDOWS_SYSTEM32.contains(&rest) {
                     return true;
                 }
             }
-            under_dir(&path, WINDOWS_SYSTEMAPP_ROOT, '\\')
-                && WINDOWS_SYSTEMAPP.contains(&file_name_of(&path))
+            under_dir(in_windows, "systemapps", '\\')
+                && WINDOWS_SYSTEMAPP.contains(&file_name_of(in_windows))
         }
         Os::Linux => {
             if under_dir(&p.path, install_dir, '/') {
@@ -38,6 +52,84 @@ pub fn is_system_exempt(p: &ProcessInfo, os: Os, install_dir: &str) -> bool {
             }
         }
     }
+}
+
+/// R45 addendum (21 Nov 2026): a process the platform cannot act on or could not read is not
+/// enforced: pid 0 (the idle process, "[System Process]") and pid 4 (the kernel, "System") on
+/// Windows, a process with no image path, and a process whose session lookup failed
+/// ([`SESSION_UNKNOWN`]). The kill call refuses pid 0 and 4, and a process whose path or
+/// session Windows does not give cannot be opened for a kill either, so blocking one only
+/// filled "Recently blocked" with closes that never happened.
+pub fn is_enforceable(p: &ProcessInfo, os: Os) -> bool {
+    if p.path.is_empty() || p.session == SESSION_UNKNOWN {
+        return false;
+    }
+    !(os == Os::Windows && (p.pid == 0 || p.pid == 4))
+}
+
+/// R45 addendum (21 Nov 2026), allow lists only: on Windows, a process with no visible window
+/// whose image lives in a protected folder is a background part of Windows or of an installed
+/// program (SECOCL64.exe, DefenderSessionHelper.exe, msedgewebview2.exe), not an app the user
+/// opened, so an allow list does not close it. Protected folders: the Windows folder (minus
+/// the subfolders a normal user can write, such as `Temp` and `Tasks`), Program Files,
+/// Program Files (x86), ProgramData\Microsoft\Windows Defender, and WindowsApps (inside
+/// Program Files), all on the drive of the Windows folder. A process with a window, any
+/// process elsewhere (AppData, Downloads, Desktop, another drive), a script host, and the
+/// admin, kill and settings tools stay enforced. On Linux there is no window data, so the
+/// rule never applies there. The policy still blocks such a process when it belongs to a
+/// blocked app (R30): see `policy::decide_all`.
+pub fn is_windowless_background(
+    p: &ProcessInfo,
+    os: Os,
+    windows_dir: &str,
+    host_hashes: &[String],
+) -> bool {
+    if os != Os::Windows || p.has_window {
+        return false;
+    }
+    if is_script_host(p, os, host_hashes)
+        || is_task_manager(p, os)
+        || is_settings_app(p, os)
+        || WINDOWS_ADMIN_TOOLS
+            .iter()
+            .any(|t| match_name(p).eq_ignore_ascii_case(t))
+    {
+        return false;
+    }
+    in_protected_folder_windows(&p.path, windows_dir)
+}
+
+/// True when `path` lies in a Windows protected folder (see [`is_windowless_background`]).
+/// A path with an empty, `.` or `..` part never counts, so a crafted path cannot climb out.
+fn in_protected_folder_windows(path: &str, windows_dir: &str) -> bool {
+    let path = path.to_lowercase().replace('/', "\\");
+    let roots = win_roots(windows_dir);
+    if roots.drive.is_empty() {
+        return false;
+    }
+    let Some(rest) = path
+        .strip_prefix(roots.drive.as_str())
+        .and_then(|r| r.strip_prefix('\\'))
+    else {
+        return false;
+    };
+    if rest
+        .split('\\')
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return false;
+    }
+    if let Some(in_windows) = path
+        .strip_prefix(roots.windows.as_str())
+        .and_then(|r| r.strip_prefix('\\'))
+    {
+        return !WINDOWS_USER_WRITABLE
+            .iter()
+            .any(|d| under_dir(in_windows, d, '\\'));
+    }
+    PROTECTED_ON_SYSTEM_DRIVE
+        .iter()
+        .any(|d| under_dir(rest, d, '\\'))
 }
 
 /// Task Manager and kill tools that `block_task_manager` covers (R10).
@@ -66,13 +158,65 @@ pub fn is_settings_app(p: &ProcessInfo, os: Os) -> bool {
     }
 }
 
-const WINDOWS_SYSTEM32_ROOT: &str = "c:\\windows\\system32\\";
-const WINDOWS_SYSTEMAPP_ROOT: &str = "c:\\windows\\systemapps";
+/// Lower-case paths relative to the Windows folder, exempt wherever they run.
+const WINDOWS_EXACT: &[&str] = &["explorer.exe"];
 
-/// Exact lower-case `\` paths exempt wherever they run.
-const WINDOWS_EXACT: &[&str] = &["c:\\windows\\explorer.exe"];
+/// Folders on the system drive (relative, lower case) whose files a normal user cannot write.
+const PROTECTED_ON_SYSTEM_DRIVE: &[&str] = &[
+    "program files",
+    "program files (x86)",
+    "programdata\\microsoft\\windows defender",
+];
 
-/// Lower-case names relative to `c:\windows\system32\`; one entry (`wbem\`) is a subfolder.
+/// Subfolders of the Windows folder (relative, lower case) that a normal user can create
+/// files in on a stock install; a file there is never "protected".
+const WINDOWS_USER_WRITABLE: &[&str] = &[
+    "temp",
+    "tasks",
+    "tracing",
+    "debug",
+    "pla",
+    "registration\\crmlog",
+    "system32\\tasks",
+    "system32\\tasks_migrated",
+    "system32\\spool",
+    "system32\\microsoft\\crypto",
+    "system32\\com\\dmp",
+    "system32\\fxstmp",
+    "system32\\logfiles",
+    "syswow64\\tasks",
+    "syswow64\\com\\dmp",
+    "syswow64\\fxstmp",
+];
+
+/// Admin tools that stay enforced under an allow list even without a window (DECISIONS.md,
+/// 19 Nov 2026: admin and kill tools are not exempt). Script hosts, the R10 kill tools and the
+/// R11 settings apps are checked by their own matchers.
+const WINDOWS_ADMIN_TOOLS: &[&str] = &[
+    "sc.exe",
+    "reg.exe",
+    "net.exe",
+    "net1.exe",
+    "netsh.exe",
+    "schtasks.exe",
+    "at.exe",
+    "bcdedit.exe",
+    "icacls.exe",
+    "takeown.exe",
+    "runas.exe",
+    "rundll32.exe",
+    "regsvr32.exe",
+    "mshta.exe",
+    "msiexec.exe",
+    "powershell_ise.exe",
+    "w32tm.exe",
+    "tzutil.exe",
+    "shutdown.exe",
+    "bash.exe",
+    "wsl.exe",
+];
+
+/// Lower-case names relative to `<Windows>\system32\`; one entry (`wbem\`) is a subfolder.
 const WINDOWS_SYSTEM32: &[&str] = &[
     "dwm.exe",
     "csrss.exe",
@@ -102,14 +246,18 @@ const WINDOWS_SYSTEM32: &[&str] = &[
     "searchindexer.exe",
     "searchprotocolhost.exe",
     "searchfilterhost.exe",
+    // Windows 11 24H2 Quick Settings and the notification flyouts (21 Nov 2026).
+    "shellhost.exe",
     "wbem\\wmiprvse.exe",
 ];
 
-/// Under `c:\windows\systemapps\` (they sit in per-package folders), exempt by file name.
+/// Under `<Windows>\SystemApps\` (they sit in per-package folders), exempt by file name.
 const WINDOWS_SYSTEMAPP: &[&str] = &[
     "startmenuexperiencehost.exe",
     "shellexperiencehost.exe",
     "searchhost.exe",
+    // Windows 10 search (Microsoft.Windows.Search_cw5n1h2txyewy), 21 Nov 2026.
+    "searchapp.exe",
     "textinputhost.exe",
     "lockapp.exe",
 ];

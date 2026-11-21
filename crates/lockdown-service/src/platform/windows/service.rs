@@ -359,6 +359,9 @@ impl Drop for WorkerDone {
 /// accepted controls each tick — Stop only when the machine is not locked (R22).
 fn tick_loop(engine: EngineRef, stop: Arc<AtomicBool>, status: Option<ServiceStatusHandle>) {
     let mut own_exe = ExeWatch::new();
+    // Fix 7: the snapshot runs on this thread's own platform with the engine lock free, so
+    // a pipe request never waits for a snapshot (the window froze while it did).
+    let mut snapper = WinPlatform::new();
     loop {
         if stop.load(Ordering::SeqCst) {
             return;
@@ -370,16 +373,15 @@ fn tick_loop(engine: EngineRef, stop: Arc<AtomicBool>, status: Option<ServiceSta
             eprintln!("[lockdownd] a new lockdownd.exe is installed; restarting into it");
             std::process::exit(3);
         }
-        let (events, controls) = {
-            let mut guard = lock_engine(&engine);
-            let events = guard.tick();
+        let events = crate::engine::tick_unlocked(&engine, &mut snapper);
+        let controls = {
+            let guard = lock_engine(&engine);
             let boot = guard.platform.boot_id();
-            let controls = if lock::is_locked(&guard.state, guard.trusted_now(), &boot) {
+            if lock::is_locked(&guard.state, guard.trusted_now(), &boot) {
                 ServiceControlAccept::SHUTDOWN
             } else {
                 ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
-            };
-            (events, controls)
+            }
         };
         for event in &events {
             log_event(event);
@@ -512,28 +514,28 @@ fn pipe_loop(engine: EngineRef, stop: Arc<AtomicBool>, token: String, pipe_name:
 /// running there. Never in session 0; skipped when no user is logged on.
 fn watchdog_loop(engine: EngineRef, stop: Arc<AtomicBool>, install: PathBuf) {
     let folder = install.to_string_lossy().into_owned();
+    // Fix 7: the watchdog's snapshot runs on its own platform with the engine lock free, and
+    // reads no command-line files (it only needs names, paths and sessions).
+    let mut snapper = WinPlatform::new();
+    snapper.set_arg_files(false, &[], false);
     loop {
         rest(&stop, WATCHDOG_MS);
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let start_in = {
-            let mut guard = lock_engine(&engine);
-            if !any_schedule_alive(&guard) {
-                continue;
-            }
-            let session = unsafe { WTSGetActiveConsoleSessionId() };
-            if session == 0 || session == u32::MAX {
-                continue; // session 0 never gets a UI (R36)
-            }
-            let running = guard.platform.snapshot().iter().any(|p| {
-                p.name.eq_ignore_ascii_case(UI_EXE)
-                    && path_in_folder(&p.path, &folder)
-                    && p.session == session
-            });
-            (!running).then_some(session)
-        };
-        if let Some(session) = start_in {
+        if !any_schedule_alive(&lock_engine(&engine)) {
+            continue;
+        }
+        let session = unsafe { WTSGetActiveConsoleSessionId() };
+        if session == 0 || session == u32::MAX {
+            continue; // session 0 never gets a UI (R36)
+        }
+        let running = snapper.snapshot().iter().any(|p| {
+            p.name.eq_ignore_ascii_case(UI_EXE)
+                && path_in_folder(&p.path, &folder)
+                && p.session == session
+        });
+        if !running {
             start_ui(&install, session);
         }
     }

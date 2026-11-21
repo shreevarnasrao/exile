@@ -7,6 +7,7 @@
 
 use std::fmt;
 use std::io::{Read, Write};
+use std::time::Duration;
 
 use lockdown_core::ipc::{self, Request, Response};
 use lockdown_core::model::AppEntry;
@@ -15,11 +16,21 @@ use sha2::{Digest, Sha256};
 /// 1 MiB. A longer reply line is refused before it is read in full (R34).
 pub const MAX_LINE: usize = 1 << 20;
 
+/// Fix 7 (21 Nov 2026): how long a connect, one write or one read may wait for the service.
+/// Before, a service that did not answer froze the caller for ever.
+pub const IO_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The text of [`ClientError::Timeout`]; the window shows it like any other pipe error.
+pub const NO_ANSWER_TEXT: &str = "The Lockdown service does not answer";
+
 #[derive(Debug)]
 pub enum ClientError {
     Io(std::io::Error),
     /// The reply broke the protocol: not UTF-8, bad JSON, not `Ok` at hello, or over 1 MiB.
     Protocol(String),
+    /// The service did not accept the connection, take the request, or reply within
+    /// [`IO_TIMEOUT`] (fix 7).
+    Timeout,
 }
 
 impl fmt::Display for ClientError {
@@ -27,6 +38,7 @@ impl fmt::Display for ClientError {
         match self {
             ClientError::Io(e) => write!(f, "{e}"),
             ClientError::Protocol(m) => write!(f, "{m}"),
+            ClientError::Timeout => write!(f, "{NO_ANSWER_TEXT}"),
         }
     }
 }
@@ -35,14 +47,19 @@ impl std::error::Error for ClientError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             ClientError::Io(e) => Some(e),
-            ClientError::Protocol(_) => None,
+            ClientError::Protocol(_) | ClientError::Timeout => None,
         }
     }
 }
 
 impl From<std::io::Error> for ClientError {
+    /// A timed-out read, write or connect is [`ClientError::Timeout`] (a Unix socket read past
+    /// its timeout reports `WouldBlock`); every other I/O error stays `Io`.
     fn from(e: std::io::Error) -> Self {
-        ClientError::Io(e)
+        match e.kind() {
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => ClientError::Timeout,
+            _ => ClientError::Io(e),
+        }
     }
 }
 
@@ -51,7 +68,7 @@ enum Conn {
     #[cfg(unix)]
     Unix(std::os::unix::net::UnixStream),
     #[cfg(windows)]
-    Pipe(std::fs::File),
+    Pipe(pipe::Pipe),
 }
 
 impl Read for Conn {
@@ -60,7 +77,7 @@ impl Read for Conn {
             #[cfg(unix)]
             Conn::Unix(s) => s.read(buf),
             #[cfg(windows)]
-            Conn::Pipe(f) => f.read(buf),
+            Conn::Pipe(p) => p.read(buf),
         }
     }
 }
@@ -71,7 +88,7 @@ impl Write for Conn {
             #[cfg(unix)]
             Conn::Unix(s) => s.write(buf),
             #[cfg(windows)]
-            Conn::Pipe(f) => f.write(buf),
+            Conn::Pipe(p) => p.write(buf),
         }
     }
 
@@ -80,54 +97,239 @@ impl Write for Conn {
             #[cfg(unix)]
             Conn::Unix(s) => s.flush(),
             #[cfg(windows)]
-            Conn::Pipe(f) => f.flush(),
+            Conn::Pipe(_) => Ok(()),
+        }
+    }
+}
+
+impl Conn {
+    fn set_timeout(&mut self, timeout: Duration) -> std::io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Conn::Unix(s) => {
+                s.set_read_timeout(Some(timeout))?;
+                s.set_write_timeout(Some(timeout))
+            }
+            #[cfg(windows)]
+            Conn::Pipe(p) => {
+                p.set_timeout(timeout);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The Windows pipe with timeouts (fix 7): opened for overlapped I/O, every read and write
+/// waits on its event for at most the timeout, then cancels and reports `TimedOut`.
+#[cfg(windows)]
+mod pipe {
+    use std::io;
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_BUSY, FALSE,
+        HANDLE, INVALID_HANDLE_VALUE, TRUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ,
+        FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Pipes::{
+        SetNamedPipeHandleState, WaitNamedPipeW, PIPE_READMODE_BYTE,
+    };
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+    pub struct Pipe {
+        handle: HANDLE,
+        event: HANDLE,
+        timeout_ms: u32,
+    }
+
+    // SAFETY: the two handles are owned by this value alone and closed once in Drop; Windows
+    // handles may be used from any thread, so the client can move to a worker thread.
+    unsafe impl Send for Pipe {}
+
+    impl Drop for Pipe {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.event);
+                CloseHandle(self.handle);
+            }
+        }
+    }
+
+    fn millis(d: Duration) -> u32 {
+        d.as_millis().clamp(1, u128::from(u32::MAX - 1)) as u32
+    }
+
+    impl Pipe {
+        /// Open `path`. A busy pipe (every instance taken) is waited for until `timeout`.
+        pub fn open(path: &str, timeout: Duration) -> io::Result<Pipe> {
+            let mut wide: Vec<u16> = path.encode_utf16().collect();
+            wide.push(0);
+            let deadline = Instant::now() + timeout;
+            let handle = loop {
+                // Read and write data, existing only: the pipe is already there (R34). Share
+                // mode 0 keeps the pipe to one client; no security attributes are given.
+                // Exactly these rights, never GENERIC_WRITE: that carries
+                // FILE_CREATE_PIPE_INSTANCE (0x4), which the pipe's data-only user ACE (R34,
+                // RT5W-02) no longer grants, so asking for it would fail the open for an
+                // un-elevated UI. Overlapped, so every read and write can time out (fix 7).
+                let handle = unsafe {
+                    CreateFileW(
+                        wide.as_ptr(),
+                        FILE_GENERIC_READ | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES,
+                        0,
+                        std::ptr::null(),
+                        OPEN_EXISTING,
+                        FILE_FLAG_OVERLAPPED,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if handle != INVALID_HANDLE_VALUE {
+                    break handle;
+                }
+                let err = unsafe { GetLastError() };
+                if err != ERROR_PIPE_BUSY {
+                    return Err(io::Error::from_raw_os_error(err as i32));
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "the pipe is busy"));
+                }
+                // Wait for a free instance; then try the open again (another client may win).
+                unsafe { WaitNamedPipeW(wide.as_ptr(), millis(left)) };
+            };
+            let event = unsafe { CreateEventW(std::ptr::null(), TRUE, FALSE, std::ptr::null()) };
+            if event.is_null() {
+                let err = io::Error::last_os_error();
+                unsafe { CloseHandle(handle) };
+                return Err(err);
+            }
+            let pipe = Pipe {
+                handle,
+                event,
+                timeout_ms: millis(timeout),
+            };
+            // Byte mode: the client reads one JSON object per line, never a message block.
+            let mode = PIPE_READMODE_BYTE;
+            if unsafe {
+                SetNamedPipeHandleState(handle, &mode, std::ptr::null(), std::ptr::null())
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(pipe)
+        }
+
+        pub fn set_timeout(&mut self, timeout: Duration) {
+            self.timeout_ms = millis(timeout);
+        }
+
+        /// Wait for the overlapped call that `started` began, at most the timeout. On a
+        /// timeout the call is cancelled and waited out, so `ov` and the buffer are free
+        /// again when this returns.
+        fn finish(&mut self, started: i32, ov: &mut OVERLAPPED) -> io::Result<usize> {
+            if started == FALSE {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_BROKEN_PIPE {
+                    return Ok(0); // the service closed its end: end of stream
+                }
+                if err != ERROR_IO_PENDING {
+                    return Err(io::Error::from_raw_os_error(err as i32));
+                }
+            }
+            let mut n: u32 = 0;
+            let waited = unsafe { WaitForSingleObject(self.event, self.timeout_ms) };
+            if waited == WAIT_TIMEOUT {
+                unsafe {
+                    CancelIoEx(self.handle, ov);
+                    GetOverlappedResult(self.handle, ov, &mut n, TRUE);
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the service did not answer in time",
+                ));
+            }
+            if waited != WAIT_OBJECT_0 {
+                let err = io::Error::last_os_error();
+                unsafe {
+                    CancelIoEx(self.handle, ov);
+                    GetOverlappedResult(self.handle, ov, &mut n, TRUE);
+                }
+                return Err(err);
+            }
+            if unsafe { GetOverlappedResult(self.handle, ov, &mut n, FALSE) } == FALSE {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_BROKEN_PIPE {
+                    return Ok(0);
+                }
+                return Err(io::Error::from_raw_os_error(err as i32));
+            }
+            Ok(n as usize)
+        }
+
+        fn overlapped(&self) -> OVERLAPPED {
+            let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+            ov.hEvent = self.event;
+            ov
+        }
+
+        pub fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let len = buf.len().min(u32::MAX as usize) as u32;
+            let mut ov = self.overlapped();
+            let started = unsafe {
+                ReadFile(
+                    self.handle,
+                    buf.as_mut_ptr(),
+                    len,
+                    std::ptr::null_mut(),
+                    &mut ov,
+                )
+            };
+            self.finish(started, &mut ov)
+        }
+
+        pub fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let len = buf.len().min(u32::MAX as usize) as u32;
+            let mut ov = self.overlapped();
+            let started = unsafe {
+                WriteFile(self.handle, buf.as_ptr(), len, std::ptr::null_mut(), &mut ov)
+            };
+            match self.finish(started, &mut ov)? {
+                0 if !buf.is_empty() => Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "the service closed the pipe",
+                )),
+                n => Ok(n),
+            }
         }
     }
 }
 
 #[cfg(windows)]
-fn open_path(path: &str) -> std::io::Result<Conn> {
-    unsafe {
-        use std::os::windows::io::FromRawHandle as _;
-        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-        use windows_sys::Win32::Storage::FileSystem::{
-            CreateFileW, FILE_GENERIC_READ, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, OPEN_EXISTING,
-        };
-        use windows_sys::Win32::System::Pipes::{SetNamedPipeHandleState, PIPE_READMODE_BYTE};
-
-        let mut wide: Vec<u16> = path.encode_utf16().collect();
-        wide.push(0);
-        // Read and write data, existing only: the pipe is already there (R34). Share mode 0
-        // keeps the pipe to one client; no security attributes are given. Exactly these
-        // rights, never GENERIC_WRITE: that carries FILE_CREATE_PIPE_INSTANCE (0x4), which
-        // the pipe's data-only user ACE (R34, RT5W-02) no longer grants, so asking for it
-        // would fail the open for an un-elevated UI.
-        let handle = CreateFileW(
-            wide.as_ptr(),
-            FILE_GENERIC_READ | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES,
-            0,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            0,
-            std::ptr::null_mut(),
-        );
-        if handle == INVALID_HANDLE_VALUE {
-            return Err(std::io::Error::last_os_error());
-        }
-        // Byte mode: the client reads one JSON object per line, never a message-mode block.
-        let mode = PIPE_READMODE_BYTE;
-        if SetNamedPipeHandleState(handle, &mode, std::ptr::null(), std::ptr::null()) == 0 {
-            let err = std::io::Error::last_os_error();
-            CloseHandle(handle);
-            return Err(err);
-        }
-        Ok(Conn::Pipe(std::fs::File::from_raw_handle(handle)))
-    }
+fn open_path(path: &str, timeout: Duration) -> std::io::Result<Conn> {
+    Ok(Conn::Pipe(pipe::Pipe::open(path, timeout)?))
 }
 
+/// Connect with a timeout (fix 7): std has no connect timeout for a Unix stream, so the
+/// connect runs on a helper thread; a connect that outlives the timeout ends on its own.
 #[cfg(not(windows))]
-fn open_path(path: &str) -> std::io::Result<Conn> {
-    Ok(Conn::Unix(std::os::unix::net::UnixStream::connect(path)?))
+fn open_path(path: &str, timeout: Duration) -> std::io::Result<Conn> {
+    use std::os::unix::net::UnixStream;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let target = path.to_string();
+    std::thread::spawn(move || {
+        let _ = tx.send(UnixStream::connect(target));
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(stream) => Ok(Conn::Unix(stream?)),
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "the service did not accept the connection in time",
+        )),
+    }
 }
 
 pub struct Client {
@@ -136,7 +338,8 @@ pub struct Client {
 
 impl Client {
     /// Connect to `ipc::LINUX_SOCKET` (Linux) or `ipc::WINDOWS_PIPE` (Windows), send `Hello`
-    /// with `ipc::PROTOCOL`, and read `Response::Ok` before any other call.
+    /// with `ipc::PROTOCOL`, and read `Response::Ok` before any other call. Every step waits
+    /// at most [`IO_TIMEOUT`].
     pub fn connect(token: &str) -> Result<Client, ClientError> {
         #[cfg(windows)]
         {
@@ -150,8 +353,19 @@ impl Client {
 
     /// Like `connect`, but on a path of the caller's choice, for tests.
     pub fn connect_at(path: &str, token: &str) -> Result<Client, ClientError> {
+        Client::connect_at_with_timeout(path, token, IO_TIMEOUT)
+    }
+
+    /// Like `connect_at`, with the connect, write and read timeout of the caller's choice.
+    pub fn connect_at_with_timeout(
+        path: &str,
+        token: &str,
+        timeout: Duration,
+    ) -> Result<Client, ClientError> {
+        let mut conn = open_path(path, timeout)?;
+        conn.set_timeout(timeout)?;
         let mut client = Client {
-            conn: std::io::BufReader::new(open_path(path)?),
+            conn: std::io::BufReader::new(conn),
         };
         client.send(&Request::Hello {
             protocol: ipc::PROTOCOL,
@@ -166,6 +380,13 @@ impl Client {
                 "hello was answered {other:?}, expected ok"
             ))),
         }
+    }
+
+    /// Change the write and read timeout of this connection (default [`IO_TIMEOUT`]), for a
+    /// request the caller knows takes longer.
+    pub fn set_timeout(&mut self, timeout: Duration) -> Result<(), ClientError> {
+        self.conn.get_mut().set_timeout(timeout)?;
+        Ok(())
     }
 
     /// Send one request, read one reply.
@@ -195,7 +416,7 @@ impl Client {
             let b = match self.conn.read(&mut byte) {
                 Ok(0) => break,
                 Ok(_) => byte[0],
-                Err(e) => return Err(ClientError::Io(e)),
+                Err(e) => return Err(ClientError::from(e)),
             };
             if b == b'\n' {
                 break;

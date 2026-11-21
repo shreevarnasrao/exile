@@ -3,7 +3,30 @@
 //! they run from their command line (RT1-02). The ELF loader is a host (RT2-01), and
 //! a renamed host is still one through its PE name or its hash (RT2-03).
 
-use crate::model::{AppEntry, Os, ProcessInfo};
+use crate::model::{AppEntry, Os, ProcessInfo, DEFAULT_WINDOWS_DIR};
+
+/// The Windows folder and the system drive, lower case with `\` separators and no trailing
+/// separator, from the folder the platform read (`C:\Windows` -> `c:\windows`, `c:`). A
+/// value that is not a drive path (empty, a UNC path) falls back to [`DEFAULT_WINDOWS_DIR`].
+pub(crate) struct WinRoots {
+    pub windows: String,
+    pub drive: String,
+}
+
+pub(crate) fn win_roots(windows_dir: &str) -> WinRoots {
+    let pick = |d: &str| {
+        let t = norm_windows(d);
+        let t = t.trim_end_matches('\\').to_string();
+        let b = t.as_bytes();
+        let ok = b.len() >= 4 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+        ok.then_some(t)
+    };
+    let windows = pick(windows_dir)
+        .or_else(|| pick(DEFAULT_WINDOWS_DIR))
+        .unwrap_or_default();
+    let drive = windows.get(..2).unwrap_or_default().to_string();
+    WinRoots { windows, drive }
+}
 
 /// On Windows paths compare after replacing `/` with `\` and lower-casing; on Linux exactly.
 /// Public so the service can compare a change's entry paths with the stored ones the same
@@ -81,7 +104,7 @@ fn pe_pair_eq(a: &Option<String>, b: &Option<String>) -> bool {
 /// and that folder is not shared. The entry's own exe always goes through rule (a).
 /// RT1-01: the attacker owns the folder they installed into, so a helper whose own
 /// file the user can write is never grouped; there only the exact entry allows.
-fn helper_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
+fn helper_matches(entry: &AppEntry, p: &ProcessInfo, os: Os, windows_dir: &str) -> bool {
     if p.file_user_writable {
         return false;
     }
@@ -91,7 +114,7 @@ fn helper_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
     let Some(folder) = folder_of(&entry.path, os) else {
         return false;
     };
-    if folder.is_empty() || is_shared_folder(&folder, os) {
+    if folder.is_empty() || is_shared_folder_in(&folder, os, windows_dir) {
         return false;
     }
     let Some(p_dir) = folder_of(&p.path, os) else {
@@ -114,14 +137,14 @@ fn helper_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
 /// from the entry's folder or a subfolder of it goes with the blocked app. Unlike the allow
 /// side (RT1-01), a helper whose own file the user can write is blocked too: the block side
 /// only ever blocks more, which is the safe miss.
-fn block_helper_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
+fn block_helper_matches(entry: &AppEntry, p: &ProcessInfo, os: Os, windows_dir: &str) -> bool {
     if path_eq(&entry.path, &p.path, os) {
         return false; // rule (a) already read the exact path
     }
     let Some(folder) = folder_of(&entry.path, os) else {
         return false;
     };
-    if folder.is_empty() || is_shared_folder(&folder, os) {
+    if folder.is_empty() || is_shared_folder_in(&folder, os, windows_dir) {
         return false;
     }
     let Some(p_dir) = folder_of(&p.path, os) else {
@@ -140,8 +163,39 @@ fn block_helper_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
     p_dir.starts_with(&prefix)
 }
 
-/// True when an allowlist entry allows this process (R43; R30 helpers in a private folder).
+/// True when an allowlist entry allows this process (R43; R30 helpers in a private folder),
+/// with the stock Windows folder. The service calls [`allow_entry_matches_in`].
 pub fn allow_entry_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
+    allow_entry_matches_in(entry, p, os, DEFAULT_WINDOWS_DIR)
+}
+
+/// True when an allowlist entry allows this process (R43; R30 helpers in a private folder).
+/// `windows_dir` is the real Windows folder (unused on Linux).
+pub fn allow_entry_matches_in(entry: &AppEntry, p: &ProcessInfo, os: Os, windows_dir: &str) -> bool {
+    // Store apps (R43 addendum, 21 Nov 2026): a Store update moves the app to a new versioned
+    // package folder under `<drive>\Program Files\WindowsApps`. Both sides there compare by
+    // package name, resource id and publisher id, then by the exe path inside the package;
+    // version and architecture do not count. Only Windows (TrustedInstaller) writes that
+    // folder, so the RT1-11 hash rule for user-writable files does not apply. The exe itself
+    // still needs equal PE names (R43); a helper elsewhere in the entry's package folder is
+    // the same app (R30).
+    if os == Os::Windows {
+        if let (Some((entry_pkg, entry_inner)), Some((p_pkg, p_inner))) = (
+            store_app_key(&entry.path, windows_dir),
+            store_app_key(&p.path, windows_dir),
+        ) {
+            if entry_pkg != p_pkg {
+                return false;
+            }
+            if entry_inner == p_inner {
+                return entry_pe_names_match(entry, p);
+            }
+            return match entry_inner.rfind('\\') {
+                None => true, // the entry sits at the package root: the whole package
+                Some(i) => p_inner.starts_with(&entry_inner[..=i]),
+            };
+        }
+    }
     if path_eq(&entry.path, &p.path, os) {
         // RT1-11: when the running file is user-writable, the stored SHA-256 must equal the
         // process's SHA-256 on both systems. A missing hash on either side means no match
@@ -155,7 +209,41 @@ pub fn allow_entry_matches(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
             Os::Linux => true,
         };
     }
-    helper_matches(entry, p, os)
+    helper_matches(entry, p, os, windows_dir)
+}
+
+/// The version-free key of a Store app path (R43 addendum): `None` unless `path` lies inside
+/// a package folder of `<system drive>\Program Files\WindowsApps`. A package folder is
+/// `Name_Version_Arch_ResourceId_PublisherId`; the key is the pair (`name_resource_publisher`,
+/// the lower-case path inside the package). A path with an empty, `.` or `..` part, or a
+/// folder that is not a package full name (`Deleted`, `MutableBackup`), has no key.
+pub fn store_app_key(path: &str, windows_dir: &str) -> Option<(String, String)> {
+    let roots = win_roots(windows_dir);
+    if roots.drive.is_empty() {
+        return None;
+    }
+    let low = norm_windows(path);
+    let root = format!("{}\\program files\\windowsapps\\", roots.drive);
+    let rest = low.strip_prefix(&root)?;
+    if rest
+        .split('\\')
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return None;
+    }
+    let (package, inner) = rest.split_once('\\')?;
+    let parts: Vec<&str> = package.split('_').collect();
+    let [name, version, _arch, resource, publisher] = parts.as_slice() else {
+        return None;
+    };
+    let version_ok = version.split('.').count() == 4
+        && version
+            .split('.')
+            .all(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()));
+    if name.is_empty() || publisher.is_empty() || !version_ok {
+        return None;
+    }
+    Some((format!("{name}_{resource}_{publisher}"), inner.to_string()))
 }
 
 /// A file name compare: case-insensitive on Windows, exact on Linux.
@@ -166,14 +254,26 @@ fn name_eq(a: &str, b: &str, os: Os) -> bool {
     }
 }
 
-/// True when a blocklist entry blocks this process (R43). `host_hashes` are the SHA-256
-/// values of this machine's script hosts (RT2-03): a renamed interpreter is still a host
-/// through its content, and the block side still reads the script from the command line.
+/// [`block_entry_matches_in`] with the stock Windows folder.
 pub fn block_entry_matches(
     entry: &AppEntry,
     p: &ProcessInfo,
     os: Os,
     host_hashes: &[String],
+) -> bool {
+    block_entry_matches_in(entry, p, os, host_hashes, DEFAULT_WINDOWS_DIR)
+}
+
+/// True when a blocklist entry blocks this process (R43). `host_hashes` are the SHA-256
+/// values of this machine's script hosts (RT2-03): a renamed interpreter is still a host
+/// through its content, and the block side still reads the script from the command line.
+/// `windows_dir` is the real Windows folder (unused on Linux).
+pub fn block_entry_matches_in(
+    entry: &AppEntry,
+    p: &ProcessInfo,
+    os: Os,
+    host_hashes: &[String],
+    windows_dir: &str,
 ) -> bool {
     // RTF9 (RT6W-02): the arg-file scan hit a bound and cannot say whether the
     // command line named a blocked file, so fail closed and block. Block side
@@ -214,7 +314,8 @@ pub fn block_entry_matches(
     }
     // RT1-02: the process is a script host running a listed script from its command line.
     // RT6W-04: and any helper under the entry's private folder is blocked with the app.
-    script_entry_matches(entry, p, os, host_hashes) || block_helper_matches(entry, p, os)
+    script_entry_matches(entry, p, os, host_hashes)
+        || block_helper_matches(entry, p, os, windows_dir)
 }
 
 /// The file name part of a path, `None` when empty. Both separators count on Windows.
@@ -262,6 +363,12 @@ enum HostKind {
     Loader,
     /// Every other host: the first argument that is not an option.
     Generic,
+}
+
+/// True when this process is a script host (RT1-02, RT2-03): by file name, by PE
+/// `OriginalFilename` on Windows, or by the SHA-256 of a host hashed at start.
+pub fn is_script_host(p: &ProcessInfo, os: Os, host_hashes: &[String]) -> bool {
+    host_kind(p, os, host_hashes).is_some()
 }
 
 /// How this process is a script host, or `None` when it is not one (RT2-03). The sources
@@ -436,33 +543,47 @@ fn option_free_target(args: &[String], prefixes: &[char]) -> Option<String> {
         .cloned()
 }
 
-/// True when `dir` is a shared folder where only exact paths match (see DECISIONS.md).
+/// True when `dir` is a shared folder where only exact paths match (see DECISIONS.md), with
+/// the stock Windows folder. The policy calls [`is_shared_folder_in`].
 pub fn is_shared_folder(dir: &str, os: Os) -> bool {
+    is_shared_folder_in(dir, os, DEFAULT_WINDOWS_DIR)
+}
+
+/// True when `dir` is a shared folder where only exact paths match (see DECISIONS.md).
+/// `windows_dir` is the real Windows folder; its drive is the system drive that holds
+/// Program Files, ProgramData and Users (unused on Linux).
+pub fn is_shared_folder_in(dir: &str, os: Os, windows_dir: &str) -> bool {
     match os {
-        Os::Windows => is_shared_folder_windows(dir),
+        Os::Windows => is_shared_folder_windows(dir, windows_dir),
         Os::Linux => is_shared_folder_linux(dir),
     }
 }
 
-fn is_shared_folder_windows(dir: &str) -> bool {
+fn is_shared_folder_windows(dir: &str, windows_dir: &str) -> bool {
     let t = norm_windows(dir);
     let t = t.trim_end_matches('\\');
     if t.is_empty() || (!t.contains('\\') && t.ends_with(':')) {
         return true; // a drive root like `C:\`
     }
-    let windows = "c:\\windows";
-    if t.strip_prefix(windows)
+    let roots = win_roots(windows_dir);
+    if t.strip_prefix(roots.windows.as_str())
         .is_some_and(|r| r.is_empty() || r.starts_with('\\'))
     {
-        return true; // `C:\Windows` and every folder under it
+        return true; // the Windows folder and every folder under it
     }
-    if matches!(
-        t,
-        "c:\\program files" | "c:\\program files (x86)" | "c:\\programdata"
-    ) {
-        return true;
+    let drive = roots.drive.as_str();
+    if let Some(rest) = t.strip_prefix(drive) {
+        if matches!(
+            rest,
+            "\\program files" | "\\program files (x86)" | "\\programdata"
+        ) {
+            return true;
+        }
     }
-    let Some(rest) = t.strip_prefix("c:\\users\\") else {
+    let Some(rest) = t
+        .strip_prefix(drive)
+        .and_then(|r| r.strip_prefix("\\users\\"))
+    else {
         return false;
     };
     match rest.find('\\') {

@@ -127,10 +127,13 @@ pub fn run_daemon() -> i32 {
         let engine = Arc::clone(&engine);
         thread::Builder::new()
             .name("tick".into())
-            .spawn(move || loop {
-                thread::sleep(TICK_EVERY);
-                for event in tick_once(&engine) {
-                    eprintln!("lockdownd: {}", describe(&event));
+            .spawn(move || {
+                let mut snapper = LinuxPlatform::default();
+                loop {
+                    thread::sleep(TICK_EVERY);
+                    for event in tick_once(&engine, &mut snapper) {
+                        eprintln!("lockdownd: {}", describe(&event));
+                    }
                 }
             })
             .expect("the tick thread starts");
@@ -262,9 +265,12 @@ fn connect() -> Result<lockdown_client::Client, String> {
 
 /// One tick, with the events it emitted. A panic in the tick must never leave the daemon
 /// quietly alive but not enforcing: the process exits and the watchdog restarts it (R36, R37).
-fn tick_once(engine: &Mutex<Engine<LinuxPlatform>>) -> Vec<Event> {
-    let result =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lock_engine(engine).tick()));
+fn tick_once(engine: &Mutex<Engine<LinuxPlatform>>, snapper: &mut LinuxPlatform) -> Vec<Event> {
+    // Fix 7: the snapshot runs with the engine lock free, so a socket request never waits
+    // for it; the lock is held only to decide and act.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::engine::tick_unlocked(engine, snapper)
+    }));
     match result {
         Ok(events) => events,
         Err(_) => {

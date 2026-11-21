@@ -140,6 +140,7 @@ fn input(st: &State) -> PolicyInput<'_> {
         boot_id: BOOT,
         os: WIN,
         install_dir: INSTALL_DIR,
+        windows_dir: lockdown_core::model::DEFAULT_WINDOWS_DIR,
         chrome_hashes: &[],
         host_hashes: &[],
     }
@@ -219,6 +220,7 @@ fn linux_input<'a>(st: &'a State, host_hashes: &'a [String]) -> PolicyInput<'a> 
         boot_id: BOOT,
         os: LIN,
         install_dir: INSTALL_DIR,
+        windows_dir: lockdown_core::model::DEFAULT_WINDOWS_DIR,
         chrome_hashes: &[],
         host_hashes,
     }
@@ -652,4 +654,233 @@ fn r26_offline_does_not_end_early() {
         boot_id: BOOT.to_string(),
     };
     assert_eq!(decide(&input(&same), &game), Verdict::Block);
+}
+
+// ------------------------------------------------- R45 addendum, 21 Nov 2026 (fixes 1, 2, 4)
+
+/// A windowless copy of `proc(path)` with its own pid and parent.
+fn background(path: &str, pid: u32, ppid: u32) -> ProcessInfo {
+    let mut p = proc(path);
+    p.pid = pid;
+    p.ppid = ppid;
+    p.has_window = false;
+    p
+}
+
+/// An allow-list block of VS Code only, enforcing at 10:00.
+fn vscode_allow_state() -> State {
+    let mut st = state();
+    st.lists.push(allow_list(
+        "work",
+        &[r"C:\Program Files\Microsoft VS Code\Code.exe"],
+    ));
+    st.schedules.push(sched("s1", "work", at(9, 0), at(12, 0)));
+    st
+}
+
+/// Fix 1 (R52): an allow list closed Windows background processes. A windowless process
+/// whose image lives in a protected folder is not blocked by an allow list: SECOCL64.exe in
+/// System32, DefenderSessionHelper.exe under ProgramData\Microsoft\Windows Defender, and
+/// msedgewebview2.exe under Program Files (x86). A Store app's background task in
+/// WindowsApps is the same.
+#[test]
+fn r45_addendum_allowlist_keeps_windowless_system_processes() {
+    let st = vscode_allow_state();
+    let mut ip = input(&st);
+    ip.now = Some(at(10, 0));
+    for path in [
+        r"C:\Windows\System32\SECOCL64.exe",
+        r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.24090.11-0\DefenderSessionHelper.exe",
+        r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\131.0.2903.70\msedgewebview2.exe",
+        r"C:\Program Files\WindowsApps\Microsoft.YourPhone_1.24102.99.0_x64__8wekyb3d8bbwe\PhoneExperienceHost.exe",
+    ] {
+        let p = background(path, 200, 300);
+        assert_eq!(decide(&ip, &p), Verdict::Allow, "{path} is a background process");
+        assert!(plan(&ip, &[p]).is_empty(), "{path} gets no action");
+    }
+}
+
+/// Fix 1 counter-cases (R52): what the addendum does NOT exempt. A windowless exe in a
+/// user-writable folder (%LOCALAPPDATA%, Downloads, Desktop, Windows\Temp), the same exe from
+/// a protected folder once it shows a window, a path that climbs out with `..`, script hosts
+/// and admin tools, and every block-list match stay blocked.
+#[test]
+fn r45_addendum_counter_cases_stay_blocked() {
+    let st = vscode_allow_state();
+    let mut ip = input(&st);
+    ip.now = Some(at(10, 0));
+    for path in [
+        r"C:\Users\bob\AppData\Local\Agent\agent.exe",
+        r"C:\Users\bob\Downloads\msedgewebview2.exe",
+        r"C:\Users\bob\Desktop\SECOCL64.exe",
+        r"C:\Windows\Temp\SECOCL64.exe",
+        r"C:\Windows\Tasks\x.exe",
+        r"C:\Windows\System32\Tasks\x.exe",
+        r"C:\Program Files\..\Users\bob\agent.exe",
+        r"D:\Program Files\Agent\agent.exe",
+        r"C:\Windows\System32\cmd.exe",
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        r"C:\Program Files\Python312\python.exe",
+        r"C:\Windows\System32\taskkill.exe",
+        r"C:\Windows\System32\sc.exe",
+        r"C:\Windows\System32\rundll32.exe",
+        r"C:\Windows\System32\regedit.exe",
+    ] {
+        let p = background(path, 200, 300);
+        assert_eq!(decide(&ip, &p), Verdict::Block, "{path} stays blocked");
+    }
+    // A renamed script host is still one by its PE name.
+    let renamed_cmd = with_pe(
+        background(r"C:\Program Files\Tools\helper.exe", 201, 300),
+        "Cmd.Exe",
+        "Microsoft Windows Operating System",
+    );
+    assert_eq!(decide(&ip, &renamed_cmd), Verdict::Block);
+    // A window makes it an app the user sees: enforced as before.
+    let mut windowed = background(r"C:\Windows\System32\SECOCL64.exe", 202, 300);
+    windowed.has_window = true;
+    assert_eq!(decide(&ip, &windowed), Verdict::Block);
+
+    // Block lists are unchanged: a listed windowless process in a protected folder is blocked.
+    let mut bl = state();
+    bl.lists.push(block_list(
+        "web",
+        &[r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\131.0.2903.70\msedgewebview2.exe"],
+    ));
+    bl.schedules.push(sched("s2", "web", at(9, 0), at(12, 0)));
+    let mut bip = input(&bl);
+    bip.now = Some(at(10, 0));
+    let webview = background(
+        r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\131.0.2903.70\msedgewebview2.exe",
+        203,
+        300,
+    );
+    assert_eq!(decide(&bip, &webview), Verdict::Block);
+
+    // Chrome (R28, R29) and Task Manager (R10) keep their own rules under an allow list.
+    let chrome = with_pe(
+        background(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            204,
+            300,
+        ),
+        "chrome.exe",
+        "Google Chrome",
+    );
+    assert_eq!(decide(&ip, &chrome), Verdict::Block);
+    let taskmgr = background(r"C:\Windows\System32\taskmgr.exe", 205, 300);
+    assert_eq!(decide(&ip, &taskmgr), Verdict::Block);
+
+    // Linux has no window data: a windowless system file is enforced as before.
+    let mut lst = state();
+    lst.lists.push(allow_list("work", &["/usr/bin/code"]));
+    lst.schedules.push(sched("s3", "work", at(9, 0), at(12, 0)));
+    let lip = linux_input(&lst, &[]);
+    let daemon = background("/usr/bin/some-daemon", 206, 300);
+    assert_eq!(decide(&lip, &daemon), Verdict::Block);
+}
+
+/// Fix 1 with R30: the windowless helpers of a blocked app stay blocked. A helper that shares
+/// the blocked app's install folder (steamwebhelper under Steam), a windowless child of a
+/// blocked app (its WebView2), and that child's own children are all closed; a background
+/// process of nobody blocked keeps running.
+#[test]
+fn r45_addendum_r30_helpers_of_a_blocked_app_stay_blocked() {
+    let st = vscode_allow_state();
+    let mut ip = input(&st);
+    ip.now = Some(at(10, 0));
+    let mut steam = proc(r"C:\Program Files (x86)\Steam\steam.exe");
+    steam.pid = 10;
+    steam.ppid = 1;
+    let helper = background(
+        r"C:\Program Files (x86)\Steam\bin\cef\cef.win7x64\steamwebhelper.exe",
+        11,
+        1,
+    );
+    let webview = background(
+        r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\131.0.2903.70\msedgewebview2.exe",
+        12,
+        10,
+    );
+    let renderer = background(
+        r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\131.0.2903.70\msedgewebview2.exe",
+        13,
+        12,
+    );
+    let other = background(r"C:\Windows\System32\SECOCL64.exe", 14, 1);
+    let procs = vec![renderer, webview, helper, steam, other];
+    assert_eq!(
+        plan(&ip, &procs),
+        vec![
+            Action::Kill(10),
+            Action::Kill(11),
+            Action::Kill(12),
+            Action::Kill(13)
+        ],
+    );
+}
+
+/// Fix 2 (R52): pid 0 ("[System Process]"), pid 4 ("System") and a process with an empty path
+/// are never blocked; Windows refuses to stop them, so a block only logged a false close.
+#[test]
+fn r45_addendum_pid_0_4_and_empty_path_are_not_enforced() {
+    let st = vscode_allow_state();
+    let mut ip = input(&st);
+    ip.now = Some(at(10, 0));
+    let mut idle = proc("");
+    idle.pid = 0;
+    idle.name = "[System Process]".to_string();
+    let mut system = proc("");
+    system.pid = 4;
+    system.name = "System".to_string();
+    let mut system_with_path = proc(r"C:\Windows\System32\ntoskrnl.exe");
+    system_with_path.pid = 4;
+    let mut no_path = proc("");
+    no_path.pid = 500;
+    no_path.name = "game.exe".to_string();
+    for p in [&idle, &system, &system_with_path, &no_path] {
+        assert_eq!(decide(&ip, p), Verdict::Allow, "pid {} is skipped", p.pid);
+    }
+    assert!(plan(&ip, &[idle, system, system_with_path, no_path]).is_empty());
+    // A failed session lookup is no user session either (fix 3).
+    let mut unknown = proc(r"C:\Users\bob\Downloads\game.exe");
+    unknown.session = lockdown_core::model::SESSION_UNKNOWN;
+    assert_eq!(decide(&ip, &unknown), Verdict::Allow);
+}
+
+/// Fix 4 (R52): the Windows folder is the one the platform read, not a fixed `C:\Windows`.
+/// With Windows in `D:\Windows`, its shell is exempt there, while a `C:\Windows\explorer.exe`
+/// a user made is an ordinary program; the System32 set and the shared-folder rule follow.
+#[test]
+fn r45_addendum_windows_folder_comes_from_the_platform() {
+    let st = vscode_allow_state();
+    let mut ip = input(&st);
+    ip.now = Some(at(10, 0));
+    ip.windows_dir = r"D:\Windows";
+    assert_eq!(
+        decide(&ip, &proc(r"D:\Windows\explorer.exe")),
+        Verdict::Allow
+    );
+    assert_eq!(
+        decide(&ip, &proc(r"D:\Windows\System32\dwm.exe")),
+        Verdict::Allow
+    );
+    assert_eq!(
+        decide(&ip, &proc(r"C:\Windows\explorer.exe")),
+        Verdict::Block
+    );
+    assert_eq!(
+        decide(&ip, &background(r"C:\Windows\System32\SECOCL64.exe", 7, 1)),
+        Verdict::Block,
+        "C:\\Windows is no protected folder when Windows lives on D:"
+    );
+    assert_eq!(
+        decide(&ip, &background(r"D:\Program Files\Vendor\agent.exe", 8, 1)),
+        Verdict::Allow,
+        "Program Files on the Windows drive is protected"
+    );
+    // The default input still reads C:\Windows.
+    let mut c = input(&st);
+    c.now = Some(at(10, 0));
+    assert_eq!(decide(&c, &proc(r"C:\Windows\explorer.exe")), Verdict::Allow);
 }

@@ -23,6 +23,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use lockdown_core::model::{DEFAULT_WINDOWS_DIR, SESSION_UNKNOWN};
 use lockdown_core::{ArgFile, Os, ProcessInfo};
 use sha2::{Digest, Sha256};
 
@@ -55,7 +56,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
-use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+use windows_sys::Win32::System::SystemInformation::{GetSystemWindowsDirectoryW, GetTickCount64};
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
     PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -190,6 +191,8 @@ pub struct WinPlatform {
     /// [`ENV_READ_MAX_BYTES`]; read once per process instance, a failed read is not
     /// cached (the next snapshot retries).
     env_args_cache: HashMap<(u32, u64), (Vec<String>, bool)>,
+    /// Fix 4: the real Windows folder, read once in `new` (`system_windows_dir`).
+    windows_dir: String,
 }
 
 impl Default for WinPlatform {
@@ -213,6 +216,7 @@ impl WinPlatform {
             arg_hash_sizes: Vec::new(),
             arg_hash_any: true,
             env_args_cache: HashMap::new(),
+            windows_dir: system_windows_dir(),
         }
     }
 
@@ -779,6 +783,10 @@ impl Platform for WinPlatform {
         }
     }
 
+    fn windows_dir(&self) -> String {
+        self.windows_dir.clone()
+    }
+
     fn chrome_hashes(&mut self) -> Vec<String> {
         let roots = [
             std::env::var("ProgramFiles").ok(),
@@ -868,14 +876,32 @@ fn process_path(pid: u32) -> Option<String> {
     out
 }
 
-/// Session id of `pid`. When Windows does not answer, the process counts as a user session
-/// (u32::MAX), never as session 0: session 0 is exempt, so a failed lookup must not exempt (R45).
+/// Session id of `pid`. When Windows does not answer, [`SESSION_UNKNOWN`], never session 0.
+/// The policy does not enforce such a process (R45 addendum, 21 Nov 2026): the lookup fails
+/// only for a process the service cannot open (it has SeDebugPrivilege), and then the kill
+/// cannot open it either, so blocking it only logged closes that never happened.
 fn process_session(pid: u32) -> u32 {
-    let mut session: u32 = u32::MAX;
+    let mut session: u32 = SESSION_UNKNOWN;
     if unsafe { ProcessIdToSessionId(pid, &mut session) } == FALSE {
-        return u32::MAX;
+        return SESSION_UNKNOWN;
     }
     session
+}
+
+/// The real Windows folder, read once (fix 4, 21 Nov 2026): `GetSystemWindowsDirectoryW` (the
+/// shared folder, also under Terminal Services), then `%SystemRoot%`, then the stock
+/// `C:\Windows`.
+pub fn system_windows_dir() -> String {
+    let mut buf = vec![0u16; 260];
+    let len = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len > 0 && len < buf.len() {
+        buf.truncate(len);
+        return u16_to_string(&buf);
+    }
+    match std::env::var("SystemRoot") {
+        Ok(root) if !root.trim().is_empty() => root,
+        _ => DEFAULT_WINDOWS_DIR.to_string(),
+    }
 }
 
 /// One AccessCheck of `access` against the descriptor of the file or folder `path` (R43).

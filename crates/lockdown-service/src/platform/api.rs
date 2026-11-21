@@ -27,4 +27,10 @@ pub trait Platform {
     fn boot_id(&self) -> String;
     /// SHA-256 of Chrome binaries installed on this machine (R44).
     fn chrome_hashes(&mut self) -> Vec<String>;
+    /// The real Windows folder (R45 and the shared-folder rule): Windows reads it once with
+    /// `GetSystemWindowsDirectoryW`, then `%SystemRoot%`. Linux has none and keeps the default,
+    /// which the core never reads there.
+    fn windows_dir(&self) -> String {
+        lockdown_core::model::DEFAULT_WINDOWS_DIR.to_string()
+    }
 }
