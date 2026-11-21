@@ -212,3 +212,107 @@ fn r52_ntp_era_rollover() {
     let (utc, _) = lockdown_core::time::parse_ntp_reply(&r, 0, 0).expect("valid reply");
     assert_eq!(utc, 2_085_978_496_000 + 1000);
 }
+
+// ---------------------------------------------------------------- R26, R27 addendum (21 Nov 2026)
+
+mod offline_bound {
+    use lockdown_core::model::{AppList, EndRule, ListKind, Os, Repeat, Schedule, State};
+    use lockdown_core::policy::{enforcing_lists, PolicyInput};
+    use lockdown_core::time::{ended_by, lower_bound};
+
+    const T0: i64 = 1_700_000_000_000;
+    const MIN: i64 = 60_000;
+    const BOOT: &str = "boot-2";
+
+    fn timed(start: i64, end: i64) -> Schedule {
+        Schedule {
+            id: "s1".to_string(),
+            list_id: "l1".to_string(),
+            start,
+            end: EndRule::At { end },
+            repeat: None,
+            breaks: None,
+            test_mode: false,
+            cancelled: false,
+            allowance_min: None,
+        }
+    }
+
+    /// How many lists enforce with trusted time unknown, given the saved instant.
+    fn enforcing_offline(s: Schedule, last_trusted: Option<i64>) -> usize {
+        let state = State {
+            lists: vec![AppList {
+                id: "l1".to_string(),
+                name: "Focus".to_string(),
+                kind: ListKind::Allow,
+                apps: Vec::new(),
+            }],
+            schedules: vec![s],
+            last_trusted,
+            ..State::default()
+        };
+        let input = PolicyInput {
+            state: &state,
+            now: None,
+            boot_id: BOOT,
+            os: Os::Windows,
+            install_dir: "",
+            chrome_hashes: &[],
+            host_hashes: &[],
+        };
+        enforcing_lists(&input).len()
+    }
+
+    #[test]
+    fn r27_bound_adds_awake_time_less_a_margin() {
+        // 20 min awake: 1200 ms (0.1 %) come off.
+        assert_eq!(
+            lower_bound(Some(T0), 5_000, 5_000 + 20 * MIN),
+            Some(T0 + 20 * MIN - 1_200)
+        );
+        // A partial second still loses at least 1 ms: never ahead of the real time.
+        assert_eq!(lower_bound(Some(T0), 0, 500), Some(T0 + 499));
+        assert_eq!(lower_bound(Some(T0), 7, 7), Some(T0));
+    }
+
+    #[test]
+    fn r35_bad_readings_give_no_bound() {
+        assert_eq!(lower_bound(None, 0, 20 * MIN), None, "nothing saved");
+        assert_eq!(lower_bound(Some(T0), 10_000, 9_999), None, "the clock went back");
+        assert_eq!(lower_bound(Some(T0), -1, 20 * MIN), None, "negative reading");
+        assert_eq!(lower_bound(Some(i64::MAX - 10), 0, 20 * MIN), None, "overflow");
+    }
+
+    #[test]
+    fn r27_offline_bound_past_end_ends_block() {
+        assert_eq!(enforcing_offline(timed(T0, T0 + 25 * MIN), Some(T0 + 25 * MIN)), 0);
+        assert!(ended_by(&timed(T0, T0 + 25 * MIN), Some(T0 + 26 * MIN), BOOT));
+    }
+
+    #[test]
+    fn r26_offline_bound_before_end_keeps_block() {
+        assert_eq!(enforcing_offline(timed(T0, T0 + 25 * MIN), Some(T0 + 24 * MIN)), 1);
+        assert_eq!(enforcing_offline(timed(T0, T0 + 25 * MIN), None), 1);
+    }
+
+    #[test]
+    fn r08_until_restart_ignores_the_bound() {
+        let mut s = timed(T0, T0);
+        s.end = EndRule::UntilRestart {
+            boot_id: BOOT.to_string(),
+        };
+        assert!(!ended_by(&s, Some(T0 + 1000 * MIN), BOOT));
+        assert_eq!(enforcing_offline(s, Some(T0 + 1000 * MIN)), 1);
+    }
+
+    #[test]
+    fn r27_repeating_block_ends_only_after_its_last_occurrence() {
+        let mut s = timed(T0, T0 + 25 * MIN);
+        s.repeat = Some(Repeat::Daily {
+            until: T0 + 3 * 1440 * MIN,
+        });
+        assert!(!ended_by(&s, Some(T0 + 26 * MIN), BOOT));
+        assert_eq!(enforcing_offline(s.clone(), Some(T0 + 26 * MIN)), 1);
+        assert!(ended_by(&s, Some(T0 + 10 * 1440 * MIN), BOOT));
+    }
+}

@@ -253,7 +253,7 @@ fn run_as_service() -> Result<(), Box<dyn Error>> {
     )?;
 
     let left = spawn_workers(
-        engine,
+        Arc::clone(&engine),
         Arc::clone(&stop),
         Some(status_handle),
         install,
@@ -281,6 +281,11 @@ fn run_as_service() -> Result<(), Box<dyn Error>> {
     let deadline = Instant::now() + Duration::from_secs(30);
     while left.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(100));
+    }
+    // Keep the awake time since the last periodic save (R26, R27 addendum). A worker that
+    // still holds the engine past the deadline must not hold up the stop.
+    if let Ok(mut guard) = engine.try_lock() {
+        guard.save_time_on_stop();
     }
     report(
         &status_handle,

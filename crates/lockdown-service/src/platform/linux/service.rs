@@ -187,6 +187,8 @@ pub fn run_daemon() -> i32 {
     while !signal_stop() {
         thread::sleep(STOP_POLL);
     }
+    // Keep the awake time since the last periodic save (R26, R27 addendum).
+    lock_engine(&engine).save_time_on_stop();
     0
 }
 
