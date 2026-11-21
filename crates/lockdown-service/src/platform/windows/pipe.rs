@@ -34,6 +34,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use lockdown_core::ipc::{self, Request, Response};
+use lockdown_core::model::SESSION_UNKNOWN;
+
+use crate::engine::Caller;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, LocalFree, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED,
@@ -54,8 +57,9 @@ use windows_sys::Win32::System::Pipes::{
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
-/// One request answered by the engine.
-pub type Handler = Arc<dyn Fn(Request) -> Response + Send + Sync>;
+/// One request answered by the engine, with who sent it (read from the OS at connect time,
+/// R45 addendum, 22 Nov 2026).
+pub type Handler = Arc<dyn Fn(Request, &Caller) -> Response + Send + Sync>;
 
 /// At most this many client connections are served at once; extra clients are closed.
 const MAX_CLIENTS: usize = 16;
@@ -194,6 +198,9 @@ pub fn serve(
                 return Err(e);
             }
         };
+        // Who connected, read once from the OS now (R45 addendum, 22 Nov 2026): the engine
+        // takes window reports only from the desktop app in the install folder.
+        let caller = caller_of(handle);
         clients.fetch_add(1, Ordering::Relaxed);
         let clients = Arc::clone(&clients);
         let token = token.clone();
@@ -204,17 +211,30 @@ pub fn serve(
             write_ev,
         };
         thread::spawn(move || {
-            client_session(session, &token, &handler);
+            client_session(session, &token, &handler, &caller);
             clients.fetch_sub(1, Ordering::Relaxed);
         });
     }
 }
 
-/// The pid of the process at the other end of the pipe, for the log.
+/// The pid of the process at the other end of the pipe.
 pub fn client_pid(handle: HANDLE) -> Option<u32> {
     let mut pid: u32 = 0;
     let ok = unsafe { GetNamedPipeClientProcessId(handle, &mut pid) };
     (ok != 0).then_some(pid)
+}
+
+/// The client process's image path (long form) and session, from its pid (R45 addendum,
+/// 22 Nov 2026). Unknown parts stay `None`, and such a caller may not report windows.
+fn caller_of(handle: HANDLE) -> Caller {
+    let Some(pid) = client_pid(handle) else {
+        return Caller::default();
+    };
+    let session = super::procs::process_session(pid);
+    Caller {
+        path: super::procs::process_path(pid),
+        session: (session != SESSION_UNKNOWN).then_some(session),
+    }
 }
 
 /// 32 random bytes as lower-case hex: the per-boot token (R34).
@@ -332,8 +352,8 @@ fn stop_watcher(stop: Arc<AtomicBool>, served: Arc<AtomicBool>, name: String) {
 }
 
 /// Talk to one client until it goes away or misbehaves, then close the pipe.
-fn client_session(session: ClientIo, token: &str, handler: &Handler) {
-    client_talk(&session, token, handler, HELLO_WINDOW, IDLE_WINDOW);
+fn client_session(session: ClientIo, token: &str, handler: &Handler, caller: &Caller) {
+    client_talk(&session, token, handler, caller, HELLO_WINDOW, IDLE_WINDOW);
     // No FlushFileBuffers here (RT9L-01): the flush waits until a client has read every
     // buffered byte, and a client that never reads would hold this thread for ever. The
     // writes already carry the idle window in client_talk; what is still buffered when the
@@ -351,6 +371,7 @@ pub(crate) fn client_talk(
     io: &ClientIo,
     token: &str,
     handler: &Handler,
+    caller: &Caller,
     hello_window: Duration,
     idle_window: Duration,
 ) {
@@ -374,7 +395,7 @@ pub(crate) fn client_talk(
             NextLine::Gone => return,
         };
         let response = match decode_request(&line) {
-            Ok(request) => handler(request),
+            Ok(request) => handler(request, caller),
             Err(()) => Response::Error {
                 message: "bad request".to_string(),
             },
@@ -589,7 +610,7 @@ mod tests {
     const TOKEN: &str = "boot-token-0123456789abcdef";
 
     fn handled() -> Handler {
-        Arc::new(|request| match request {
+        Arc::new(|request, _caller| match request {
             Request::GetStatus => Response::Error {
                 message: "handled".to_string(),
             },
@@ -888,7 +909,14 @@ mod tests {
             // The server thread mirrors client_session: when the talk ends, it closes
             // the handles, which is what the client sees as the disconnect (R34).
             let session = thread::spawn(move || {
-                client_talk(&io, &token, &handler, hello_window, idle);
+                client_talk(
+                    &io,
+                    &token,
+                    &handler,
+                    &Caller::default(),
+                    hello_window,
+                    idle,
+                );
                 unsafe {
                     let _ = CloseHandle(io.read_ev);
                     let _ = CloseHandle(io.write_ev);
