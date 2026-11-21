@@ -156,17 +156,26 @@ mod windows {
             let ok = unsafe { VerQueryValueW(buf.as_ptr().cast(), k.as_ptr(), &mut ptr, &mut len) };
             (ok != 0 && !ptr.is_null() && len > 0).then_some((ptr as *const c_void, len))
         };
-        let (tp, tl) = query("\\VarFileInfo\\Translation")?;
-        if tl < 4 {
-            return None;
-        }
-        // SAFETY: the entry holds at least two u16 values, checked above.
-        let (lang, cp) = unsafe {
-            let p = tp as *const u16;
-            (p.read_unaligned(), p.add(1).read_unaligned())
-        };
+        // The strings sit under the language and code page the file names, but some files
+        // (Paint) name one and store another, or name none: then the usual tables are tried.
+        let named = query("\\VarFileInfo\\Translation")
+            .filter(|(_, len)| *len >= 4)
+            .map(|(tp, _)| {
+                // SAFETY: the entry holds at least two u16 values, checked above.
+                let (lang, cp) = unsafe {
+                    let p = tp as *const u16;
+                    (p.read_unaligned(), p.add(1).read_unaligned())
+                };
+                format!("{lang:04x}{cp:04x}")
+            });
+        let tables: Vec<String> = named
+            .into_iter()
+            .chain(["040904b0", "040904e4", "04090000", "000004b0"].map(String::from))
+            .collect();
         let text = |name: &str| -> String {
-            query(&format!("\\StringFileInfo\\{lang:04x}{cp:04x}\\{name}"))
+            tables
+                .iter()
+                .find_map(|t| query(&format!("\\StringFileInfo\\{t}\\{name}")))
                 .map(|(p, n)| {
                     // SAFETY: n UTF-16 units at p, inside buf.
                     let units = unsafe { std::slice::from_raw_parts(p as *const u16, n as usize) };
