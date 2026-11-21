@@ -10,8 +10,9 @@ use lockdown_core::lock::{self, Change};
 use lockdown_core::matching::path_eq;
 #[cfg(feature = "dev-escape")]
 use lockdown_core::model::Millis;
-use lockdown_core::model::{AppEntry, EndRule, ListKind, Os, ProcessInfo};
+use lockdown_core::model::{AppEntry, EndRule, ListKind, Os, ProcessInfo, State};
 use lockdown_core::policy::{decide, Verdict};
+use std::ops::DerefMut;
 
 use crate::engine::Engine;
 use crate::platform::api::Platform;
@@ -61,23 +62,75 @@ pub fn handle<P: Platform>(e: &mut Engine<P>, req: Request) -> Response {
     }
 }
 
-/// Apply one change (R18 to R22, R31): through the core lock, then persisted. A failed save rolls
-/// the in-memory state back, so memory and disk never disagree.
-fn apply_change<P: Platform>(e: &mut Engine<P>, change: Change) -> Response {
-    if e.tampered && !allowed_while_tampered(&change) {
-        return tampered_error();
-    }
-    #[cfg(feature = "dev-escape")]
-    if dev_block_too_long(&change) {
-        return Response::Error {
-            message: "debug builds block at most 5 minutes".to_string(),
+/// Answer one request against the shared engine, with the file reading OUTSIDE the engine
+/// lock (R34 addendum). `lock` takes the engine lock; the transports pass their own
+/// poison-tolerant lock. A Change that adds or replaces entries reads and hashes their files
+/// (the RT6W-03 backfill, possibly a multi-GB exe): that part runs between two short locks,
+/// so the tick and the window reports never wait for a hash.
+pub fn handle_shared<P, G>(lock: impl Fn() -> G, req: Request) -> Response
+where
+    P: Platform,
+    G: DerefMut<Target = Engine<P>>,
+{
+    handle_shared_with(lock, req, &read_identity)
+}
+
+/// How many times a Change is backfilled again when its stored list changed while the files
+/// were read. Another change to the same list in that window is rare; past this the request
+/// is refused and the UI can send it again.
+const BACKFILL_TRIES: usize = 3;
+
+/// `handle_shared` with the file reader given, so a test can see the lock state while the
+/// files are read.
+fn handle_shared_with<P, G>(lock: impl Fn() -> G, req: Request, read: ReadIdentity) -> Response
+where
+    P: Platform,
+    G: DerefMut<Target = Engine<P>>,
+{
+    let change = match req {
+        Request::Change { change } if needs_backfill(&change) => change,
+        other => return handle(&mut *lock(), other),
+    };
+    for _ in 0..BACKFILL_TRIES {
+        // Short lock 1: the checks, and what the backfill needs from the state.
+        let (os, stored) = {
+            let e = lock();
+            if let Some(refused) = refused_change(&*e, &change) {
+                return refused;
+            }
+            (e.platform.os(), stored_apps(&e.state, &change))
         };
+        // No lock: read and hash the files.
+        let filled = match backfill_change(os, &stored, change.clone(), read) {
+            Ok(filled) => filled,
+            Err(path) => {
+                return Response::Error {
+                    message: cannot_read(&path),
+                };
+            }
+        };
+        // Short lock 2: re-validate and apply. The backfill is only right for the stored
+        // entries it saw; when another request changed them meanwhile, back-fill again.
+        let mut e = lock();
+        if stored_apps(&e.state, &change) == stored {
+            return apply_backfilled(&mut *e, filled);
+        }
     }
-    let before = e.state.clone();
-    let boot_id = e.platform.boot_id();
-    let now = e.trusted_now();
-    let change = fill_boot_id(change, &boot_id);
-    let change = match backfill_change(e, change) {
+    Response::Error {
+        message: "the list changed while Lockdown read its apps; try again".to_string(),
+    }
+}
+
+/// Apply one change (R18 to R22, R31): through the core lock, then persisted. A failed save rolls
+/// the in-memory state back, so memory and disk never disagree. The caller holds the engine;
+/// the pipe uses `handle_shared`, which reads the files without the lock.
+fn apply_change<P: Platform>(e: &mut Engine<P>, change: Change) -> Response {
+    if let Some(refused) = refused_change(e, &change) {
+        return refused;
+    }
+    let os = e.platform.os();
+    let stored = stored_apps(&e.state, &change);
+    let change = match backfill_change(os, &stored, change, &read_identity) {
         Ok(change) => change,
         Err(path) => {
             return Response::Error {
@@ -85,6 +138,34 @@ fn apply_change<P: Platform>(e: &mut Engine<P>, change: Change) -> Response {
             };
         }
     };
+    apply_backfilled(e, change)
+}
+
+/// The refusals that come before any file is read: a tampered state (R35) and, in a dev
+/// build, a block over 5 minutes (R40).
+fn refused_change<P: Platform>(e: &Engine<P>, change: &Change) -> Option<Response> {
+    if e.tampered && !allowed_while_tampered(change) {
+        return Some(tampered_error());
+    }
+    #[cfg(feature = "dev-escape")]
+    if dev_block_too_long(change) {
+        return Some(Response::Error {
+            message: "debug builds block at most 5 minutes".to_string(),
+        });
+    }
+    None
+}
+
+/// Apply a change whose entries are already backfilled. The refusals run again here, under
+/// the same lock as the apply, so a state that turned tampered meanwhile still refuses.
+fn apply_backfilled<P: Platform>(e: &mut Engine<P>, change: Change) -> Response {
+    if let Some(refused) = refused_change(e, &change) {
+        return refused;
+    }
+    let before = e.state.clone();
+    let boot_id = e.platform.boot_id();
+    let now = e.trusted_now();
+    let change = fill_boot_id(change, &boot_id);
     match lock::apply(&mut e.state, change, now, &boot_id) {
         Ok(()) => {
             if e.store.save(&e.state).is_err() {
@@ -174,41 +255,73 @@ fn fill_boot_id(change: Change, boot_id: &str) -> Change {
 /// has no sha256 or no size after the backfill — its file is missing or cannot be read —
 /// refuses the change (fail closed, RT8W-02, RT8L-01); entries already stored at the same
 /// path stay as they are. Allow-list entries are not affected.
-fn backfill_change<P: Platform>(e: &Engine<P>, change: Change) -> Result<Change, String> {
-    let os = e.platform.os();
+fn backfill_change(
+    os: Os,
+    stored: &[AppEntry],
+    change: Change,
+    read: ReadIdentity,
+) -> Result<Change, String> {
     match change {
         Change::CreateList { mut list } => {
             if list.kind == ListKind::Block {
                 list.apps = list
                     .apps
                     .into_iter()
-                    .map(|a| backfilled_entry(a, os, &[]))
+                    .map(|a| backfilled_entry(a, os, &[], read))
                     .collect::<Result<Vec<_>, _>>()?;
             }
             Ok(Change::CreateList { list })
         }
         Change::UpdateList { mut list } => {
             if list.kind == ListKind::Block {
-                let stored = e
-                    .state
-                    .lists
-                    .iter()
-                    .find(|l| l.id == list.id)
-                    .map(|l| l.apps.as_slice())
-                    .unwrap_or(&[]);
                 list.apps = list
                     .apps
                     .into_iter()
-                    .map(|a| backfilled_entry(a, os, stored))
+                    .map(|a| backfilled_entry(a, os, stored, read))
                     .collect::<Result<Vec<_>, _>>()?;
             }
             Ok(Change::UpdateList { list })
         }
         Change::AllowChrome { entry } => Ok(Change::AllowChrome {
-            entry: backfilled_entry(entry, os, &[])?,
+            entry: backfilled_entry(entry, os, &[], read)?,
         }),
         other => Ok(other),
     }
+}
+
+/// True for the changes whose entries the backfill reads files for.
+fn needs_backfill(change: &Change) -> bool {
+    match change {
+        Change::CreateList { list } | Change::UpdateList { list } => list.kind == ListKind::Block,
+        Change::AllowChrome { .. } => true,
+        _ => false,
+    }
+}
+
+/// The stored entries the backfill keeps for this change: the stored apps of the Block list
+/// an UpdateList replaces, else none. A copy, so the files can be read without the lock.
+fn stored_apps(state: &State, change: &Change) -> Vec<AppEntry> {
+    match change {
+        Change::UpdateList { list } if list.kind == ListKind::Block => state
+            .lists
+            .iter()
+            .find(|l| l.id == list.id)
+            .map(|l| l.apps.clone())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// Reads one file's identity (sha256, size, PE names); `Err` when the path is not a regular
+/// file or cannot be read.
+type ReadIdentity<'a> = &'a dyn Fn(&str) -> Result<AppEntry, ()>;
+
+/// The real reader: lockdown_client::app_entry on an existing regular file.
+fn read_identity(path: &str) -> Result<AppEntry, ()> {
+    if !std::path::Path::new(path).is_file() {
+        return Err(());
+    }
+    lockdown_client::app_entry(path).map_err(|_| ())
 }
 
 fn cannot_read(path: &str) -> String {
@@ -218,22 +331,23 @@ fn cannot_read(path: &str) -> String {
 /// One entry of the backfill: the stored entry at the same path wins, then the file's own
 /// identity when the file exists and can be read. `Err(path)` when a new block entry cannot
 /// be identified (its file is missing or unreadable).
-fn backfilled_entry(entry: AppEntry, os: Os, stored: &[AppEntry]) -> Result<AppEntry, String> {
+fn backfilled_entry(
+    entry: AppEntry,
+    os: Os,
+    stored: &[AppEntry],
+    read: ReadIdentity,
+) -> Result<AppEntry, String> {
     if let Some(kept) = stored.iter().find(|s| path_eq(&s.path, &entry.path, os)) {
         return Ok(kept.clone());
     }
-    if !std::path::Path::new(&entry.path).is_file() {
-        return Err(entry.path);
-    }
-    match lockdown_client::app_entry(&entry.path) {
+    match read(&entry.path) {
         Ok(read) => Ok(AppEntry {
             path: entry.path,
             name: entry.name,
             ..read
         }),
-        // The file exists but cannot be read: the entry stays as it was given — and the
-        // caller refuses the change.
-        Err(_) => Err(entry.path),
+        // The file is missing or cannot be read: the caller refuses the change.
+        Err(()) => Err(entry.path),
     }
 }
 
@@ -738,6 +852,131 @@ mod tests {
             now_stored.apps[1].size,
             Some(std::fs::metadata(&friend).expect("exists").len())
         );
+    }
+
+    /// A file identity as the fake reader gives it.
+    fn read_as(path: &str) -> AppEntry {
+        AppEntry {
+            path: path.to_string(),
+            name: "read-name".to_string(),
+            original_filename: None,
+            product_name: None,
+            sha256: Some("fake-sha".to_string()),
+            size: Some(7),
+        }
+    }
+
+    /// R34 addendum (service.txt finding 2): a Change that backfills an entry reads (hashes)
+    /// its file while the engine lock is FREE, so the tick and the window reports never wait
+    /// for a multi-GB hash. The reader checks the lock while it runs; before the fix the pipe
+    /// handler held the engine for the whole Change, hash included.
+    #[test]
+    fn r34_backfill_hashes_outside_the_engine_lock() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |_st| {});
+        let engine = std::sync::Mutex::new(engine_with(&dir, BOOT1, vec![]));
+        let lock = || engine.lock().expect("not poisoned");
+        let reads = std::cell::Cell::new(0);
+        let read = |path: &str| -> Result<AppEntry, ()> {
+            reads.set(reads.get() + 1);
+            // Another thread (the tick, a ReportWindows) could take the engine now.
+            let free = engine.try_lock().is_ok();
+            assert!(free, "the engine is locked while the file is read");
+            Ok(read_as(path))
+        };
+        let mut list = block_list("lb", &[]);
+        list.apps = vec![AppEntry {
+            name: "big-game".to_string(),
+            sha256: None,
+            size: None,
+            ..read_as("/opt/games/big-game")
+        }];
+        let r = handle_shared_with(
+            lock,
+            Request::Change {
+                change: Change::CreateList { list },
+            },
+            &read,
+        );
+        assert_eq!(r, Response::Ok);
+        assert_eq!(reads.get(), 1, "the file was read once");
+        let e = engine.lock().expect("not poisoned");
+        let stored = &e.state.lists[0].apps[0];
+        assert_eq!(stored.sha256.as_deref(), Some("fake-sha"));
+        assert_eq!(stored.size, Some(7));
+        assert_eq!(stored.name, "big-game", "the given name stays");
+    }
+
+    /// R34 addendum, re-validation: the backfill keeps the stored entries it saw; when
+    /// another request changes the stored list while the files are read (the lock is free
+    /// then), the change is backfilled again against the new stored list, so a stored entry
+    /// at the same path still wins (RT6W-03), exactly as under one lock.
+    #[test]
+    fn r34_backfill_revalidates_when_the_list_changed_meanwhile() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(block_list("lb", &[]));
+        });
+        let engine = std::sync::Mutex::new(engine_with(&dir, BOOT1, vec![]));
+        let lock = || engine.lock().expect("not poisoned");
+        let stored_meanwhile = AppEntry {
+            sha256: Some("stored-sha".to_string()),
+            size: Some(99),
+            ..read_as("/opt/games/game")
+        };
+        let reads = std::cell::Cell::new(0);
+        let read = |path: &str| -> Result<AppEntry, ()> {
+            reads.set(reads.get() + 1);
+            // Another request stores an entry at this path while the file is read.
+            let mut e = engine.try_lock().expect("the engine is free while reading");
+            e.state.lists[0].apps = vec![stored_meanwhile.clone()];
+            Ok(read_as(path))
+        };
+        let mut list = block_list("lb", &[]);
+        list.apps = vec![AppEntry {
+            sha256: None,
+            size: None,
+            ..read_as("/opt/games/game")
+        }];
+        let r = handle_shared_with(
+            lock,
+            Request::Change {
+                change: Change::UpdateList { list },
+            },
+            &read,
+        );
+        assert_eq!(r, Response::Ok);
+        assert_eq!(reads.get(), 1, "the second pass keeps the stored entry");
+        let e = engine.lock().expect("not poisoned");
+        assert_eq!(e.state.lists[0].apps, vec![stored_meanwhile]);
+    }
+
+    /// R34 addendum: a missing or unreadable file still refuses a new block entry on the
+    /// shared path (RT8W-02 fail closed), and nothing is stored.
+    #[test]
+    fn r34_shared_backfill_refuses_an_unreadable_file() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |_st| {});
+        let engine = std::sync::Mutex::new(engine_with(&dir, BOOT1, vec![]));
+        let missing = tmp.path().join("gone.exe");
+        let mut list = block_list("lb", &[]);
+        list.apps = vec![entry_for(&missing, "gone.exe")];
+        let r = handle_shared(
+            || engine.lock().expect("not poisoned"),
+            Request::Change {
+                change: Change::CreateList { list },
+            },
+        );
+        assert_eq!(
+            r,
+            Response::Error {
+                message: cannot_read(&missing.to_string_lossy()),
+            }
+        );
+        assert!(engine.lock().expect("not poisoned").state.lists.is_empty());
     }
 
     /// An AllowChrome entry stores the sha and size of the real Chrome file (RT6W-07,

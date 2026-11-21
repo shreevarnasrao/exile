@@ -164,7 +164,8 @@ pub fn run_daemon() -> i32 {
             .expect("the time thread starts");
     }
 
-    // Thread 3: the UI pipe. The handler locks the engine and answers one request (R34).
+    // Thread 3: the UI pipe. The handler answers one request (R34); it locks the engine only
+    // around the state work, never while a Change hashes files (R34 addendum).
     {
         let engine = Arc::clone(&engine);
         let stop = Arc::new(AtomicBool::new(false));
@@ -172,8 +173,7 @@ pub fn run_daemon() -> i32 {
             .name("pipe".into())
             .spawn(move || {
                 let handler: socket::Handler = Arc::new(move |request| {
-                    let mut engine = lock_engine(&engine);
-                    server::handle(&mut engine, request)
+                    server::handle_shared(|| lock_engine(&engine), request)
                 });
                 if let Err(e) =
                     socket::serve(&socket_path, token, handler, stop, socket::WRITE_TIMEOUT)

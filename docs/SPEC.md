@@ -403,6 +403,10 @@ The client gives up after 3 seconds when the service does not accept the connect
 
 Tests: `r34_client_times_out_when_the_service_does_not_answer`, `r34_call_times_out_when_the_reply_never_comes`, `r34_pipe_client_times_out_when_the_service_does_not_answer`, `r34_snapshot_runs_outside_the_engine_lock`.
 
+Addendum (22 Nov 2026): a Change that adds or replaces entries reads and hashes their files (the RT6W-03 backfill) without the engine lock. The service takes the lock briefly to check the change and copy the stored entries, reads the files with the lock free, then takes the lock again to apply. When the stored list changed meanwhile, the change is backfilled again (at most 3 times, then refused). So a large exe never stops the tick or the window reports.
+
+Tests: `r34_backfill_hashes_outside_the_engine_lock`, `r34_backfill_revalidates_when_the_list_changed_meanwhile`, `r34_shared_backfill_refuses_an_unreadable_file`.
+
 The window's redesign adds the rules below to R42 and R50. They weaken no lock rule.
 
 ### R53 Intention

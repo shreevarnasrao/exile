@@ -176,3 +176,15 @@ The owner asked to edit a block and its list during the block or once it is sche
 - Repeating blocks are left out: their end is the last day of the repeat, not today's end, so "later" would mean more days, not more minutes. A new block covers that case.
 - The window asks the R19 confirm first, because the change cannot be undone.
 - A dev build refuses any extension (R40), so a dev block never runs past 5 minutes.
+
+## 22 Nov 2026: a Change hashes files outside the engine lock (R34 addendum)
+
+A red-team review found that adding an app to a Block list hashed its file while the pipe handler held the engine lock. A game or IDE exe of several GB took up to 30 s. In that time no blocked app closed, the window reports waited and went stale, and the fail-closed window rule then closed windowless helpers.
+
+- Decision: the pipe reads and hashes the files between two short locks. The first lock checks the change and copies the stored entries. The second lock applies the change.
+- The identity rules stay the same (RT6W-03, RT8W-02): a stored entry at the same path wins, and a new block entry whose file cannot be read refuses the change.
+- When another request changed the stored list during the read, the change is backfilled again with the new stored list, at most 3 times, then refused with "try again".
+- The tampered (R35) and dev-length (R40) checks run in both locks.
+
+What changes if we choose otherwise: with the hash under the lock, one large app on a list can freeze enforcement for up to 30 s.
+

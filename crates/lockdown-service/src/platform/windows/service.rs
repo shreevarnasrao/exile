@@ -466,10 +466,9 @@ fn time_loop(engine: EngineRef, stop: Arc<AtomicBool>) {
 fn pipe_loop(engine: EngineRef, stop: Arc<AtomicBool>, token: String, pipe_name: &str) {
     let handler_stop = Arc::clone(&stop);
     let handler: super::pipe::Handler = Arc::new(move |request| {
-        let response = {
-            let mut guard = lock_engine(&engine);
-            server::handle(&mut guard, request.clone())
-        };
+        // The engine is locked only around the state work: a Change that hashes files does
+        // it without the lock (R34 addendum).
+        let response = server::handle_shared(|| lock_engine(&engine), request.clone());
         // A quit or an allowed uninstall stops the service through this same pipe (R22):
         // the service refuses an SCM stop while locked, and the pipe asks the same question
         // first. The service stops itself cleanly through the normal shutdown path.
