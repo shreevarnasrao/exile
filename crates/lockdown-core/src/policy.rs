@@ -92,16 +92,18 @@ pub fn enforcing_lists<'a>(input: &PolicyInput<'a>) -> Vec<&'a AppList> {
 /// 3. Task Manager / settings app with the switch on: Block.
 /// 4. Chrome not allowed in settings: Block (R28, R29).
 /// 5. any enforcing blocklist matches: Block.
-/// 6. some enforcing allowlist does not match: Block, except a windowless background
-///    process in a protected Windows folder (R45 addendum, 21 Nov 2026).
+/// 6. some enforcing allowlist does not match: Block, except Task Manager and Settings
+///    (their switches decide, R10, R11), and a windowless background process in a protected
+///    Windows folder (R45 addendum, 21 Nov 2026). [`decide_all`] also keeps the windowless
+///    children of a listed app open (Windows).
 /// 7. otherwise Allow.
 ///
 /// One process alone cannot show the R30 tie of a windowless helper to its blocked app; a
 /// whole snapshot goes through [`decide_all`], which adds it.
 pub fn decide(input: &PolicyInput, p: &ProcessInfo) -> Verdict {
     match decide_one(input, p) {
-        Decision::Block => Verdict::Block,
-        Decision::Allow | Decision::Background => Verdict::Allow,
+        Decision::Block | Decision::NotListed => Verdict::Block,
+        Decision::Allow | Decision::Background | Decision::Listed => Verdict::Allow,
     }
 }
 
@@ -112,6 +114,16 @@ enum Decision {
     Allow,
     Block,
     Background,
+    /// Allowed because every enforcing allow list names it.
+    Listed,
+    /// Blocked only because an enforcing allow list does not name it.
+    NotListed,
+}
+
+impl Decision {
+    fn blocks(self) -> bool {
+        matches!(self, Decision::Block | Decision::NotListed)
+    }
 }
 
 fn decide_one(input: &PolicyInput, p: &ProcessInfo) -> Decision {
@@ -124,14 +136,23 @@ fn decide_one(input: &PolicyInput, p: &ProcessInfo) -> Decision {
         return Decision::Allow;
     }
     let settings = &input.state.settings;
+    // Steps 3 and 4 hold during every real block, not during the Health check's test block
+    // alone, which blocks only its own test app.
+    let real_block = input
+        .state
+        .schedules
+        .iter()
+        .any(|s| !s.is_self_check() && schedule_enforcing(s, input));
     // 3. Task Manager / settings app with the switch on: Block (R10, R11).
-    if (settings.block_task_manager && is_task_manager(p, input.os))
-        || (settings.block_settings && is_settings_app(p, input.os))
+    if real_block
+        && ((settings.block_task_manager && is_task_manager(p, input.os))
+            || (settings.block_settings && is_settings_app(p, input.os)))
     {
         return Decision::Block;
     }
     // 4. Chrome not allowed in settings: Block (R28, R29).
-    if is_chrome(p, input.chrome_hashes, input.os)
+    if real_block
+        && is_chrome(p, input.chrome_hashes, input.os)
         && !chrome_is_allowed(p, &settings.chrome_allowed, input.os)
     {
         return Decision::Block;
@@ -150,17 +171,23 @@ fn decide_one(input: &PolicyInput, p: &ProcessInfo) -> Decision {
     // every enforcing allowlist allows it. R45 addendum: a windowless process in a protected
     // Windows folder is a background part of the system or of an installed program.
     let allow_lists: Vec<&&AppList> = lists.iter().filter(|l| l.kind == ListKind::Allow).collect();
-    if !allow_lists.is_empty()
-        && allow_lists.iter().any(|l| {
-            !l.apps
+    if !allow_lists.is_empty() {
+        if allow_lists.iter().all(|l| {
+            l.apps
                 .iter()
                 .any(|e| allow_entry_matches_in(e, p, input.os, input.windows_dir))
-        })
-    {
+        }) {
+            return Decision::Listed;
+        }
+        // R10, R11 (21 Nov 2026): Task Manager and Settings follow their own switches only
+        // (step 3). An allow list that does not name them does not close them.
+        if is_task_manager(p, input.os) || is_settings_app(p, input.os) {
+            return Decision::Allow;
+        }
         if is_windowless_background(p, input.os, input.windows_dir, input.host_hashes) {
             return Decision::Background;
         }
-        return Decision::Block;
+        return Decision::NotListed;
     }
     // 7. Otherwise Allow.
     Decision::Allow
@@ -173,13 +200,14 @@ fn decide_one(input: &PolicyInput, p: &ProcessInfo) -> Decision {
 /// Files itself). So the helpers of a blocked app that share its install path stay blocked.
 pub fn decide_all(input: &PolicyInput, procs: &[ProcessInfo]) -> Vec<Verdict> {
     let mut decisions: Vec<Decision> = procs.iter().map(|p| decide_one(input, p)).collect();
+    free_listed_children(input, procs, &mut decisions);
     if !decisions.contains(&Decision::Background) {
         return decisions.into_iter().map(to_verdict).collect();
     }
     let blocked_folders: Vec<String> = procs
         .iter()
         .zip(&decisions)
-        .filter(|(_, d)| **d == Decision::Block)
+        .filter(|(_, d)| d.blocks())
         .filter_map(|(p, _)| private_folder(&p.path, input))
         .collect();
     // A blocked parent passes its block to a background child; a newly blocked child passes
@@ -188,7 +216,7 @@ pub fn decide_all(input: &PolicyInput, procs: &[ProcessInfo]) -> Vec<Verdict> {
         let blocked_pids: Vec<u32> = procs
             .iter()
             .zip(&decisions)
-            .filter(|(_, d)| **d == Decision::Block)
+            .filter(|(_, d)| d.blocks())
             .map(|(p, _)| p.pid)
             .collect();
         let mut changed = false;
@@ -211,6 +239,39 @@ pub fn decide_all(input: &PolicyInput, procs: &[ProcessInfo]) -> Vec<Verdict> {
     decisions.into_iter().map(to_verdict).collect()
 }
 
+/// Windows, allow lists (21 Nov 2026): a windowless process started by an app the allow
+/// lists name (also through a chain of such processes) is part of that app: the shells, git
+/// and build tools an allowed editor runs. It stays open. A child that shows a window is an
+/// app of its own and still closes, and a block list still closes what it names (step 5
+/// decided that). Linux has no window data in v1, so there every child stays enforced.
+fn free_listed_children(input: &PolicyInput, procs: &[ProcessInfo], decisions: &mut [Decision]) {
+    if input.os != Os::Windows || !decisions.contains(&Decision::Listed) {
+        return;
+    }
+    loop {
+        let listed: Vec<u32> = procs
+            .iter()
+            .zip(decisions.iter())
+            .filter(|(_, d)| **d == Decision::Listed)
+            .map(|(p, _)| p.pid)
+            .collect();
+        let mut changed = false;
+        for (p, d) in procs.iter().zip(decisions.iter_mut()) {
+            if matches!(*d, Decision::NotListed | Decision::Background)
+                && !p.has_window
+                && p.ppid != p.pid
+                && listed.contains(&p.ppid)
+            {
+                *d = Decision::Listed;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 /// The path separators of `os`: both on Windows, `/` on Linux.
 fn separators(os: Os) -> &'static [char] {
     const WINDOWS: &[char] = &['\\', '/'];
@@ -223,8 +284,8 @@ fn separators(os: Os) -> &'static [char] {
 
 fn to_verdict(d: Decision) -> Verdict {
     match d {
-        Decision::Block => Verdict::Block,
-        Decision::Allow | Decision::Background => Verdict::Allow,
+        Decision::Block | Decision::NotListed => Verdict::Block,
+        Decision::Allow | Decision::Background | Decision::Listed => Verdict::Allow,
     }
 }
 

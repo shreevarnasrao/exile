@@ -7,7 +7,7 @@ use lockdown_core::model::{
     AppEntry, AppList, ArgFile, BlockAction, EndRule, ListKind, Millis, Os, ProcessInfo, Schedule,
     Settings, State,
 };
-use lockdown_core::policy::{any_enforcing, decide, PolicyInput, Verdict};
+use lockdown_core::policy::{any_enforcing, decide, decide_all, PolicyInput, Verdict};
 
 const WIN: Os = Os::Windows;
 const LIN: Os = Os::Linux;
@@ -450,6 +450,154 @@ fn r28_chrome_blocked_by_default() {
     st3.schedules.clear();
     let ip3 = input(&st3);
     assert_eq!(decide(&ip3, &chrome), Verdict::Allow);
+}
+
+/// The Health check's test block blocks only its test app: Chrome, Task Manager and Settings
+/// stay open (21 Nov 2026: the check closed Chrome). A real block, or a test block of the
+/// owner's, still closes them.
+#[test]
+fn self_check_block_starts_no_global_rule() {
+    let chrome = with_pe(
+        with_sha(
+            proc(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            CHROME_SHA,
+        ),
+        "chrome.exe",
+        "Google Chrome",
+    );
+    let taskmgr = with_pe(
+        proc(r"C:\Windows\System32\taskmgr.exe"),
+        "taskmgr.exe",
+        "Microsoft® Windows® Operating System",
+    );
+    let probe = proc(r"C:\Users\u\AppData\Local\Temp\lockdown-check-1\lockdown-check.exe");
+    let decide_at = |st: &State, p: &ProcessInfo| {
+        let mut ip = input(st);
+        ip.now = Some(at(10, 0));
+        decide(&ip, p)
+    };
+    let mut st = state();
+    st.settings.block_task_manager = true;
+    st.lists.push(block_list(
+        "check-1",
+        &[r"C:\Users\u\AppData\Local\Temp\lockdown-check-1\lockdown-check.exe"],
+    ));
+    let mut check = sched("check-1-test", "check-1", at(9, 0), at(12, 0));
+    check.test_mode = true;
+    st.schedules.push(check);
+    assert_eq!(decide_at(&st, &probe), Verdict::Block);
+    assert_eq!(decide_at(&st, &chrome), Verdict::Allow);
+    assert_eq!(decide_at(&st, &taskmgr), Verdict::Allow);
+
+    // The same id on a real block counts as a real block.
+    let mut real = st.clone();
+    real.schedules[0].test_mode = false;
+    assert_eq!(decide_at(&real, &chrome), Verdict::Block);
+    assert_eq!(decide_at(&real, &taskmgr), Verdict::Block);
+
+    // Another test block next to the check: the global rules hold.
+    let mut both = st.clone();
+    let mut other = sched("t2", "check-1", at(9, 0), at(12, 0));
+    other.test_mode = true;
+    both.schedules.push(other);
+    assert_eq!(decide_at(&both, &chrome), Verdict::Block);
+}
+
+/// R10, R11 (21 Nov 2026): an allow list that does not name Task Manager or Settings does
+/// not close them; only their switches do.
+#[test]
+fn allow_list_leaves_task_manager_and_settings_to_their_switches() {
+    let taskmgr = with_pe(
+        proc(r"C:\Windows\System32\taskmgr.exe"),
+        "taskmgr.exe",
+        "Task Manager",
+    );
+    let settings_app = with_pe(
+        proc(r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe"),
+        "SystemSettings.exe",
+        "Settings",
+    );
+    let mut st = state();
+    // Both switches are on by default; turn them off to see what the allow list alone does.
+    st.settings.block_task_manager = false;
+    st.settings.block_settings = false;
+    st.lists.push(allow_list(
+        "work",
+        &[r"C:\Users\u\AppData\Local\Programs\t3code\T3 Code (Beta).exe"],
+    ));
+    st.schedules.push(sched("s1", "work", at(9, 0), at(12, 0)));
+    let ip = input(&st);
+    assert_eq!(decide(&ip, &taskmgr), Verdict::Allow);
+    assert_eq!(decide(&ip, &settings_app), Verdict::Allow);
+    let game = proc(r"C:\Games\game.exe");
+    assert_eq!(decide(&ip, &game), Verdict::Block);
+
+    st.settings.block_task_manager = true;
+    st.settings.block_settings = true;
+    let ip = input(&st);
+    assert_eq!(decide(&ip, &taskmgr), Verdict::Block);
+    assert_eq!(decide(&ip, &settings_app), Verdict::Block);
+}
+
+/// Allow lists on Windows (21 Nov 2026): the windowless children of an allowed app (the
+/// shells and tools an allowed editor runs) stay open, through a chain; a child with a
+/// window, and a child a block list names, still close.
+#[test]
+fn allowed_app_keeps_its_windowless_children() {
+    let ide_path = r"C:\Users\u\AppData\Local\Programs\t3code\T3 Code (Beta).exe";
+    let mut st = state();
+    st.lists.push(allow_list("work", &[ide_path]));
+    st.lists.push(block_list("games", &[r"C:\Games\game.exe"]));
+    st.schedules.push(sched("s1", "work", at(9, 0), at(12, 0)));
+    st.schedules.push(sched("s2", "games", at(9, 0), at(12, 0)));
+    let ip = input(&st);
+    let with = |path: &str, pid: u32, ppid: u32, window: bool| {
+        let mut p = proc(path);
+        p.pid = pid;
+        p.ppid = ppid;
+        p.has_window = window;
+        p
+    };
+    let procs = vec![
+        with(ide_path, 10, 1, true),
+        with(r"C:\Windows\System32\cmd.exe", 11, 10, false),
+        with(r"C:\Program Files\Git\cmd\git.exe", 12, 11, false),
+        with(r"C:\Users\u\AppData\Local\node\node.exe", 13, 12, false),
+        // A window from the allowed app's shell: an app of its own.
+        with(r"C:\Users\u\Apps\other.exe", 14, 11, true),
+        // Named by a block list: closes even as a child.
+        with(r"C:\Games\game.exe", 15, 11, false),
+        // Not a child of the allowed app.
+        with(r"C:\Windows\System32\cmd.exe", 16, 1, false),
+    ];
+    assert_eq!(
+        decide_all(&ip, &procs),
+        vec![
+            Verdict::Allow,
+            Verdict::Allow,
+            Verdict::Allow,
+            Verdict::Allow,
+            Verdict::Block,
+            Verdict::Block,
+            Verdict::Block,
+        ]
+    );
+
+    // Linux has no window data in v1: a child stays enforced there.
+    let lin_procs = vec![
+        with("/home/u/apps/ide", 10, 1, false),
+        with("/usr/bin/bash", 11, 10, false),
+    ];
+    let mut st_l = state();
+    st_l.lists.push(allow_list("work", &["/home/u/apps/ide"]));
+    st_l.schedules
+        .push(sched("s1", "work", at(9, 0), at(12, 0)));
+    let mut ip_l = input(&st_l);
+    ip_l.os = Os::Linux;
+    assert_eq!(
+        decide_all(&ip_l, &lin_procs),
+        vec![Verdict::Allow, Verdict::Block]
+    );
 }
 
 /// R29: copies of Chrome are blocked even when Chrome itself is allowed elsewhere.

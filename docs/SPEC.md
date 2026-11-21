@@ -19,6 +19,8 @@ The product name is Lockdown. It runs on Windows and on Linux. The two builds sh
 
 While an allowlist block is active, a checked app may run. Every other app is blocked.
 
+On Windows, a process with no window that a checked app started (also through a chain of such processes) is part of that app and may run: the shells, git and build tools an allowed editor uses. A child that shows a window is an app of its own and is blocked. A blocklist still blocks what it names (21 Nov 2026). Test: `allowed_app_keeps_its_windowless_children`.
+
 Test: `r01_allowlist_blocks_other_apps`.
 
 ### R2 Blocklist
@@ -73,11 +75,13 @@ Test: `r09_break_pauses_enforcement`.
 
 The user can turn on a block of Task Manager on Windows and of the process-kill tools on Linux (`kill`, System Monitor when it is the same binary). The switch applies to the next save. It does not weaken an active block.
 
+Only this switch closes Task Manager. An allow list that does not name it does not close it (21 Nov 2026).
+
 Test: `r10_block_task_manager`.
 
 ### R11 Settings
 
-The user can turn on a block of the system settings app.
+The user can turn on a block of the system settings app. Only this switch closes it. An allow list that does not name it does not close it (21 Nov 2026).
 
 Test: `r11_block_settings`.
 
