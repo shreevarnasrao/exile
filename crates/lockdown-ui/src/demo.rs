@@ -128,7 +128,7 @@ pub fn demo_state() -> State {
                 test_mode: false,
                 cancelled: false,
                 allowance_min: Some(15),
-                intention: Some("Write the chapter 3 draft".into()),
+                intention: None,
             },
             // The repeating schedule (R46): every weekday until four weeks from today.
             Schedule {
@@ -165,7 +165,7 @@ pub fn demo_state() -> State {
                 test_mode: false,
                 cancelled: false,
                 allowance_min: None,
-                intention: None,
+                intention: Some("Write the chapter 3 draft".into()),
             },
         ],
         recent: vec![app("code.exe"), app("game.exe")],

@@ -10,13 +10,17 @@ import {
 import { PageScroll } from "page.slint";
 
 // One cell of the table.
+// Every cell has no width of its own, so the columns share the row by their stretch and the
+// header lines up with the rows.
 component Cell inherits Text {
     font-size: Theme.body;
     color: Theme.text;
     vertical-alignment: center;
     overflow: elide;
+    wrap: no-wrap;
     horizontal-stretch: 2;
-    min-width: Theme.field-short;
+    min-width: 0px;
+    preferred-width: 0px;
 }
 
 export component SchedulesPage inherits PageScroll {
@@ -35,7 +39,7 @@ export component SchedulesPage inherits PageScroll {
             Cell { text: "List"; color: Theme.text-secondary; font-size: Theme.caption; }
             Cell { text: "Starts"; color: Theme.text-secondary; font-size: Theme.caption; }
             Cell { text: "Ends"; color: Theme.text-secondary; font-size: Theme.caption; }
-            Cell { text: "Repeats"; color: Theme.text-secondary; font-size: Theme.caption; }
+            Cell { text: "Repeats"; color: Theme.text-secondary; font-size: Theme.caption; horizontal-stretch: 3; }
             Cell { text: "State"; color: Theme.text-secondary; font-size: Theme.caption; horizontal-stretch: 1; }
         }
         for s in AppState.sched-model: HorizontalLayout {
@@ -44,10 +48,11 @@ export component SchedulesPage inherits PageScroll {
             Cell { text: s.list; }
             Cell { text: s.starts; color: Theme.text-secondary; }
             Cell { text: s.ends; color: Theme.text-secondary; }
-            Cell { text: s.repeats; color: Theme.text-secondary; }
+            Cell { text: s.repeats; color: Theme.text-secondary; horizontal-stretch: 3; }
             HorizontalLayout {
                 horizontal-stretch: 1;
-                min-width: Theme.field-short;
+                min-width: 0px;
+                preferred-width: 0px;
                 spacing: Theme.s2;
                 VerticalLayout {
                     alignment: center;

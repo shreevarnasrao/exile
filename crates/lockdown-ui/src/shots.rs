@@ -381,7 +381,6 @@ pub fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 // The blocked-app card of the background process.
                 if n == 2 * pictures {
-                    let _ = ui.hide();
                     card.set_heading("Chrome blocked".into());
                     card.set_detail("22 min left · Write the chapter 3 draft".into());
                     if let Err(e) = card.show() {
@@ -395,6 +394,7 @@ pub fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
                 let _ = card.hide();
+                let _ = ui.hide();
                 let _ = slint::quit_event_loop();
             },
         );

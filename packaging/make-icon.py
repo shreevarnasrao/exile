@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Draw the Lockdown application icon: packaging/icon.png (256x256 RGBA).
+"""Draw the Lockdown application icon in every size the app ships.
 
-Pure standard library: no PIL. An indigo rounded square with a white padlock, the same
-mark as the Windows icon and the window.
+Pure standard library: no PIL. A jade rounded square (the accent #45c08c of
+crates/lockdown-ui/ui/theme.slint) with a dark padlock, the same mark as the Windows icon,
+the window and the tray.
 Run from the repository root:
 
     python3 packaging/make-icon.py
 
-Out: packaging/icon.png (overwrites).
+Out (overwrites): packaging/icon.png (256 px), crates/lockdown-ui/ui/assets/lockdown-icon.png
+(64 px), and packaging/windows/lockdown.ico (256, 48, 32 and 16 px).
 """
 
 import struct
@@ -18,12 +20,12 @@ SS = 4  # supersampling factor per axis
 
 # Colours (r, g, b, a).
 TRANSPARENT = (0, 0, 0, 0)
-BG = (79, 70, 229, 255)  # indigo, the accent #4f46e5
-BG_EDGE = (67, 56, 202, 255)  # slightly darker inside rounding corner
-BODY = (255, 255, 255, 255)  # white
-BODY_DARK = (230, 230, 245, 255)  # light shade at the bottom of the body
-SHACKLE = (255, 255, 255, 255)  # white
-KEYHOLE = (79, 70, 229, 255)  # same indigo as the background
+BG = (69, 192, 140, 255)  # jade, Theme.accent #45c08c
+BG_EDGE = BG  # flat: no edge band
+BODY = (11, 26, 19, 255)  # Theme.on-accent #0b1a13
+BODY_DARK = BODY  # flat: no bottom band
+SHACKLE = (11, 26, 19, 255)  # the same dark as the body
+KEYHOLE = (69, 192, 140, 255)  # the same jade as the background
 
 
 def clamp(v, lo, hi):
@@ -80,21 +82,23 @@ def sample(sx, sy):
     return BG_EDGE if (px < 12 or px > 244 or py < 12 or py > 244) else BG
 
 
-def render():
-    hi = [[0] * (SIZE * SS * 4) for _ in range(SIZE * SS)]
+def render(size=SIZE):
+    """The icon at `size` px: the 256 px drawing, sampled at that scale."""
+    scale = SIZE / size
+    hi = [[0] * (size * SS * 4) for _ in range(size * SS)]
     # Flat list per row is slow in pure python at 1024x1024; build bytes directly.
     rows = []
-    for sy in range(SIZE * SS):
+    for sy in range(size * SS):
         row = []
-        for sx in range(SIZE * SS):
-            row.append(sample(sx, sy))
+        for sx in range(size * SS):
+            row.append(sample(sx * scale, sy * scale))
         hi[sy] = row
     # Average each SS x SS block into one pixel.
     out = bytearray()
-    for y in range(SIZE):
+    for y in range(size):
         out.append(0)  # filter type 0 for this row, written below after the pixels
         row_bytes = bytearray()
-        for x in range(SIZE):
+        for x in range(size):
             r = g = b = a = 0
             for dy in range(SS):
                 for dx in range(SS):
@@ -109,20 +113,39 @@ def render():
     return bytes(out)
 
 
-def write_png(path, raw):
+def png_bytes(raw, size):
     def chunk(tag, data):
         crc = zlib.crc32(tag + data) & 0xFFFFFFFF
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
 
-    ihdr = struct.pack(">IIBBBBB", SIZE, SIZE, 8, 6, 0, 0, 0)
+    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
     body = chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + body
+
+
+def write(path, data):
     with open(path, "wb") as fh:
-        fh.write(b"\x89PNG\r\n\x1a\n" + body)
+        fh.write(data)
+    print("wrote", path)
+
+
+def ico_bytes(pngs):
+    """A Windows .ico of PNG entries: [(size, png bytes)]."""
+    head = struct.pack("<HHH", 0, 1, len(pngs))
+    offset = 6 + 16 * len(pngs)
+    entries = b""
+    for size, data in pngs:
+        side = 0 if size >= 256 else size
+        entries += struct.pack("<BBBBHHII", side, side, 0, 0, 1, 32, len(data), offset)
+        offset += len(data)
+    return head + entries + b"".join(d for _, d in pngs)
 
 
 def main():
-    write_png("packaging/icon.png", render())
-    print("wrote packaging/icon.png")
+    pngs = {n: png_bytes(render(n), n) for n in (256, 64, 48, 32, 16)}
+    write("packaging/icon.png", pngs[256])
+    write("crates/lockdown-ui/ui/assets/lockdown-icon.png", pngs[64])
+    write("packaging/windows/lockdown.ico", ico_bytes([(n, pngs[n]) for n in (256, 48, 32, 16)]))
 
 
 if __name__ == "__main__":

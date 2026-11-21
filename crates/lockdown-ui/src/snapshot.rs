@@ -386,10 +386,10 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
             st.locked,
             st.time_ok,
             st.trusted_now
-                .map_or_else(|| "unknown yet".to_string(), |t| friendly(t, now, use_24h)),
+                .map_or_else(String::new, |t| friendly(t, now, use_24h)),
             st.tampered,
         ),
-        None => (false, false, "unknown yet".to_string(), false),
+        None => (false, false, String::new(), false),
     };
     let hero = vm.status.as_ref().and_then(focus::hero);
     let testing = !locked && hero.as_ref().is_some_and(|h| h.is_test);
@@ -410,7 +410,7 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
             "Not connected".to_string(),
             "The service is not running".to_string(),
         )
-    } else if let Some(h) = hero.as_ref().filter(|_| locked || testing) {
+    } else if let Some(h) = hero.as_ref() {
         (
             if h.is_test { "Test running" } else { "Locked" }.to_string(),
             until_cap(h),

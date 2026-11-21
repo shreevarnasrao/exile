@@ -3,7 +3,7 @@
 // components.slint (the controls); each page has its own file in pages/. The pages only show
 // state: every save goes out as an ipc::Request through a callback, and the service judges.
 
-import { DatePickerPopup, TimePickerPopup, Date, Time } from "std-widgets.slint";
+import { DatePickerPopup, TimePickerPopup, Date, Time, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { AppState } from "state.slint";
 import { InfoBar, InfoKind } from "components.slint";
@@ -30,6 +30,8 @@ export component LockdownUI inherits Window {
     min-height: 520px;
     background: Theme.page;
     default-font-family: Theme.font;
+    // The date and time pickers come from the std widgets: they follow the dark theme too.
+    init => { Palette.color-scheme = ColorScheme.dark; }
 
     // The field the open date or time picker writes.
     property <string> pick-target;
@@ -114,8 +116,8 @@ export component LockdownUI inherits Window {
     }
 
     date-popup := DatePickerPopup {
-        x: (root.width - self.width) / 2;
-        y: (root.height - self.height) / 2;
+        x: (root.width - self.preferred-width) / 2;
+        y: (root.height - self.preferred-height) / 2;
         title: "Pick a date";
         date: root.pick-date;
         accepted(d) => {
@@ -125,8 +127,8 @@ export component LockdownUI inherits Window {
         canceled => { date-popup.close(); }
     }
     time-popup := TimePickerPopup {
-        x: (root.width - self.width) / 2;
-        y: (root.height - self.height) / 2;
+        x: (root.width - self.preferred-width) / 2;
+        y: (root.height - self.preferred-height) / 2;
         title: "Pick a time";
         time: root.pick-time;
         use-24-hour-format: AppState.use-24h;

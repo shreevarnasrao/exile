@@ -171,6 +171,6 @@ export component StatusPage inherits PageScroll {
 
     Rectangle { height: Theme.s4; }
     Caption {
-        text: AppState.status-row.time-label + ". The time now: " + AppState.status-row.trusted + " IST.";
+        text: AppState.status-row.trusted == "" ? AppState.status-row.time-label + "." : AppState.status-row.time-label + ". The time now: " + AppState.status-row.trusted + " IST.";
     }
 }
