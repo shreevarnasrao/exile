@@ -941,15 +941,26 @@ mod tests {
         assert_eq!(vm.focus_again_words(), "Games · 1 h 30 min · Pomodoro 25/5");
         vm.focus_again();
         assert!(vm.confirm_needed(), "Focus again still asks first (R19)");
-        assert!(vm.sent_changes().is_empty(), "nothing is sent before the confirm");
+        assert!(
+            vm.sent_changes().is_empty(),
+            "nothing is sent before the confirm"
+        );
         vm.confirm();
         let sent = vm.sent_changes();
         let Some(Change::AddSchedule { schedule }) = sent.last() else {
             panic!("the repeat is a schedule with breaks, got {sent:?}");
         };
         assert_eq!(schedule.list_id, "l2");
-        assert_eq!(schedule.end, EndRule::At { end: now + 90 * MIN_MS });
-        assert_eq!(schedule.breaks.map(|b| (b.work_min, b.break_min)), Some((25, 5)));
+        assert_eq!(
+            schedule.end,
+            EndRule::At {
+                end: now + 90 * MIN_MS
+            }
+        );
+        assert_eq!(
+            schedule.breaks.map(|b| (b.work_min, b.break_min)),
+            Some((25, 5))
+        );
         assert_eq!(schedule.intention.as_deref(), Some("Thesis"));
         // While that block holds, Status does not offer it again.
         vm.refresh();
@@ -1093,7 +1104,11 @@ mod tests {
         let now = ist::from_ist(2026, 11, 21, 14, 0);
         let mut vm = vm_at(state(ListKind::Block), now);
         let chips: Vec<String> = vm.end_chips().into_iter().map(|c| c.0).collect();
-        assert_eq!(chips, vec!["5 PM", "9 PM", "Tomorrow 9 AM"], "12 PM is past");
+        assert_eq!(
+            chips,
+            vec!["5 PM", "9 PM", "Tomorrow 9 AM"],
+            "12 PM is past"
+        );
         vm.pick_end_chip(2);
         assert_eq!(vm.start_end_kind, 1);
         assert_eq!(
@@ -1151,7 +1166,10 @@ mod tests {
         assert_eq!(
             blocked_reason(
                 &st,
-                &row("SystemSettings.exe", "C:\\Windows\\ImmersiveControlPanel\\SystemSettings.exe")
+                &row(
+                    "SystemSettings.exe",
+                    "C:\\Windows\\ImmersiveControlPanel\\SystemSettings.exe"
+                )
             ),
             "Settings lock"
         );
@@ -1163,19 +1181,28 @@ mod tests {
             "RuntimeBroker.exe",
             "C:\\Windows\\System32\\RuntimeBroker.exe"
         ));
-        assert!(!is_system_noise("Taskmgr.exe", "C:\\Windows\\System32\\Taskmgr.exe"));
+        assert!(!is_system_noise(
+            "Taskmgr.exe",
+            "C:\\Windows\\System32\\Taskmgr.exe"
+        ));
         assert!(!is_system_noise("steam.exe", "D:\\Steam\\steam.exe"));
         // The view-model rows: one per app, the reason, no Windows helper.
         let mut vm = vm_at(st, now);
         vm.backend_fake().blocked = vec![
-            row("RuntimeBroker.exe", "C:\\Windows\\System32\\RuntimeBroker.exe"),
+            row(
+                "RuntimeBroker.exe",
+                "C:\\Windows\\System32\\RuntimeBroker.exe",
+            ),
             row("steam.exe", "D:\\Steam\\steam.exe"),
             row("steam.exe", "D:\\Steam\\steam.exe"),
         ];
         vm.refresh();
         let rows = vm.blocked_rows();
         assert_eq!(rows.len(), 1);
-        assert_eq!((rows[0].0.as_str(), rows[0].1.as_str()), ("Steam", "On Games"));
+        assert_eq!(
+            (rows[0].0.as_str(), rows[0].1.as_str()),
+            ("Steam", "On Games")
+        );
     }
 
     #[test]

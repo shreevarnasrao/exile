@@ -62,7 +62,11 @@ fn blocked_demo() -> Vec<BlockedApp> {
         row("steam.exe", r"C:\Program Files (x86)\Steam\steam.exe", 4),
         // A part of Windows the user never opened: Recently blocked leaves it out.
         row("SearchHost.exe", r"C:\Windows\SystemApps\SearchHost.exe", 6),
-        row("chrome.exe", r"C:\Program Files\Google\Chrome\Application\chrome.exe", 9),
+        row(
+            "chrome.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            9,
+        ),
         row("game.exe", r"C:\apps\game.exe", 11),
     ]
 }
@@ -70,8 +74,14 @@ fn blocked_demo() -> Vec<BlockedApp> {
 /// The apps with a window open now, as the Start summary reads them.
 fn running_demo() -> Vec<FoundApp> {
     [
-        ("Spotify", r"C:\Users\me\AppData\Roaming\Spotify\Spotify.exe"),
-        ("Discord", r"C:\Users\me\AppData\Local\Discord\app-1.0\Discord.exe"),
+        (
+            "Spotify",
+            r"C:\Users\me\AppData\Roaming\Spotify\Spotify.exe",
+        ),
+        (
+            "Discord",
+            r"C:\Users\me\AppData\Local\Discord\app-1.0\Discord.exe",
+        ),
         ("Code", r"C:\apps\code.exe"),
     ]
     .into_iter()
@@ -275,8 +285,7 @@ fn scenes() -> Vec<Scene> {
             name: "message",
             make: || {
                 let mut vm = demo_vm(1);
-                vm.message =
-                    Some("A block uses this list. The change waits until it ends.".into());
+                vm.message = Some("A block uses this list. The change waits until it ends.".into());
                 vm
             },
             window: nothing,
@@ -401,7 +410,9 @@ fn snap(
     shot: &Result<slint::SharedPixelBuffer<slint::Rgba8Pixel>, slint::PlatformError>,
     file: &Path,
 ) -> Result<(), String> {
-    let shot = shot.as_ref().map_err(|e| format!("{}: {e}", file.display()))?;
+    let shot = shot
+        .as_ref()
+        .map_err(|e| format!("{}: {e}", file.display()))?;
     write_png(file, shot).map_err(|e| format!("{}: {e}", file.display()))
 }
 

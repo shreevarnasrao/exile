@@ -19,8 +19,8 @@ use crate::focus;
 use crate::icons::Icon;
 use crate::vm::{friendly, friendly_date, AppVM, CONFIRM_TEXT};
 use crate::{
-    AllowRow, AppRow, AppState, BlockRow, BlockedRow, ChipRow, DateValue, DayRow, HeroRow,
-    ListRow, LockdownUI, PickRow, SchedRow, StatsRow, StatusRow, TimeValue, TimedRow,
+    AllowRow, AppRow, AppState, BlockRow, BlockedRow, ChipRow, DateValue, DayRow, HeroRow, ListRow,
+    LockdownUI, PickRow, SchedRow, StatsRow, StatusRow, TimeValue, TimedRow,
 };
 
 fn now_millis() -> Millis {
@@ -406,7 +406,10 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
     let (side_title, side_detail) = if vm.connecting() {
         ("Connecting…".to_string(), String::new())
     } else if vm.service_down {
-        ("Not connected".to_string(), "The service is not running".to_string())
+        (
+            "Not connected".to_string(),
+            "The service is not running".to_string(),
+        )
     } else if let Some(h) = hero.as_ref().filter(|_| locked || testing) {
         (
             if h.is_test { "Test running" } else { "Locked" }.to_string(),
@@ -589,7 +592,9 @@ pub fn hero_row(h: &HeroSnap, left_ms: Option<Millis>) -> HeroRow {
         list: h.list.clone().into(),
         kind: h.kind.clone().into(),
         is_test: h.is_test,
-        countdown: left_ms.map_or_else(|| "Until restart".to_string(), focus::countdown).into(),
+        countdown: left_ms
+            .map_or_else(|| "Until restart".to_string(), focus::countdown)
+            .into(),
         until: h.until.clone().into(),
         intention: h.intention.clone().into(),
         in_break: h.in_break,
@@ -640,15 +645,31 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
 
     // Settings
     val!(get_use_24h, set_use_24h, new.use_24h);
-    val!(get_block_task_manager, set_block_task_manager, new.block_task_manager);
+    val!(
+        get_block_task_manager,
+        set_block_task_manager,
+        new.block_task_manager
+    );
     val!(get_block_settings, set_block_settings, new.block_settings);
     val!(get_protection_on, set_protection_on, new.protection_on);
     val!(get_action_index, set_action_index, new.action_index);
-    val!(get_notify_block_start, set_notify_block_start, new.notify[0]);
-    val!(get_notify_break_start, set_notify_break_start, new.notify[1]);
+    val!(
+        get_notify_block_start,
+        set_notify_block_start,
+        new.notify[0]
+    );
+    val!(
+        get_notify_break_start,
+        set_notify_break_start,
+        new.notify[1]
+    );
     val!(get_notify_break_end, set_notify_break_end, new.notify[2]);
     val!(get_notify_block_end, set_notify_block_end, new.notify[3]);
-    val!(get_notify_app_blocked, set_notify_app_blocked, new.notify[4]);
+    val!(
+        get_notify_app_blocked,
+        set_notify_app_blocked,
+        new.notify[4]
+    );
     if changed(&|o| o.chrome_paths == new.chrome_paths) {
         g.set_chrome_paths(strings(&new.chrome_paths));
     }
@@ -710,8 +731,16 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
                 .collect(),
         ));
     }
-    text!(get_start_end_date_words, set_start_end_date_words, new.start_end_date_words);
-    text!(get_start_end_time_words, set_start_end_time_words, new.start_end_time_words);
+    text!(
+        get_start_end_date_words,
+        set_start_end_date_words,
+        new.start_end_date_words
+    );
+    text!(
+        get_start_end_time_words,
+        set_start_end_time_words,
+        new.start_end_time_words
+    );
     g.set_start_end_date(date(new.start_end_date));
     g.set_start_end_time(time(new.start_end_time));
     val!(get_break_mode, set_break_mode, new.break_mode);
@@ -723,12 +752,28 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
     text!(get_breaks_words, set_breaks_words, new.breaks_words);
     text!(get_start_warning, set_start_warning, new.start_warning);
     text!(get_start_end_big, set_start_end_big, new.start_end_big);
-    text!(get_start_end_caption, set_start_end_caption, new.start_end_caption);
-    text!(get_start_list_line, set_start_list_line, new.start_list_line);
+    text!(
+        get_start_end_caption,
+        set_start_end_caption,
+        new.start_end_caption
+    );
+    text!(
+        get_start_list_line,
+        set_start_list_line,
+        new.start_list_line
+    );
     text!(get_also_blocked, set_also_blocked, new.also_blocked);
     text!(get_will_close, set_will_close, new.will_close);
-    text!(get_focus_again_words, set_focus_again_words, new.focus_again_words);
-    val!(get_can_focus_again, set_can_focus_again, new.can_focus_again);
+    text!(
+        get_focus_again_words,
+        set_focus_again_words,
+        new.focus_again_words
+    );
+    val!(
+        get_can_focus_again,
+        set_can_focus_again,
+        new.can_focus_again
+    );
 
     // Schedules
     if changed(&|o| o.sched_rows == new.sched_rows) {
@@ -745,20 +790,44 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
                 .collect(),
         ));
     }
-    val!(get_schedule_list_index, set_schedule_list_index, new.schedule_list_index);
-    text!(get_sched_date_words, set_sched_date_words, new.sched_date_words);
-    text!(get_sched_time_words, set_sched_time_words, new.sched_time_words);
+    val!(
+        get_schedule_list_index,
+        set_schedule_list_index,
+        new.schedule_list_index
+    );
+    text!(
+        get_sched_date_words,
+        set_sched_date_words,
+        new.sched_date_words
+    );
+    text!(
+        get_sched_time_words,
+        set_sched_time_words,
+        new.sched_time_words
+    );
     g.set_sched_date(date(new.sched_date));
     g.set_sched_time(time(new.sched_time));
     val!(get_sched_end_kind, set_sched_end_kind, new.sched_end_kind);
     text!(get_sched_lasts_h, set_sched_lasts_h, new.sched_lasts_h);
     text!(get_sched_lasts_m, set_sched_lasts_m, new.sched_lasts_m);
-    text!(get_sched_end_date_words, set_sched_end_date_words, new.sched_end_date_words);
-    text!(get_sched_end_time_words, set_sched_end_time_words, new.sched_end_time_words);
+    text!(
+        get_sched_end_date_words,
+        set_sched_end_date_words,
+        new.sched_end_date_words
+    );
+    text!(
+        get_sched_end_time_words,
+        set_sched_end_time_words,
+        new.sched_end_time_words
+    );
     g.set_sched_end_date(date(new.sched_end_date));
     g.set_sched_end_time(time(new.sched_end_time));
     val!(get_repeat_kind, set_repeat_kind, new.repeat_kind);
-    text!(get_repeat_until_words, set_repeat_until_words, new.repeat_until_words);
+    text!(
+        get_repeat_until_words,
+        set_repeat_until_words,
+        new.repeat_until_words
+    );
     g.set_repeat_until(date(new.repeat_until));
     if changed(&|o| o.days == new.days) {
         g.set_day_model(model(
@@ -771,7 +840,11 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
                 .collect(),
         ));
     }
-    text!(get_schedule_summary, set_schedule_summary, new.schedule_summary);
+    text!(
+        get_schedule_summary,
+        set_schedule_summary,
+        new.schedule_summary
+    );
 
     // Status
     if changed(&|o| o.hero == new.hero) {
@@ -847,7 +920,11 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
     text!(get_confirm_text, set_confirm_text, new.confirm_text);
     text!(get_confirm_title, set_confirm_title, new.confirm_title);
     text!(get_confirm_words, set_confirm_words, new.confirm_words);
-    text!(get_confirm_intention, set_confirm_intention, new.confirm_intention);
+    text!(
+        get_confirm_intention,
+        set_confirm_intention,
+        new.confirm_intention
+    );
     text!(get_confirm_also, set_confirm_also, new.confirm_also);
     text!(get_confirm_close, set_confirm_close, new.confirm_close);
 
@@ -872,8 +949,7 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
         // A tick changes one row: change it in place, so the keyboard stays on that row.
         let same_rows = old.is_some_and(|o| {
             o.picker_rows.len() == new.picker_rows.len()
-                && o
-                    .picker_rows
+                && o.picker_rows
                     .iter()
                     .zip(&new.picker_rows)
                     .all(|(a, b)| a.app == b.app)

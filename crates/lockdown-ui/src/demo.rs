@@ -1,7 +1,9 @@
 //! The demo data of `--fake` and of the screenshots: no scan of the real computer, and times
 //! around now, so every page shows live rows.
 
-use lockdown_core::model::{AppEntry, AppList, Breaks, EndRule, ListKind, Repeat, Schedule, Settings, State};
+use lockdown_core::model::{
+    AppEntry, AppList, Breaks, EndRule, ListKind, Repeat, Schedule, Settings, State,
+};
 
 use crate::installed;
 

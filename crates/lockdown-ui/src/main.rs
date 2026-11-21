@@ -211,10 +211,7 @@ enum Hub {
         poll_queued: Arc<AtomicBool>,
     },
     /// The screenshots: the view-model on the window's thread, each action shown at once.
-    Local(
-        Rc<RefCell<(AppVM, IconCache)>>,
-        slint::Weak<LockdownUI>,
-    ),
+    Local(Rc<RefCell<(AppVM, IconCache)>>, slint::Weak<LockdownUI>),
 }
 
 impl Hub {
@@ -542,7 +539,8 @@ fn wire(ui: &LockdownUI, hub: &Hub) {
     });
     on!(on_allowance_min_changed, |vm, s| vm
         .set_allowance_min(s.to_string()));
-    on!(on_intention_changed, |vm, s| vm.set_intention(s.to_string()));
+    on!(on_intention_changed, |vm, s| vm
+        .set_intention(s.to_string()));
     on!(on_start_now, |vm| {
         vm.running_apps = installed::running_now();
         vm.start_now();

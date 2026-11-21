@@ -196,9 +196,7 @@ mod win {
     /// The card's place: the bottom right corner of the work area, above the taskbar.
     fn place(card: &BlockedCard) {
         use windows_sys::Win32::Foundation::RECT;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SystemParametersInfoW, SPI_GETWORKAREA,
-        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
         let mut area = RECT {
             left: 0,
             top: 0,
@@ -217,7 +215,10 @@ mod win {
         let margin = (CARD_MARGIN * w.scale_factor()) as i32;
         let x = area.right - size.width as i32 - margin;
         let y = area.bottom - size.height as i32 - margin;
-        w.set_position(slint::PhysicalPosition::new(x.max(area.left), y.max(area.top)));
+        w.set_position(slint::PhysicalPosition::new(
+            x.max(area.left),
+            y.max(area.top),
+        ));
     }
 
     /// Start the window: the same lockdown.exe, with `args`.
