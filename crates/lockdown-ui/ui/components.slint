@@ -122,14 +122,14 @@ export component Dot inherits Rectangle {
     background: tint;
 }
 
-// The keyboard focus ring: a white line just outside a control, as Windows 11 draws it.
+// The keyboard focus ring: a white line just outside a control, as Windows 11 draws it. The
+// control sets its size: its own size plus `out` on each side.
 component FocusRing inherits Rectangle {
     in property <bool> shown;
     in property <length> radius: Theme.r-control;
-    x: -(Theme.focus-width + Theme.stroke-width);
-    y: -(Theme.focus-width + Theme.stroke-width);
-    width: parent.width + 2 * (Theme.focus-width + Theme.stroke-width);
-    height: parent.height + 2 * (Theme.focus-width + Theme.stroke-width);
+    out property <length> out: Theme.focus-width + Theme.stroke-width;
+    x: -self.out;
+    y: -self.out;
     border-radius: radius + Theme.focus-width;
     border-width: shown ? Theme.focus-width : 0px;
     border-color: Theme.focus;
@@ -184,7 +184,11 @@ export component Button inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    FocusRing { shown: fs.has-focus; }
+    FocusRing {
+        shown: fs.has-focus;
+        width: parent.width + 2 * self.out;
+        height: parent.height + 2 * self.out;
+    }
     fs := FocusScope {
         enabled: root.enabled;
         key-pressed(e) => {
@@ -225,7 +229,7 @@ export component TextField inherits Rectangle {
     border-color: Theme.stroke-control;
     opacity: root.enabled ? 1.0 : 0.5;
     ta := TouchArea {
-        mouse-cursor: text;
+        mouse-cursor: MouseCursor.text;
         clicked => { input.focus(); }
     }
     HorizontalLayout {
@@ -316,7 +320,11 @@ export component Select inherits Rectangle {
             Glyph { commands: Icons.chevron-down; tint: Theme.text-secondary; }
         }
     }
-    FocusRing { shown: fs.has-focus; }
+    FocusRing {
+        shown: fs.has-focus;
+        width: parent.width + 2 * self.out;
+        height: parent.height + 2 * self.out;
+    }
     fs := FocusScope {
         enabled: root.enabled;
         key-pressed(e) => {
@@ -446,7 +454,11 @@ export component Toggle inherits Rectangle {
         background: root.checked ? Theme.on-accent : Theme.text-secondary;
         animate x, width { duration: Theme.quick; easing: ease-out; }
     }
-    FocusRing { shown: tf.has-focus; radius: Theme.toggle-h / 2; }
+    FocusRing {
+        shown: tf.has-focus; radius: Theme.toggle-h / 2;
+        width: parent.width + 2 * self.out;
+        height: parent.height + 2 * self.out;
+    }
     tf := FocusScope {
         enabled: root.enabled;
         key-pressed(e) => {
@@ -501,7 +513,11 @@ export component CheckBox inherits HorizontalLayout {
                 commands: Icons.check;
                 tint: root.fixed ? Theme.text-secondary : Theme.on-accent;
             }
-            FocusRing { shown: cf.has-focus; }
+            FocusRing {
+        shown: cf.has-focus;
+        width: parent.width + 2 * self.out;
+        height: parent.height + 2 * self.out;
+    }
             cf := FocusScope {
                 enabled: root.enabled && !root.fixed;
                 key-pressed(e) => {
@@ -561,7 +577,11 @@ export component Segment inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    FocusRing { shown: sf.has-focus; }
+    FocusRing {
+        shown: sf.has-focus;
+        width: parent.width + 2 * self.out;
+        height: parent.height + 2 * self.out;
+    }
     sf := FocusScope {
         key-pressed(e) => {
             if (e.text == " " || e.text == "\n") {
@@ -791,7 +811,11 @@ export component NavItem inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    FocusRing { shown: nf.has-focus; }
+    FocusRing {
+        shown: nf.has-focus;
+        width: parent.width + 2 * self.out;
+        height: parent.height + 2 * self.out;
+    }
     nf := FocusScope {
         key-pressed(e) => {
             if (e.text == " " || e.text == "\n") {
@@ -838,7 +862,11 @@ export component ListItem inherits Rectangle {
             Text { text: root.kind; font-size: Theme.caption; color: Theme.text-secondary; overflow: elide; }
         }
     }
-    FocusRing { shown: lf.has-focus; }
+    FocusRing {
+        shown: lf.has-focus;
+        width: parent.width + 2 * self.out;
+        height: parent.height + 2 * self.out;
+    }
     lf := FocusScope {
         key-pressed(e) => {
             if (e.text == " " || e.text == "\n") {
@@ -936,7 +964,11 @@ export component Radio inherits Rectangle {
             Text { text: root.help; font-size: Theme.caption; color: Theme.text-secondary; wrap: word-wrap; }
         }
     }
-    FocusRing { shown: rf.has-focus; }
+    FocusRing {
+        shown: rf.has-focus;
+        width: parent.width + 2 * self.out;
+        height: parent.height + 2 * self.out;
+    }
     rf := FocusScope {
         key-pressed(e) => {
             if (e.text == " " || e.text == "\n") {
