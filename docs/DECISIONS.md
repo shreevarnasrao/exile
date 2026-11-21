@@ -177,6 +177,17 @@ The owner asked to edit a block and its list during the block or once it is sche
 - The window asks the R19 confirm first, because the change cannot be undone.
 - A dev build refuses any extension (R40), so a dev block never runs past 5 minutes.
 
+## 22 Nov 2026: the desktop part minimizes blocked apps on Windows (R12 addendum)
+
+A review found that the Minimize block action closed apps on the real Windows service. The service runs in session 0, where EnumWindows sees none of the user's windows. So its minimize found no window, and the engine closed the app. Unsaved work was lost, which Minimize exists to prevent. The tests passed only because the fake platform's minimize always worked.
+
+- Decision: the desktop part (the `--background` process in the user's session) minimizes. It already sends a window report every second. The service now answers that report with the pids to minimize. The desktop part minimizes their windows with `SW_FORCEMINIMIZE`, which does not wait for a hung app. A Store app is minimized through its ApplicationFrameHost frame.
+- Fail closed, as R12 says: the app closes when there is no fresh window report, when the desktop part found no window for it, or when the desktop part did not pick the minimize up within 3 seconds. 3 seconds is shorter than the 5-second report age, so a stopped desktop part never leaves an app open longer than before.
+- Wire format: `ReportWindows` gets `minimize_failed` with `#[serde(default)]`, so an older report still decodes. The answer stays `Ok` when there is nothing to minimize, so an older desktop part keeps working until a block asks it to minimize.
+- Linux is unchanged: the service has no window reports there and uses the platform minimize call.
+
+What changes if we choose otherwise: with the session-0 minimize, Minimize means Close on Windows. With a separate request that the desktop part polls, there would be a second connection and a second cadence for the same data.
+
 ## 22 Nov 2026: a Change hashes files outside the engine lock (R34 addendum)
 
 A red-team review found that adding an app to a Block list hashed its file while the pipe handler held the engine lock. A game or IDE exe of several GB took up to 30 s. In that time no blocked app closed, the window reports waited and went stale, and the fail-closed window rule then closed windowless helpers.
@@ -187,4 +198,3 @@ A red-team review found that adding an app to a Block list hashed its file while
 - The tampered (R35) and dev-length (R40) checks run in both locks.
 
 What changes if we choose otherwise: with the hash under the lock, one large app on a list can freeze enforcement for up to 30 s.
-
