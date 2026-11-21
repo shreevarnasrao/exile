@@ -47,8 +47,7 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, GetLongPathNameW, VerQueryValueW, DELETE,
-    FILE_ADD_FILE,
-    FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE,
+    FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE,
     FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_WRITE_DATA,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
@@ -1723,9 +1722,18 @@ mod tests {
     /// R43 addendum (22 Nov 2026): the `\\?\` prefix is dropped, plain paths stay as they are.
     #[test]
     fn r43_strip_verbatim_prefix() {
-        assert_eq!(strip_verbatim(r"\\?\C:\Program Files\a.exe"), r"C:\Program Files\a.exe");
-        assert_eq!(strip_verbatim(r"\\?\UNC\srv\share\a.exe"), r"\\srv\share\a.exe");
-        assert_eq!(strip_verbatim(r"C:\Program Files\a.exe"), r"C:\Program Files\a.exe");
+        assert_eq!(
+            strip_verbatim(r"\\?\C:\Program Files\a.exe"),
+            r"C:\Program Files\a.exe"
+        );
+        assert_eq!(
+            strip_verbatim(r"\\?\UNC\srv\share\a.exe"),
+            r"\\srv\share\a.exe"
+        );
+        assert_eq!(
+            strip_verbatim(r"C:\Program Files\a.exe"),
+            r"C:\Program Files\a.exe"
+        );
         assert_eq!(strip_verbatim(r"\\srv\share\a.exe"), r"\\srv\share\a.exe");
         // A device path is no drive path: it stays as it was.
         assert_eq!(
@@ -1785,8 +1793,15 @@ mod tests {
             seen.eq_ignore_ascii_case(&long),
             "started as {short}, reported as {seen}, want {long}"
         );
-        let row = snap.iter().find(|p| p.pid == pid).expect("the child is in the snapshot");
-        assert!(row.path.eq_ignore_ascii_case(&long), "snapshot path {}", row.path);
+        let row = snap
+            .iter()
+            .find(|p| p.pid == pid)
+            .expect("the child is in the snapshot");
+        assert!(
+            row.path.eq_ignore_ascii_case(&long),
+            "snapshot path {}",
+            row.path
+        );
     }
 
     #[test]

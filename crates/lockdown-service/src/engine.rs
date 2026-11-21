@@ -437,8 +437,8 @@ impl<P: Platform> Engine<P> {
         if !self.window_reports_on {
             return;
         }
-        let in_grace = mono >= self.window_reports_since
-            && mono - self.window_reports_since < START_GRACE_MS;
+        let in_grace =
+            mono >= self.window_reports_since && mono - self.window_reports_since < START_GRACE_MS;
         for p in procs.iter_mut() {
             p.has_window = match self.window_reports.get(&p.session) {
                 Some((at, pids)) if mono >= *at && mono - *at <= WINDOW_REPORT_MAX_AGE_MS => {
@@ -1361,7 +1361,10 @@ mod tests {
         let mut e = windows_report_engine(
             tmp.path(),
             vec![
-                proc(7, r"C:\Program Files (x86)\Steam\steamapps\common\Game\game.exe"),
+                proc(
+                    7,
+                    r"C:\Program Files (x86)\Steam\steamapps\common\Game\game.exe",
+                ),
                 windowless(proc(8, r"C:\Program Files\Common Files\Vendor\helper.exe")),
             ],
         );
@@ -1438,7 +1441,10 @@ mod tests {
         let mut e = windows_report_engine(
             tmp.path(),
             vec![
-                proc(7, r"C:\Program Files (x86)\Steam\steamapps\common\Game\game.exe"),
+                proc(
+                    7,
+                    r"C:\Program Files (x86)\Steam\steamapps\common\Game\game.exe",
+                ),
                 windowless(proc(8, helper)),
                 other,
             ],
@@ -1477,7 +1483,10 @@ mod tests {
                     7,
                     r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe",
                 )),
-                windowless(proc(8, r"C:\Program Files\Common Files\Vendor\SECOCL64.exe")),
+                windowless(proc(
+                    8,
+                    r"C:\Program Files\Common Files\Vendor\SECOCL64.exe",
+                )),
                 proc(9, r"C:\Users\u\AppData\Local\game\game.exe"),
                 proc(10, r"D:\Games\game.exe"),
             ],

@@ -909,7 +909,14 @@ mod tests {
             // The server thread mirrors client_session: when the talk ends, it closes
             // the handles, which is what the client sees as the disconnect (R34).
             let session = thread::spawn(move || {
-                client_talk(&io, &token, &handler, &Caller::default(), hello_window, idle);
+                client_talk(
+                    &io,
+                    &token,
+                    &handler,
+                    &Caller::default(),
+                    hello_window,
+                    idle,
+                );
                 unsafe {
                     let _ = CloseHandle(io.read_ev);
                     let _ = CloseHandle(io.write_ev);
