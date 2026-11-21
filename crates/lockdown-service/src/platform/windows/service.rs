@@ -680,9 +680,7 @@ fn start_ui(install: &Path, session: u32) {
     let env = match UserEnvironment::of(token) {
         Ok(env) => Some(env),
         Err(err) => {
-            eprintln!(
-                "[lockdownd] cannot build the user environment for session {session}: {err}"
-            );
+            eprintln!("[lockdownd] cannot build the user environment for session {session}: {err}");
             None
         }
     };

@@ -96,7 +96,13 @@ pub fn serve(
     handler: Handler,
     stop: Arc<AtomicBool>,
 ) -> io::Result<()> {
-    serve_counted(pipe_name, token, handler, stop, Arc::new(AtomicUsize::new(0)))
+    serve_counted(
+        pipe_name,
+        token,
+        handler,
+        stop,
+        Arc::new(AtomicUsize::new(0)),
+    )
 }
 
 /// [`serve`], with `watchers` counting the live stop-watcher threads, so a test can check
@@ -850,7 +856,11 @@ mod tests {
             .collect();
         assert_eq!(watchers.load(Ordering::Relaxed), 8);
         drop(guards);
-        assert_eq!(settle(&watchers, 0), 0, "every watcher ended after its release");
+        assert_eq!(
+            settle(&watchers, 0),
+            0,
+            "every watcher ended after its release"
+        );
     }
 
     #[test]

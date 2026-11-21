@@ -699,7 +699,8 @@ impl<P: Platform> Engine<P> {
         events: &mut Vec<Event>,
     ) {
         let at = now.unwrap_or(0);
-        self.last_blocked_event.retain(|_, last| mono - *last < BLOCKED_EVENT_EVERY_MS);
+        self.last_blocked_event
+            .retain(|_, last| mono - *last < BLOCKED_EVENT_EVERY_MS);
         // One tick can touch a pid once (the plan names each blocked process once); the
         // dedup keeps a repeated pid in the same tick from moving its own row twice.
         let mut acted: Vec<u32> = Vec::new();
@@ -2184,7 +2185,11 @@ mod tests {
         }
         assert_eq!(e.platform.killed.len(), 120, "every relaunch is closed");
         assert_eq!(total, 1, "one AppBlocked in the first minute");
-        assert_eq!(e.status().recent_blocked.len(), 1, "one row in the first minute");
+        assert_eq!(
+            e.status().recent_blocked.len(),
+            1,
+            "one row in the first minute"
+        );
 
         // 60 s after the first event the next pid gets one row and one event again.
         e.platform.procs = vec![proc(500, "/opt/games/game")];

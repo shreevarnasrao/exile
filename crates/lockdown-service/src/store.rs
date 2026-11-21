@@ -246,7 +246,11 @@ mod tests {
         // A write that fails before the rename: the placeholder stays as it was.
         let failed = Store::open_with(tmp.path(), &|_| Err(io::Error::other("power cut")));
         assert!(failed.is_err());
-        assert_eq!(fs::read(&key).expect("key read"), b"", "the old key file is untouched");
+        assert_eq!(
+            fs::read(&key).expect("key read"),
+            b"",
+            "the old key file is untouched"
+        );
 
         // A write that works: at the secure step the temp file holds the whole new key and
         // the final key file is still the old one; after open the key is in place.
@@ -259,9 +263,16 @@ mod tests {
         })
         .expect("open");
         assert_eq!(load, LoadResult::Fresh);
-        assert_eq!(*seen.borrow(), Some((32, 0)), "32-byte temp key, old key untouched");
+        assert_eq!(
+            *seen.borrow(),
+            Some((32, 0)),
+            "32-byte temp key, old key untouched"
+        );
         assert_eq!(fs::read(&key).expect("key read").len(), 32);
-        assert!(!tmp.path().join("key.tmp").exists(), "the temp key is renamed away");
+        assert!(
+            !tmp.path().join("key.tmp").exists(),
+            "the temp key is renamed away"
+        );
         store.save(&seeded()).expect("save");
         let (_, load) = Store::open(tmp.path()).expect("reopen");
         assert_eq!(load, LoadResult::Loaded(seeded()));
