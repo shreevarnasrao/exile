@@ -488,23 +488,34 @@ pub fn package_root(
     }
 }
 
-/// The `SHLoadIndirectString` source of a manifest's `ms-resource:` name, for the package
-/// `pkg_full` (its full name, the registry key). `ms-resource:AppName` and
+/// The `SHLoadIndirectString` sources to try, in order, for a manifest's `ms-resource:` name,
+/// for the package `pkg_full` (its full name, the registry key). `ms-resource:AppName` and
 /// `ms-resource:Resources/AppName` both live in the package's `Resources` map.
-pub fn resource_source(pkg_full: &str, res: &str) -> Option<String> {
-    let rest = res.strip_prefix("ms-resource:")?;
-    let name = pkg_full.split('_').next().filter(|n| !n.is_empty())?;
-    let uri = if let Some(full) = rest.strip_prefix("//") {
-        format!("ms-resource://{full}")
+pub fn resource_sources(pkg_full: &str, res: &str) -> Vec<String> {
+    let Some(rest) = res.strip_prefix("ms-resource:") else {
+        return Vec::new();
+    };
+    let Some(name) = pkg_full.split('_').next().filter(|n| !n.is_empty()) else {
+        return Vec::new();
+    };
+    let uris = if let Some(full) = rest.strip_prefix("//") {
+        vec![format!("ms-resource://{full}")]
     } else {
         let rest = rest.trim_start_matches('/');
         if rest.contains('/') {
-            format!("ms-resource://{name}/{rest}")
+            // `Map/Name` names its own map (`ActionFX/Resources/AppDisplayName`), or is a
+            // nested name in `Resources` (`AppName/Text`): try both, in that order.
+            vec![
+                format!("ms-resource://{name}/{rest}"),
+                format!("ms-resource://{name}/Resources/{rest}"),
+            ]
         } else {
-            format!("ms-resource://{name}/Resources/{rest}")
+            vec![format!("ms-resource://{name}/Resources/{rest}")]
         }
     };
-    Some(format!("@{{{pkg_full}?{uri}}}"))
+    uris.into_iter()
+        .map(|uri| format!("@{{{pkg_full}?{uri}}}"))
+        .collect()
 }
 
 /// The text of a `desktop.ini` (UTF-16 with a byte order mark, or UTF-8).
@@ -906,7 +917,11 @@ mod windows {
             if xml.contains("<Framework>true</Framework>") {
                 continue;
             }
-            let resolve = |res: &str| resource_source(&pkg, res).and_then(|src| indirect(&src));
+            let resolve = |res: &str| {
+                resource_sources(&pkg, res)
+                    .iter()
+                    .find_map(|src| indirect(src))
+            };
             for app in manifest_apps_named(&xml, &package_name(&pkg), &resolve) {
                 // A Store program file holds a plain icon; the tile logo is the one the user knows.
                 let icon = app
@@ -1101,19 +1116,30 @@ mod tests {
     #[test]
     fn store_resource_names_point_into_the_package() {
         let pkg = "Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe";
+        let at = |uri: &str| format!("@{{{pkg}?{uri}}}");
         assert_eq!(
-            resource_source(pkg, "ms-resource:Resources/AppDisplayName_Notepad").as_deref(),
-            Some("@{Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsNotepad/Resources/AppDisplayName_Notepad}")
+            resource_sources(pkg, "ms-resource:AppName"),
+            vec![at(
+                "ms-resource://Microsoft.WindowsNotepad/Resources/AppName"
+            )]
+        );
+        // Snipping Tool and Clock: `AppName/Text` sits in Resources, so it is the second try.
+        assert_eq!(
+            resource_sources(pkg, "ms-resource:AppName/Text"),
+            vec![
+                at("ms-resource://Microsoft.WindowsNotepad/AppName/Text"),
+                at("ms-resource://Microsoft.WindowsNotepad/Resources/AppName/Text"),
+            ]
         );
         assert_eq!(
-            resource_source(pkg, "ms-resource:AppName").as_deref(),
-            Some("@{Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsNotepad/Resources/AppName}")
+            resource_sources(pkg, "ms-resource:Resources/AppDisplayName_Notepad")[0],
+            at("ms-resource://Microsoft.WindowsNotepad/Resources/AppDisplayName_Notepad")
         );
         assert_eq!(
-            resource_source(pkg, "ms-resource://Other/Strings/X").as_deref(),
-            Some("@{Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe?ms-resource://Other/Strings/X}")
+            resource_sources(pkg, "ms-resource://Other/Strings/X"),
+            vec![at("ms-resource://Other/Strings/X")]
         );
-        assert_eq!(resource_source(pkg, "Notepad"), None);
+        assert!(resource_sources(pkg, "Notepad").is_empty());
         let xml = r#"<Application Id="App" Executable="Notepad\Notepad.exe">
             <uap:VisualElements DisplayName="ms-resource:Resources/AppDisplayName_Notepad"/>
             </Application>"#;
