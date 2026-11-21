@@ -195,6 +195,11 @@ mod win {
         if made.is_none() {
             return;
         }
+        // Windows may make the card's window a moment after show(): style it again then, so
+        // it never keeps a taskbar button.
+        for ms in [60u64, 250, 800] {
+            slint::Timer::single_shot(Duration::from_millis(ms), || quiet(std::ptr::null_mut()));
+        }
         CARD_TIMER.with(|t| {
             t.start(slint::TimerMode::SingleShot, CARD_SHOWN, || {
                 CARD.with(|c| {
@@ -217,13 +222,15 @@ mod win {
             if h.is_null() {
                 return;
             }
-            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-            let ex = (ex | WS_EX_TOOLWINDOW as isize | WS_EX_NOACTIVATE as isize)
+            let old = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            let ex = (old | WS_EX_TOOLWINDOW as isize | WS_EX_NOACTIVATE as isize)
                 & !(WS_EX_APPWINDOW as isize);
-            SetWindowLongPtrW(h, GWL_EXSTYLE, ex);
-            // The taskbar reads the style when a window shows: show it again, without focus.
-            ShowWindow(h, SW_HIDE);
-            ShowWindow(h, SW_SHOWNOACTIVATE);
+            if ex != old {
+                SetWindowLongPtrW(h, GWL_EXSTYLE, ex);
+                // The taskbar reads the style when a window shows: show it again, no focus.
+                ShowWindow(h, SW_HIDE);
+                ShowWindow(h, SW_SHOWNOACTIVATE);
+            }
             if !before.is_null() && before != h {
                 SetForegroundWindow(before);
             }
