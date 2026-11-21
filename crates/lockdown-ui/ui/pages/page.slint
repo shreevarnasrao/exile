@@ -1,0 +1,24 @@
+// The frame of a page: it scrolls, keeps a readable column on a wide window, and starts
+// with the page's title. Every page sits in one.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Title } from "../components.slint";
+
+export component PageScroll inherits ScrollView {
+    in property <string> title;
+    VerticalLayout {
+        padding-left: Theme.s6;
+        // A wide window keeps the column at most page-max wide, to the left like Windows 11.
+        padding-right: max(Theme.s6, root.width - Theme.page-max - Theme.s6);
+        padding-top: Theme.s5;
+        padding-bottom: Theme.s6;
+        spacing: Theme.s1;
+        Title {
+            text: root.title;
+        }
+        Rectangle { height: Theme.s3; }
+        @children
+        Rectangle { vertical-stretch: 1; }
+    }
+}

@@ -47,6 +47,7 @@ fn sched(id: &str, list_id: &str, start: Millis, end: Millis) -> Schedule {
         test_mode: false,
         cancelled: false,
         allowance_min: None,
+        intention: None,
     }
 }
 
@@ -526,6 +527,7 @@ fn r21_start_now() {
             test_mode: false,
             cancelled: false,
             allowance_min: None,
+            intention: None,
         }
     );
     assert!(schedule::is_enforcing(added, T + MIN, BOOT));

@@ -22,32 +22,36 @@ On Linux, Lockdown closes a blocked app (a system service cannot minimize your w
 
 ## Make a block
 
-Lockdown opens on **New block**. One page holds everything, from top to bottom. The bar at the bottom says what the block will do and holds **Start block** and **Test mode**.
+Lockdown opens on **New block**. One page holds everything, from top to bottom: Focus again, the apps, how long, the breaks, and what you will do. The bar at the bottom says what the block will do and holds **Test mode** and **Start block**.
+
+### Focus again
+
+**Focus again** repeats your last block: the same list, the same length, the same breaks and the same "What will you do?" line. It still asks you to confirm. You find it at the top of New block, on Status when nothing is locked, and in the tray menu.
 
 ### 1. Lists and apps
 
 A list is the set of apps a block works on.
 
 - **Block these apps** (a block list): these apps cannot run during the block. Everything else runs.
-- **Allow only these apps** (an allow list): only these apps run during the block. Everything else is closed. Windows itself keeps running.
+- **Allow only these apps** (an allow list): only these apps run during the block. Every other app closes. Windows itself keeps running.
 
-The first time, the page asks for a name and the kind, then **Make the list**. Later, pick a list in the box at the top right of "1. Apps". **Edit lists** opens the Lists page, where you make, rename, delete, import and export lists.
+The first time, the page asks for a name and the kind, then **Make the list**. Later, pick a list in the **List** box. **Edit lists** opens the Lists page, where you make, rename, delete, import and export lists.
 
-To add apps, press **+ Add apps**. Lockdown shows the apps installed on this computer: the Start menu apps, the Store apps, and the apps that run now.
+To add apps, press **Add apps**. Lockdown shows the apps installed on this computer: the Start menu apps, the Store apps, and the apps that run now.
 
 1. Type part of a name in the search box, for example `t3` or `steam`.
 2. Tick each app you want. Apps already on the list show "On the list".
 3. Press **Add**.
 
-An app that is not in the list: press **Browse for a file…** and pick its `.exe`. On the Lists page you can also type a name (for example `notepad`) or a full path and press **Add**.
+An app that is not in the list: press **Browse…** and pick its `.exe`. On the Lists page you can also type a name (for example `notepad`) or a full path and press **Add**.
 
 Lockdown remembers each app by its path, its file details and a fingerprint of the file. A renamed or moved copy of a blocked game is still blocked.
 
 ### 2. How long
 
-- **For a time**: pick 5 min to 1 day, or type hours and minutes.
-- **Until a date and time**: until a set moment.
-- **Until restart**: until the computer restarts.
+- **For a time**: pick 15 min to 8 h, or type hours and minutes under "Or exactly".
+- **At a time**: pick a quick end (12 PM, 5 PM, 9 PM, Tomorrow 9 AM), or press the date and the time buttons to pick them.
+- **At restart**: until the computer restarts.
 
 All times are India time (IST).
 
@@ -55,11 +59,22 @@ All times are India time (IST).
 
 Free time inside a block. A break never moves the end of the block.
 
-- **No breaks**: the block holds from start to end.
+- **None**: the block holds from start to end.
 - **Pomodoro**: a short break after every work span, for example 25 minutes of work and 5 minutes of break.
 - **Allowance**: a number of free minutes you spend when you want, in pieces. During the block, open **Status** and press **Use allowance**. The minutes count down until you press **End allowance** or they run out. The apps on the list close again at once when the allowance stops.
 
-### 4. Start
+### 4. What will you do?
+
+Optional. Type one line, for example "Finish the report". Status shows it big during the block, and the notices end with it. It changes nothing about what is blocked.
+
+### 5. Start
+
+The bar at the bottom tells you, before you press anything:
+
+- the end time, big;
+- the list, its length and its breaks;
+- what else is blocked, from your settings: Chrome, Settings, Task Manager;
+- for an allow list, "Every other app closes", with the names of the apps open now that will close. Save your work in them first.
 
 - **Start block** asks you to confirm, then starts the block. You cannot stop it.
 - **Test mode** runs the same list for 5 to 10 minutes. You can end a test at any time from Status with **End test**. Use it to check a new list.
@@ -68,16 +83,33 @@ If the list has no apps, the page warns you first. An empty allow list means onl
 
 ## Status
 
-Status shows:
+During a block, Status shows at the top:
 
-- **Active now**: each running block, its end time and the time left. A test block has a "Test" label and an **End test** button.
+- the time left, big, counting down, and "until 3:40 PM";
+- what you said you would do;
+- the break state: "Next break in 12 min", or "Break: back to work in 3 min".
+
+Then:
+
+- **Focus today**, **This week** and **Blocks done this week**: the time your real blocks held, without breaks. A cancelled test does not count.
+- **Also active**: other blocks that run at the same time.
 - **Allowance**: the free minutes left, and **Use allowance** or **End allowance**.
 - **Scheduled**: blocks that start later.
-- **Recently blocked**: the apps Lockdown closed. Rest the pointer on a row to see the app's full path.
+- **Recently blocked**: the apps Lockdown closed, with why: "Not on Coding" (an allow list), "On Games" (a block list), "Chrome", or "Settings lock". Parts of Windows you did not open are left out.
 - **Restart a frozen app**: during an allow-list block, restarts an allowed app that stopped answering.
 - **Notices**: what happened, newest first, with the time.
 
-The box at the bottom of the sidebar shows the state at a glance: **Not locked**, **Locked** or **Test running**.
+The bottom of the sidebar shows the state at a glance: **Not locked**, **Locked** or **Test running**, with the end time.
+
+### The tray and the blocked card (Windows)
+
+The Lockdown icon in the tray shows the time left when you rest the pointer on it. Click it, or pick **Open Lockdown**, to open the window. **Focus again** opens the window on the confirm of your last block.
+
+When Lockdown blocks an app during a block, a small card shows at the bottom right for about 4 seconds, for example "Chrome blocked · 22 min left · Finish the report". **Back to work** closes it. The "When an app is blocked" switch in Settings turns the card off.
+
+### Keyboard
+
+Every page works with the keyboard alone. **Tab** moves between controls, and a white ring shows where you are. **Enter** or **Space** presses a button or a switch. **Esc** closes a dialog or a picker. Arrow keys move in a list box.
 
 ## Schedules
 
@@ -116,6 +148,7 @@ Use "Uninstall Lockdown" in the Start menu, or Windows Settings > Apps. On Linux
 
 ## When something looks wrong
 
-- **"The Lockdown service does not answer"**: the window keeps working and retries every 2 seconds. If it stays, run the installer again.
+- **"Connecting to the Lockdown service…"**: the window waits for the first answer. It stays usable.
+- **"The Lockdown service is not running"**: the window keeps working and retries every 2 seconds. If it stays, run the installer again.
 - **An app is not blocked**: check that the list holds that app's real `.exe`. Some apps start a second program; add that one too. Recently blocked shows what Lockdown closed.
 - **Trusted time is not OK**: right after a restart Lockdown waits for a trusted time. Blocks still hold while it waits.

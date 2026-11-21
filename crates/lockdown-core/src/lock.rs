@@ -258,6 +258,7 @@ pub fn apply(
                 test_mode: false,
                 cancelled: false,
                 allowance_min: None,
+                intention: None,
             });
         }
         Change::StartTest {
@@ -288,6 +289,7 @@ pub fn apply(
                 test_mode: true,
                 cancelled: false,
                 allowance_min: None,
+                intention: None,
             });
         }
         Change::CancelTest { id } => {

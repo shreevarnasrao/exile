@@ -40,6 +40,27 @@ pub fn scan() -> Vec<FoundApp> {
     apps
 }
 
+/// The apps that show a window now (Windows: a visible, titled, unowned window, outside the
+/// Windows folder), one row per program file. Elsewhere none are named: the Start summary
+/// then says only that other apps close.
+pub fn running_now() -> Vec<FoundApp> {
+    #[allow(unused_mut)]
+    let mut found: Vec<FoundApp> = Vec::new();
+    #[cfg(windows)]
+    windows::running(&mut found);
+    let mut seen: Vec<String> = Vec::new();
+    found.retain(|a: &FoundApp| {
+        let k = a.path.to_lowercase();
+        if seen.contains(&k) {
+            false
+        } else {
+            seen.push(k);
+            true
+        }
+    });
+    found
+}
+
 /// Drop junk rows and repeats: one row per file and one per name (the first wins, so a scan
 /// adds its best sources first), only files that exist, sorted by name.
 pub fn tidy(found: Vec<FoundApp>) -> Vec<FoundApp> {
@@ -788,7 +809,7 @@ mod windows {
     }
 
     /// The apps that show a window now, outside the Windows folder.
-    fn running(found: &mut Vec<FoundApp>) {
+    pub fn running(found: &mut Vec<FoundApp>) {
         let shown = window_pids();
         let windir = std::env::var("SystemRoot")
             .unwrap_or_else(|_| r"C:\Windows".into())

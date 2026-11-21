@@ -32,7 +32,14 @@ pub fn notices(prev: &Status, next: &Status, settings: &Settings) -> Vec<String>
             .iter()
             .filter(|id| !prev.enforcing_ids.contains(id))
         {
-            out.push(format!("Block started: {}", label(&next.state, id)));
+            let words = next
+                .state
+                .schedules
+                .iter()
+                .find(|s| s.id == *id)
+                .and_then(|s| s.intention.as_deref())
+                .map_or_else(String::new, |i| format!(" · {i}"));
+            out.push(format!("Block started: {}{words}", label(&next.state, id)));
         }
     }
     if settings.notify_block_end {
@@ -85,13 +92,23 @@ pub fn notices(prev: &Status, next: &Status, settings: &Settings) -> Vec<String>
     }
     // Notify when an app is blocked: one line per new row of the recent blocked apps. A row
     // is new when the last poll did not hold it (same name, path and time).
+    // "Chrome blocked · 22 min left · Write the report": the time left and the intention of
+    // the block that holds, so the notice says why and for how long. Helpers of Windows
+    // itself that the user never opened give no line.
     if settings.notify_app_blocked {
+        let tail = crate::focus::notice_tail(next);
+        let mut seen: Vec<String> = Vec::new();
         for b in next
             .recent_blocked
             .iter()
             .filter(|b| !prev.recent_blocked.contains(b))
+            .filter(|b| !crate::focus::is_system_noise(&b.name, &b.path))
         {
-            out.push(format!("Blocked {}", crate::vm::app_label(&b.name)));
+            let name = crate::vm::app_label(&b.name);
+            if !seen.contains(&name) {
+                out.push(format!("{name} blocked{tail}"));
+                seen.push(name);
+            }
         }
     }
     out
@@ -248,6 +265,7 @@ mod tests {
                     test_mode: false,
                     cancelled: false,
                     allowance_min: None,
+                    intention: None,
                 }],
                 ..State::default()
             },

@@ -117,6 +117,7 @@ fn sched(id: &str, list_id: &str, start: Millis, end: Millis) -> Schedule {
         test_mode: false,
         cancelled: false,
         allowance_min: None,
+        intention: None,
     }
 }
 

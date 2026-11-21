@@ -395,6 +395,50 @@ The client gives up after 3 seconds when the service does not accept the connect
 
 Tests: `r34_client_times_out_when_the_service_does_not_answer`, `r34_call_times_out_when_the_reply_never_comes`, `r34_pipe_client_times_out_when_the_service_does_not_answer`, `r34_snapshot_runs_outside_the_engine_lock`.
 
+The window's redesign adds the rules below to R42 and R50. They weaken no lock rule.
+
+### R53 Intention
+
+A block can hold one optional line, "What will you do?", of at most 80 characters. `Schedule` keeps it as `intention` (absent in old files, so an old state still loads). Status shows it big during the block, and the block-started and app-blocked notices end with it. It has no effect on what is blocked.
+
+Test: `focus_intention_rides_the_block_and_shows_on_status`.
+
+### R54 Focus again
+
+One button repeats the last real block that has started: the same list, the same length, the same breaks and the same intention. It is on New block and on Status (when no real block holds). It asks for the same confirm as Start block (R19).
+
+Test: `focus_again_repeats_the_last_block_after_the_confirm`.
+
+### R55 Start summary
+
+Before Start, the page shows the end time big, the list, what else a block blocks (Chrome, Task Manager, the Settings app, from the settings), and for an allow list "Every other app closes" with the names of the open apps that will close. The confirm shows the same lines. A quick end time (12 PM, 5 PM, 9 PM, Tomorrow 9 AM) and a date and a time picker replace the typed date and time fields.
+
+Tests: `focus_start_summary_names_what_else_closes`, `focus_quick_end_times_and_pickers`.
+
+### R56 Focus numbers
+
+Status shows the focus time today, the focus time this week (from Monday, IST), and the blocks done this week. Focus time is the held time of real blocks that were not cancelled, without their breaks. There is no streak.
+
+Test: `focus_stats_count_held_time_without_breaks`.
+
+### R57 Status during a block
+
+Status shows the block that holds now with a big countdown, "until 3:40 PM", the intention, and the break state. Recently blocked shows the app's name and a reason ("Not on Coding", "On Focus", "Chrome", "Settings lock"), not the full path, and leaves out parts of Windows the user never opened.
+
+Tests: `focus_status_hero_countdown_and_break_words`, `focus_recently_blocked_names_the_reason`.
+
+### R58 Tray and blocked card
+
+On Windows the `--background` process keeps a tray icon. Its tooltip says the list and the time left. Its menu has Open Lockdown and Focus again (Focus again opens the window on the confirm). When the service blocks an app during a block, a small card shows over the other windows for about 4 seconds: "Chrome blocked", the time left and the intention, and one button, Back to work. The app-blocked notice setting turns the card off too.
+
+Test: `focus_blocked_card_and_tray_words`.
+
+### R59 No frozen window
+
+No pipe call runs on the window's thread. The view-model lives on a worker thread; the window gets a snapshot after each action and each poll. Until the first answer the window says "Connecting"; while the service is down it says so and retries every 2 seconds.
+
+Test: the `--screenshot` run (the scenes `connecting` and `service-down`).
+
 ## Out of scope for the first code drop
 
 - A kernel driver.

@@ -1,0 +1,295 @@
+// The window's state and its actions, in one global the pages read. Rust fills every property
+// from the view-model (src/snapshot.rs) and answers every callback (src/main.rs); a page only
+// shows state and calls back. No page decides a block: the service judges every change.
+
+export struct AppRow {
+    name: string,
+    path: string,
+    icon: image,
+}
+
+// One row of the Add apps picker: an installed app, ticked or not, and whether the list
+// already holds it.
+export struct PickRow {
+    name: string,
+    path: string,
+    icon: image,
+    ticked: bool,
+    on-list: bool,
+}
+
+export struct ListRow {
+    name: string,
+    kind: string,
+}
+
+export struct SchedRow {
+    list: string,
+    starts: string,
+    ends: string,
+    repeats: string,
+    state: string,
+}
+
+export struct DayRow {
+    label: string,
+    checked: bool,
+}
+
+// One more active block of Status, under the one Status shows big.
+export struct BlockRow {
+    name: string,
+    ends: string,
+    left: string,
+    in-break: bool,
+    is-test: bool,
+}
+
+// One allowance row of Status: the block, the time left, whether a piece runs now, and
+// whether a new piece may start.
+export struct AllowRow {
+    name: string,
+    left: string,
+    running: bool,
+    can-start: bool,
+}
+
+// One app Lockdown closed lately: its name, why, its file (the tooltip), and when.
+export struct BlockedRow {
+    name: string,
+    reason: string,
+    path: string,
+    at: string,
+}
+
+// One line with a time: a notice of Status.
+export struct TimedRow {
+    text: string,
+    at: string,
+}
+
+// One quick end time of New block: "5 PM", "Tomorrow 9 AM".
+export struct ChipRow {
+    label: string,
+    picked: bool,
+}
+
+// A date or a time of a field, for its picker to open on.
+export struct DateValue {
+    year: int,
+    month: int,
+    day: int,
+}
+
+export struct TimeValue {
+    hour: int,
+    minute: int,
+}
+
+// The block Status shows big.
+export struct HeroRow {
+    shown: bool,
+    list: string,
+    kind: string,
+    is-test: bool,
+    countdown: string,
+    until: string,
+    intention: string,
+    in-break: bool,
+    phase: string,
+}
+
+export struct StatusRow {
+    locked: bool,
+    // A test block runs and nothing else locks.
+    testing: bool,
+    trusted: string,
+    time-ok: bool,
+    time-label: string,
+    tampered: bool,
+    tampered-text: string,
+    locked-text: string,
+    // The sidebar's two lines: "Locked", "Until 3:40 PM".
+    side-title: string,
+    side-detail: string,
+}
+
+export struct StatsRow {
+    today: string,
+    week: string,
+    done: string,
+}
+
+export global AppState {
+    // ---- the window ----
+    // 0 Settings, 1 Lists, 2 to 4 New block (Duration, Breaks and Start of R42 are one
+    // page), 5 Schedules, 6 Status.
+    in-out property <int> tab-index;
+    in property <bool> connecting;
+    in property <string> service-text;
+    in property <string> message;
+    // True where the native file dialogs work (Windows, a Linux desktop session).
+    in property <bool> has-dialogs;
+    in property <bool> service-locked;
+    in property <StatusRow> status-row;
+
+    // ---- Settings (R10 to R14) ----
+    in-out property <bool> use-24h;
+    in-out property <bool> block-task-manager;
+    in-out property <bool> block-settings;
+    in-out property <bool> protection-on;
+    in-out property <int> action-index;
+    in-out property <bool> notify-block-start;
+    in-out property <bool> notify-break-start;
+    in-out property <bool> notify-break-end;
+    in-out property <bool> notify-block-end;
+    in-out property <bool> notify-app-blocked;
+    in property <[string]> chrome-paths;
+    in-out property <string> chrome-path;
+
+    // ---- Lists (R15, R3 to R6) ----
+    in property <[ListRow]> lists;
+    in property <[string]> list-names;
+    in-out property <int> list-index;
+    in property <string> chosen-name;
+    in property <string> chosen-kind;
+    in property <[AppRow]> app-model;
+    in property <[string]> recent-apps;
+    in-out property <int> recent-index;
+    in-out property <string> exe-path;
+    in-out property <string> io-path;
+    in-out property <string> new-list-name;
+    // The kind of the next new list: 0 = allow, 1 = block (the default).
+    in-out property <int> new-list-kind: 1;
+    in-out property <bool> new-list-open;
+    in-out property <string> rename-text;
+
+    // ---- New block ----
+    in-out property <int> start-index;
+    in-out property <int> start-end-kind;
+    in-out property <string> start-lasts-h;
+    in-out property <string> start-lasts-m;
+    in property <int> preset-minutes;
+    in property <[ChipRow]> end-chips;
+    in property <string> start-end-date-words;
+    in property <string> start-end-time-words;
+    in property <DateValue> start-end-date;
+    in property <TimeValue> start-end-time;
+    in-out property <int> break-mode;
+    in-out property <string> work-min;
+    in-out property <string> break-min;
+    in-out property <string> allowance-min;
+    in-out property <string> intention;
+    in property <string> start-until;
+    in property <string> breaks-words;
+    in property <string> start-warning;
+    // The Start bar: the end, big, and what the block will do.
+    in property <string> start-end-big;
+    in property <string> start-end-caption;
+    in property <string> start-list-line;
+    in property <string> also-blocked;
+    in property <string> will-close;
+    // Focus again: the last block in words, empty when there is none.
+    in property <string> focus-again-words;
+    in property <bool> can-focus-again;
+
+    // ---- Schedules (R16, R18, R46) ----
+    in property <[SchedRow]> sched-model;
+    in-out property <int> schedule-list-index;
+    in property <string> sched-date-words;
+    in property <string> sched-time-words;
+    in property <DateValue> sched-date;
+    in property <TimeValue> sched-time;
+    in-out property <int> sched-end-kind;
+    in-out property <string> sched-lasts-h;
+    in-out property <string> sched-lasts-m;
+    in property <string> sched-end-date-words;
+    in property <string> sched-end-time-words;
+    in property <DateValue> sched-end-date;
+    in property <TimeValue> sched-end-time;
+    in-out property <int> repeat-kind;
+    in property <string> repeat-until-words;
+    in property <DateValue> repeat-until;
+    in property <[DayRow]> day-model;
+    in property <string> schedule-summary;
+
+    // ---- Status ----
+    in property <HeroRow> hero;
+    in property <StatsRow> stats;
+    in property <[BlockRow]> block-rows;
+    in property <[string]> scheduled-next;
+    in property <[TimedRow]> notice-rows;
+    in property <[string]> enforcing-apps;
+    in property <[AllowRow]> allow-rows;
+    in property <[BlockedRow]> blocked-rows;
+
+    // ---- the confirm (R19) ----
+    in property <bool> confirm-shown;
+    in property <string> confirm-text;
+    in property <string> confirm-title;
+    in property <string> confirm-words;
+    in property <string> confirm-intention;
+    in property <string> confirm-also;
+    in property <string> confirm-close;
+
+    // ---- the Add apps picker ----
+    in property <bool> picker-open;
+    in property <bool> picker-loading;
+    in-out property <string> picker-query;
+    in property <int> picker-ticked;
+    in property <[PickRow]> picker-rows;
+
+    // ---- the actions ----
+    callback tab-picked(int);
+    callback dismiss-message();
+    callback save-settings();
+    callback add-chrome(string);
+    callback browse-chrome();
+    callback remove-chrome(int);
+    callback list-picked(int);
+    callback do-new-list(string, int);
+    callback rename-list(string);
+    callback delete-list();
+    callback remove-app(int);
+    callback browse-app();
+    callback add-by-name(string);
+    callback recent-picked(int);
+    callback add-recent-app();
+    callback do-import(string);
+    callback do-export(string);
+    callback browse-import();
+    callback browse-export();
+    callback start-picked(int);
+    callback start-end-changed(int);
+    callback preset-picked(int);
+    callback start-lasts-h-changed(string);
+    callback start-lasts-m-changed(string);
+    callback end-chip-picked(int);
+    callback break-mode-changed(int);
+    callback work-min-changed(string);
+    callback break-min-changed(string);
+    callback allowance-min-changed(string);
+    callback intention-changed(string);
+    callback start-now();
+    callback start-test();
+    callback focus-again();
+    callback date-picked(string, int, int, int);
+    callback time-picked(string, int, int);
+    callback sched-end-changed(int);
+    callback sched-lasts-h-changed(string);
+    callback sched-lasts-m-changed(string);
+    callback repeat-kind-changed(int);
+    callback day-toggled(int, bool);
+    callback do-new-schedule();
+    callback restart-app(int);
+    callback start-allowance(int);
+    callback stop-allowance(int);
+    callback end-test();
+    callback confirm();
+    callback cancel();
+    callback picker-close();
+    callback picker-search(string);
+    callback picker-toggle(int);
+    callback picker-add();
+    callback picker-browse();
+}

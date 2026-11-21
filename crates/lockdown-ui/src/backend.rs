@@ -9,7 +9,7 @@ use lockdown_client::Client;
 use lockdown_core::{
     ipc::{Request, Response},
     lock::Change,
-    model::{AppList, EndRule, ListKind, Millis, Repeat, Schedule, State},
+    model::{AppList, EndRule, Millis, Repeat, Schedule, State},
     schedule,
 };
 // AppEntry and Settings live in the test helpers only.
@@ -69,7 +69,7 @@ impl std::error::Error for BackendError {}
 
 pub type BackendCall = Result<Response, BackendError>;
 
-pub trait Backend: std::any::Any {
+pub trait Backend: std::any::Any + Send {
     fn call(&mut self, req: Request) -> BackendCall;
     /// The downcast for the tests: both backends hold themselves (Any).
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
@@ -81,6 +81,9 @@ fn now_millis() -> Millis {
         .map(|d| d.as_millis() as Millis)
         .unwrap_or(0)
 }
+
+/// The longest wait for a change, which may hash new app files (R34 addendum).
+const SLOW_CALL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The backend for the pipe to the service (R34). It connects on the first call and drops the
 /// client after any failure, so the next call reconnects: a window that opened before the
@@ -108,10 +111,23 @@ impl Backend for PipeBackend {
                 Client::connect(&read_token()?).map_err(|e| BackendError::Pipe(e.to_string()))?,
             );
         }
+        // A change can make the service read and hash new app files, which takes longer
+        // than the client's usual limit; the window's thread never waits for it (it runs on
+        // the worker), so the limit only says when the service is really gone.
+        let slow = matches!(req, Request::Change { .. } | Request::RestartApp { .. });
         let res = match self.client.as_mut() {
-            Some(client) => client
-                .call(&req)
-                .map_err(|e| BackendError::Pipe(e.to_string())),
+            Some(client) => {
+                if slow {
+                    let _ = client.set_timeout(SLOW_CALL);
+                }
+                let res = client
+                    .call(&req)
+                    .map_err(|e| BackendError::Pipe(e.to_string()));
+                if slow {
+                    let _ = client.set_timeout(lockdown_client::IO_TIMEOUT);
+                }
+                res
+            }
             None => Err(BackendError::Pipe("not connected".into())),
         };
         if res.is_err() {
@@ -181,6 +197,7 @@ impl FakeBackend {
                     test_mode: false,
                     cancelled: false,
                     allowance_min: None,
+                    intention: None,
                 });
             }
             Change::StartTest {
@@ -201,6 +218,7 @@ impl FakeBackend {
                     test_mode: true,
                     cancelled: false,
                     allowance_min: None,
+                    intention: None,
                 });
             }
             // The allowance bookkeeping is the core's own; the fake runs it, with no lock.
@@ -329,15 +347,6 @@ impl Backend for FakeBackend {
     }
 }
 
-/// One row of the lists tab: the name and the kind.
-pub fn list_row(list: &AppList) -> (String, String) {
-    let kind = match list.kind {
-        ListKind::Allow => "Allow",
-        ListKind::Block => "Block",
-    };
-    (list.name.clone(), kind.to_string())
-}
-
 /// The day set of a weekday repeat in words (R46): "Every weekday" for Monday to Friday,
 /// "Every day" for all seven, else the picked days by name.
 fn weekday_words(days: &[u8]) -> String {
@@ -442,6 +451,7 @@ pub fn sched_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lockdown_core::model::ListKind;
 
     fn app(name: &str) -> AppEntry {
         AppEntry {

@@ -1,0 +1,176 @@
+// Status (R42): the block that holds now, big, with its countdown and what you said you
+// would do; the focus numbers; then what else is active, what is scheduled, and what was
+// blocked. With no block, it offers Focus again.
+
+import { Theme } from "../theme.slint";
+import { AppState } from "../state.slint";
+import {
+    Body, Button, ButtonKind, Caption, Card, Display, Dot, InfoBar, InfoKind, Note,
+    SectionHeader, Stat, Strong, Subtitle
+} from "../components.slint";
+import { PageScroll } from "page.slint";
+
+// The block that holds now.
+component Hero inherits Card {
+    pad: Theme.s5;
+    gap: Theme.s1;
+    HorizontalLayout {
+        spacing: Theme.s2;
+        alignment: start;
+        VerticalLayout { alignment: center; Dot { tint: Theme.hold; } }
+        Caption {
+            text: (AppState.hero.is-test ? "Test · " : "Locked · ") + AppState.hero.list + " · " + AppState.hero.kind;
+            color: Theme.hold;
+            vertical-alignment: center;
+        }
+    }
+    if AppState.hero.intention != "": Subtitle {
+        text: AppState.hero.intention;
+    }
+    Display { text: AppState.hero.countdown; }
+    Note {
+        text: AppState.hero.until + (AppState.hero.phase == "" ? "" : " · " + AppState.hero.phase);
+    }
+    if AppState.hero.is-test: HorizontalLayout {
+        padding-top: Theme.s3;
+        alignment: start;
+        Button {
+            text: "End test";
+            clicked => { AppState.end-test(); }
+        }
+    }
+    if !AppState.hero.is-test && AppState.status-row.locked-text != "": Caption {
+        text: AppState.status-row.locked-text;
+    }
+}
+
+// No block holds: say so, and offer the quickest way back in.
+component Idle inherits Card {
+    pad: Theme.s5;
+    gap: Theme.s2;
+    Subtitle { text: "Not locked"; }
+    Note {
+        text: AppState.can-focus-again ? "Nothing is blocked now. Repeat your last block: " + AppState.focus-again-words + "." : "Nothing is blocked now.";
+    }
+    HorizontalLayout {
+        padding-top: Theme.s2;
+        spacing: Theme.s2;
+        alignment: start;
+        if AppState.can-focus-again: Button {
+            text: "Focus again";
+            kind: ButtonKind.accent;
+            clicked => { AppState.focus-again(); }
+        }
+        Button {
+            text: "New block";
+            clicked => {
+                AppState.tab-index = 4;
+                AppState.tab-picked(4);
+            }
+        }
+    }
+}
+
+export component StatusPage inherits PageScroll {
+    title: "Status";
+
+    if AppState.status-row.tampered: InfoBar {
+        kind: InfoKind.error;
+        text: AppState.status-row.tampered-text;
+    }
+    if AppState.status-row.tampered: Rectangle { height: Theme.s2; }
+    if AppState.hero.shown: Hero { }
+    if !AppState.hero.shown: Idle { }
+
+    Card {
+        HorizontalLayout {
+            spacing: Theme.s5;
+            Stat { label: "Focus today"; value: AppState.stats.today; }
+            Stat { label: "This week"; value: AppState.stats.week; }
+            Stat { label: "Blocks done this week"; value: AppState.stats.done; }
+        }
+    }
+
+    if AppState.block-rows.length > 0: SectionHeader { text: "Also active"; }
+    if AppState.block-rows.length > 0: Card {
+        gap: Theme.s1;
+        for row in AppState.block-rows: HorizontalLayout {
+            spacing: Theme.s3;
+            min-height: Theme.control;
+            Body { text: row.name; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; wrap: no-wrap; }
+            if row.is-test: Caption { text: "Test"; color: Theme.hold; vertical-alignment: center; }
+            if row.in-break: Caption { text: "On a break"; vertical-alignment: center; }
+            Caption { text: row.ends == "" ? "" : "until " + row.ends; vertical-alignment: center; }
+            Strong { text: row.left; vertical-alignment: center; }
+        }
+    }
+
+    if AppState.allow-rows.length > 0: SectionHeader { text: "Allowance"; }
+    if AppState.allow-rows.length > 0: Card {
+        gap: Theme.s1;
+        for a[i] in AppState.allow-rows: HorizontalLayout {
+            spacing: Theme.s3;
+            min-height: Theme.control;
+            Body { text: a.name; vertical-alignment: center; horizontal-stretch: 1; wrap: no-wrap; overflow: elide; }
+            Note { text: a.running ? "Free now · " + a.left : a.left; color: a.running ? Theme.accent : Theme.text-secondary; vertical-alignment: center; }
+            if !a.running: Button {
+                text: "Use allowance";
+                enabled: a.can-start;
+                clicked => { AppState.start-allowance(i); }
+            }
+            if a.running: Button {
+                text: "End allowance";
+                clicked => { AppState.stop-allowance(i); }
+            }
+        }
+    }
+
+    SectionHeader { text: "Scheduled"; }
+    Card {
+        gap: Theme.s1;
+        if AppState.scheduled-next.length == 0: Note { text: "Nothing is scheduled."; }
+        for line in AppState.scheduled-next: Body { text: line; }
+    }
+
+    SectionHeader { text: "Recently blocked"; }
+    Card {
+        gap: Theme.s1;
+        if AppState.blocked-rows.length == 0: Note { text: "Nothing blocked yet."; }
+        for b in AppState.blocked-rows: HorizontalLayout {
+            spacing: Theme.s3;
+            min-height: Theme.control;
+            Body { text: b.name; vertical-alignment: center; wrap: no-wrap; }
+            Caption { text: b.reason; vertical-alignment: center; horizontal-stretch: 1; wrap: no-wrap; overflow: elide; }
+            Caption { text: b.at; vertical-alignment: center; wrap: no-wrap; }
+        }
+    }
+
+    if AppState.enforcing-apps.length > 0: SectionHeader { text: "Restart a frozen app"; }
+    if AppState.enforcing-apps.length > 0: Card {
+        gap: Theme.s1;
+        Caption { text: "If an allowed app stops answering, start it again here."; }
+        for a[i] in AppState.enforcing-apps: HorizontalLayout {
+            spacing: Theme.s3;
+            min-height: Theme.control;
+            Body { text: a; vertical-alignment: center; horizontal-stretch: 1; wrap: no-wrap; overflow: elide; }
+            Button { text: "Restart"; clicked => { AppState.restart-app(i); } }
+        }
+    }
+
+    SectionHeader { text: "Notices"; }
+    Card {
+        gap: Theme.s1;
+        if AppState.notice-rows.length == 0: Note { text: "No notices yet."; }
+        for n in AppState.notice-rows: HorizontalLayout {
+            spacing: Theme.s3;
+            min-height: Theme.control - Theme.s2;
+            Body { text: n.text; vertical-alignment: center; horizontal-stretch: 1; wrap: no-wrap; overflow: elide; }
+            Caption { text: n.at; vertical-alignment: center; wrap: no-wrap; }
+        }
+    }
+
+    Rectangle { height: Theme.s4; }
+    Caption {
+        text: AppState.status-row.trusted == "" ? AppState.status-row.time-label + "." : AppState.status-row.time-label + ". The time now: " + AppState.status-row.trusted + " IST.";
+    }
+}
