@@ -568,7 +568,7 @@ fn allowed_app_keeps_its_windowless_children() {
         // Named by a block list: closes even as a child.
         with(r"C:\Games\game.exe", 15, 11, false),
         // Not a child of the allowed app.
-        with(r"C:\Windows\System32\cmd.exe", 16, 1, false),
+        with(r"C:\Users\u\Apps\tool.exe", 16, 1, false),
     ];
     assert_eq!(
         decide_all(&ip, &procs),
@@ -856,7 +856,7 @@ fn r45_addendum_allowlist_keeps_windowless_system_processes() {
 /// Fix 1 counter-cases (R52): what the addendum does NOT exempt. A windowless exe in a
 /// user-writable folder (%LOCALAPPDATA%, Downloads, Desktop, Windows\Temp), the same exe from
 /// a protected folder once it shows a window, a path that climbs out with `..`, script hosts
-/// and admin tools, and every block-list match stay blocked.
+/// (except the R1 essential tools) and admin tools, and every block-list match stay blocked.
 #[test]
 fn r45_addendum_counter_cases_stay_blocked() {
     let st = vscode_allow_state();
@@ -871,8 +871,8 @@ fn r45_addendum_counter_cases_stay_blocked() {
         r"C:\Windows\System32\Tasks\x.exe",
         r"C:\Program Files\..\Users\bob\agent.exe",
         r"D:\Program Files\Agent\agent.exe",
-        r"C:\Windows\System32\cmd.exe",
-        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        // cmd.exe and PowerShell are essential tools (R1 addendum, 21 Nov 2026): see
+        // `allow_list_keeps_essential_windows_tools`.
         r"C:\Program Files\Python312\python.exe",
         r"C:\Windows\System32\taskkill.exe",
         r"C:\Windows\System32\sc.exe",
@@ -1061,8 +1061,6 @@ fn allow_list_keeps_essential_windows_tools() {
         r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.25.3131.0_x64__8wekyb3d8bbwe\WindowsTerminal.exe",
         r"C:\Program Files\WindowsApps\Microsoft.SecHealthUI_1000.29429.1000.0_x64__8wekyb3d8bbwe\SecHealthUI.exe",
         r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch_11.2609.15.0_x64__8wekyb3d8bbwe\SnippingTool\SnippingTool.exe",
-        r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.2510.6.0_x64__8wekyb3d8bbwe\Notepad\Notepad.exe",
-        r"C:\Windows\System32\notepad.exe",
         r"C:\Windows\System32\MdSched.exe",
     ];
     for path in open_paths {
@@ -1080,6 +1078,7 @@ fn allow_list_keeps_essential_windows_tools() {
         r"C:\Program Files\WindowsApps\Microsoft.MicrosoftSolitaireCollection_4.20.0_x64__8wekyb3d8bbwe\Solitaire.exe",
         r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.25.3131.0_x64__8wekyb3d8bbwe\game.exe",
         r"C:\Program Files (x86)\Windows Media Player\wmplayer.exe",
+        r"C:\Windows\System32\notepad.exe",
     ];
     for path in closed_paths {
         let mut p = proc(path);

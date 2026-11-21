@@ -101,7 +101,7 @@ pub fn is_windowless_background(
 
 /// R1 addendum (21 Nov 2026, owner's request): under an allow list, Windows' own essential
 /// tools stay open without being on the list: Command Prompt, PowerShell, Windows Terminal,
-/// Windows Security, Snipping Tool, Notepad, the Memory Diagnostic and Windows Backup. Each
+/// Windows Security, Snipping Tool, the Memory Diagnostic and Windows Backup. Each
 /// counts only in the folder Windows installs it to (the Windows folder, Windows' own store
 /// packages, or Program Files\PowerShell), which a normal user cannot write, so a renamed
 /// program elsewhere does not pass. A block list still closes them (step 5), and Task Manager
@@ -271,9 +271,6 @@ const WINDOWS_ESSENTIAL_IN_WINDOWS: &[&str] = &[
     "system32\\windowspowershell\\v1.0\\powershell_ise.exe",
     "syswow64\\windowspowershell\\v1.0\\powershell_ise.exe",
     "system32\\openconsole.exe",
-    "system32\\notepad.exe",
-    "syswow64\\notepad.exe",
-    "notepad.exe",
     "system32\\mdsched.exe",
     "system32\\sdclt.exe",
 ];
@@ -297,7 +294,6 @@ const WINDOWS_ESSENTIAL_PACKAGES: &[(&str, &[&str])] = &[
         "microsoft.screensketch_",
         &["snippingtool.exe", "screenclippinghost.exe"],
     ),
-    ("microsoft.windowsnotepad_", &["notepad.exe"]),
     ("microsoft.powershell_", &["pwsh.exe"]),
     ("microsoftwindows.client.cbs_", &["windowsbackupclient.exe"]),
 ];
