@@ -779,6 +779,8 @@ export component NavItem inherits Rectangle {
     in property <string> label;
     in property <string> icon;
     in property <bool> selected;
+    // Icon only, in the narrow sidebar.
+    in property <bool> compact;
     callback clicked();
     accessible-role: tab;
     accessible-label: label;
@@ -805,7 +807,7 @@ export component NavItem inherits Rectangle {
             alignment: center;
             Glyph { commands: root.icon; }
         }
-        Text {
+        if !root.compact: Text {
             text: root.label;
             font-size: Theme.body;
             font-weight: root.selected ? Theme.semibold : Theme.regular;

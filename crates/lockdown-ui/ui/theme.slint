@@ -82,6 +82,14 @@ export global Theme {
     out property <length> indicator: 3px;
     out property <length> indicator-long: 16px;
     out property <length> sidebar: 232px;
+    // Under this window width the sidebar shows its icons only, as Windows 11 Settings does.
+    out property <length> sidebar-compact: 56px;
+    out property <length> compact-below: 1000px;
+    // The std date and time pickers: their own sizes, so the window can center them.
+    out property <length> date-picker-w: 344px;
+    out property <length> date-picker-h: 528px;
+    out property <length> time-picker-w: 273px;
+    out property <length> time-picker-h: 421px;
     out property <length> page-max: 880px;
     out property <length> label-width: 112px;
     out property <length> field-short: 72px;

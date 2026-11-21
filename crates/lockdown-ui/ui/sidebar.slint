@@ -5,7 +5,9 @@ import { AppState } from "state.slint";
 import { Caption, Dot, Icons, NavItem, Strong } from "components.slint";
 
 export component Sidebar inherits Rectangle {
-    width: Theme.sidebar;
+    // Icons only, for a narrow window.
+    in property <bool> compact;
+    width: root.compact ? Theme.sidebar-compact : Theme.sidebar;
     background: Theme.page;
     function go(i: int) {
         AppState.tab-index = i;
@@ -16,7 +18,7 @@ export component Sidebar inherits Rectangle {
         padding-top: Theme.s3;
         spacing: Theme.s1;
         HorizontalLayout {
-            padding-left: Theme.s4;
+            padding-left: root.compact ? Theme.s2 + Theme.s1 / 2 : Theme.s4;
             padding-bottom: Theme.s4;
             spacing: Theme.s3;
             VerticalLayout {
@@ -27,20 +29,20 @@ export component Sidebar inherits Rectangle {
                     source: @image-url("assets/lockdown-icon.png");
                 }
             }
-            Strong {
+            if !root.compact: Strong {
                 text: "Lockdown";
                 vertical-alignment: center;
             }
         }
-        NavItem { label: "New block"; icon: Icons.plus; selected: AppState.tab-index >= 2 && AppState.tab-index <= 4; clicked => { root.go(4); } }
-        NavItem { label: "Lists"; icon: Icons.list; selected: AppState.tab-index == 1; clicked => { root.go(1); } }
-        NavItem { label: "Schedules"; icon: Icons.calendar; selected: AppState.tab-index == 5; clicked => { root.go(5); } }
-        NavItem { label: "Status"; icon: Icons.pulse; selected: AppState.tab-index == 6; clicked => { root.go(6); } }
+        NavItem { compact: root.compact; label: "New block"; icon: Icons.plus; selected: AppState.tab-index >= 2 && AppState.tab-index <= 4; clicked => { root.go(4); } }
+        NavItem { compact: root.compact; label: "Lists"; icon: Icons.list; selected: AppState.tab-index == 1; clicked => { root.go(1); } }
+        NavItem { compact: root.compact; label: "Schedules"; icon: Icons.calendar; selected: AppState.tab-index == 5; clicked => { root.go(5); } }
+        NavItem { compact: root.compact; label: "Status"; icon: Icons.pulse; selected: AppState.tab-index == 6; clicked => { root.go(6); } }
         Rectangle { vertical-stretch: 1; }
-        NavItem { label: "Settings"; icon: Icons.gear; selected: AppState.tab-index == 0; clicked => { root.go(0); } }
+        NavItem { compact: root.compact; label: "Settings"; icon: Icons.gear; selected: AppState.tab-index == 0; clicked => { root.go(0); } }
         // The lock state, in words: quiet when free, amber while a block holds.
         HorizontalLayout {
-            padding-left: Theme.s4;
+            padding-left: root.compact ? Theme.s4 + Theme.s1 / 2 : Theme.s4;
             padding-right: Theme.s3;
             padding-top: Theme.s3;
             padding-bottom: Theme.s2;
@@ -48,14 +50,14 @@ export component Sidebar inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 Dot {
-                    tint: AppState.status-row.locked || AppState.status-row.testing ? Theme.hold : Theme.text-secondary;
+                    tint: AppState.hero.shown ? Theme.hold : Theme.text-secondary;
                 }
             }
-            VerticalLayout {
+            if !root.compact: VerticalLayout {
                 alignment: center;
                 Strong {
                     text: AppState.status-row.side-title;
-                    color: AppState.status-row.locked || AppState.status-row.testing ? Theme.hold : Theme.text;
+                    color: AppState.hero.shown ? Theme.hold : Theme.text;
                 }
                 Caption { text: AppState.status-row.side-detail; wrap: no-wrap; overflow: elide; }
             }

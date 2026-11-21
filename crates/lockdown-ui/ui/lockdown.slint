@@ -65,7 +65,7 @@ export component LockdownUI inherits Window {
     }
 
     HorizontalLayout {
-        Sidebar { }
+        Sidebar { compact: root.width < Theme.compact-below; }
         VerticalLayout {
             // The pipe (R37): the window keeps working while the service is down.
             if AppState.connecting || AppState.service-text != "": HorizontalLayout {
@@ -116,8 +116,8 @@ export component LockdownUI inherits Window {
     }
 
     date-popup := DatePickerPopup {
-        x: (root.width - self.preferred-width) / 2;
-        y: (root.height - self.preferred-height) / 2;
+        x: (root.width - Theme.date-picker-w) / 2;
+        y: (root.height - Theme.date-picker-h) / 2;
         title: "Pick a date";
         date: root.pick-date;
         accepted(d) => {
@@ -127,11 +127,12 @@ export component LockdownUI inherits Window {
         canceled => { date-popup.close(); }
     }
     time-popup := TimePickerPopup {
-        x: (root.width - self.preferred-width) / 2;
-        y: (root.height - self.preferred-height) / 2;
+        x: (root.width - Theme.time-picker-w) / 2;
+        y: (root.height - Theme.time-picker-h) / 2;
         title: "Pick a time";
         time: root.pick-time;
-        use-24-hour-format: AppState.use-24h;
+        // The 12-hour face of 1.19 shows 16:43 as "16 AM", so the picker keeps the 24-hour one.
+        use-24-hour-format: true;
         accepted(t) => {
             AppState.time-picked(root.pick-target, t.hour, t.minute);
             time-popup.close();
