@@ -53,8 +53,6 @@ component FirstList inherits Card {
 export component NewBlockPage inherits VerticalLayout {
     callback open-date(string);
     callback open-time(string);
-    // The Start button, so the window can give it the keyboard after Focus again.
-    public function focus-start() { start.focus(); }
 
     PageScroll {
         title: "New block";
@@ -289,7 +287,7 @@ export component NewBlockPage inherits VerticalLayout {
                         text: "Test mode";
                         clicked => { AppState.start-test(); }
                     }
-                    start := Button {
+                    Button {
                         text: "Start block";
                         kind: ButtonKind.accent;
                         clicked => { AppState.start-now(); }
