@@ -141,6 +141,7 @@ fn ask(cmd: Command, client: &mut Client) -> Result<Response, String> {
                     test_mode: false,
                     cancelled: false,
                     allowance_min: None,
+                    intention: None,
                 },
             },
         },

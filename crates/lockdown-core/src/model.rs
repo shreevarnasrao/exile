@@ -146,6 +146,10 @@ pub struct Schedule {
     /// occurrence, in pieces, by asking for it. Fixed with the schedule (R18). Not with breaks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowance_min: Option<u32>,
+    /// The one line the owner wrote for the block ("What will you do?"), shown on Status and
+    /// in the notices. Words only: it never changes what is blocked. Old state has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intention: Option<String>,
 }
 
 /// The allowance spent in one occurrence of a schedule with `allowance_min`.

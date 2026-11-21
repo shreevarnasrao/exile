@@ -34,6 +34,7 @@ fn sched(id: &str, list_id: &str, start: Millis, end: Millis, allowance: Option<
         test_mode: false,
         cancelled: false,
         allowance_min: allowance,
+        intention: None,
     }
 }
 

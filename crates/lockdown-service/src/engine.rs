@@ -879,6 +879,7 @@ pub(crate) mod testutil {
             test_mode: false,
             cancelled: false,
             allowance_min: None,
+            intention: None,
         }
     }
 
@@ -916,6 +917,7 @@ pub(crate) mod testutil {
             test_mode: false,
             cancelled: false,
             allowance_min: None,
+            intention: None,
         }
     }
 

@@ -181,6 +181,7 @@ impl FakeBackend {
                     test_mode: false,
                     cancelled: false,
                     allowance_min: None,
+                    intention: None,
                 });
             }
             Change::StartTest {
@@ -201,6 +202,7 @@ impl FakeBackend {
                     test_mode: true,
                     cancelled: false,
                     allowance_min: None,
+                    intention: None,
                 });
             }
             // The allowance bookkeeping is the core's own; the fake runs it, with no lock.

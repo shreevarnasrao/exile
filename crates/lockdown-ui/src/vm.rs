@@ -1552,6 +1552,7 @@ impl AppVM {
                 test_mode: false,
                 cancelled: false,
                 allowance_min: self.allowance_now(),
+                intention: None,
             },
         });
     }
@@ -1654,6 +1655,7 @@ impl AppVM {
                 test_mode: false,
                 cancelled: false,
                 allowance_min: self.allowance_now(),
+                intention: None,
             },
         });
     }
@@ -3050,6 +3052,7 @@ mod tests {
             test_mode: false,
             cancelled: false,
             allowance_min: Some(10),
+            intention: None,
         });
         let mut vm = AppVM::new(
             Box::new(FakeBackend {
@@ -3160,6 +3163,7 @@ mod tests {
             test_mode: false,
             cancelled: false,
             allowance_min: None,
+            intention: None,
         });
         let vm = AppVM::new(Box::new(FakeBackend::default()), state.clone());
         assert_eq!(vm.start_index, 1);

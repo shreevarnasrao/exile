@@ -248,6 +248,7 @@ mod tests {
                     test_mode: false,
                     cancelled: false,
                     allowance_min: None,
+                    intention: None,
                 }],
                 ..State::default()
             },
