@@ -62,6 +62,12 @@ export struct BlockedRow {
     at: string,
 }
 
+// One line of the Health section: good or not, and its words.
+export struct HealthRow {
+    ok: bool,
+    text: string,
+}
+
 // One line with a time: a notice of Status.
 export struct TimedRow {
     text: string,
@@ -222,6 +228,12 @@ export global AppState {
     in property <[string]> enforcing-apps;
     in property <[AllowRow]> allow-rows;
     in property <[BlockedRow]> blocked-rows;
+    // The Health section: the live lines, the last check's words ("" before the first),
+    // whether it passed, and whether a check runs now.
+    in property <[HealthRow]> health-rows;
+    in property <string> check-text;
+    in property <bool> check-ok;
+    in-out property <bool> check-running;
 
     // ---- the confirm (R19) ----
     in property <bool> confirm-shown;
@@ -285,6 +297,7 @@ export global AppState {
     callback start-allowance(int);
     callback stop-allowance(int);
     callback end-test();
+    callback run-check();
     callback confirm();
     callback cancel();
     callback picker-close();

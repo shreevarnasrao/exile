@@ -19,8 +19,8 @@ use crate::focus;
 use crate::icons::Icon;
 use crate::vm::{friendly, friendly_date, AppVM, CONFIRM_TEXT};
 use crate::{
-    AllowRow, AppRow, AppState, BlockRow, BlockedRow, ChipRow, DateValue, DayRow, HeroRow, ListRow,
-    LockdownUI, PickRow, SchedRow, StatsRow, StatusRow, TimeValue, TimedRow,
+    AllowRow, AppRow, AppState, BlockRow, BlockedRow, ChipRow, DateValue, DayRow, HealthRow,
+    HeroRow, ListRow, LockdownUI, PickRow, SchedRow, StatsRow, StatusRow, TimeValue, TimedRow,
 };
 
 fn now_millis() -> Millis {
@@ -156,6 +156,10 @@ pub struct Snapshot {
     pub enforcing_apps: Vec<String>,
     pub allow_rows: Vec<(String, String, bool, bool)>,
     pub blocked_rows: Vec<(String, String, String, String)>,
+    pub health_rows: Vec<(bool, String)>,
+    pub check_text: String,
+    pub check_ok: bool,
+    pub check_count: u32,
     // The confirm (R19)
     pub confirm_shown: bool,
     pub confirm_text: String,
@@ -502,6 +506,12 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
     out.enforcing_apps = vm.enforcing_apps.iter().map(|(l, _)| l.clone()).collect();
     out.allow_rows = vm.allowance_rows();
     out.blocked_rows = vm.blocked_rows();
+    out.health_rows = vm.health_rows();
+    if let Some(c) = &vm.check {
+        out.check_text = c.text.clone();
+        out.check_ok = c.ok;
+    }
+    out.check_count = vm.check_count;
 
     // ---- the confirm (R19) ----
     out.confirm_shown = vm.confirm_needed();
@@ -900,6 +910,22 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
                 })
                 .collect(),
         ));
+    }
+    if changed(&|o| o.health_rows == new.health_rows) {
+        g.set_health_rows(model(
+            new.health_rows
+                .iter()
+                .map(|(ok, text)| HealthRow {
+                    ok: *ok,
+                    text: text.into(),
+                })
+                .collect(),
+        ));
+    }
+    text!(get_check_text, set_check_text, new.check_text);
+    val!(get_check_ok, set_check_ok, new.check_ok);
+    if changed(&|o| o.check_count == new.check_count) {
+        g.set_check_running(false);
     }
     if changed(&|o| o.blocked_rows == new.blocked_rows) {
         g.set_blocked_rows(model(
