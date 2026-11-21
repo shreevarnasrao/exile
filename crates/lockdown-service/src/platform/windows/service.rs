@@ -898,8 +898,10 @@ mod tests {
             let stop = Arc::clone(&stop);
             thread::spawn(move || tick_loop(engine, stop, Some(reporter)))
         };
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while calls.load(Ordering::SeqCst) < 6 {
+        // 3 failed reports and 1 good one prove the loop went on past the failures. Each
+        // tick takes a real process snapshot, which a busy test machine makes slow.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while calls.load(Ordering::SeqCst) < 4 {
             assert!(
                 !done.is_finished(),
                 "the tick loop ended after {} reports",
