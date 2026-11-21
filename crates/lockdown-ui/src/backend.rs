@@ -9,7 +9,7 @@ use lockdown_client::Client;
 use lockdown_core::{
     ipc::{Request, Response},
     lock::Change,
-    model::{AppList, EndRule, ListKind, Millis, Repeat, Schedule, State},
+    model::{AppList, EndRule, Millis, Repeat, Schedule, State},
     schedule,
 };
 // AppEntry and Settings live in the test helpers only.
@@ -451,6 +451,7 @@ pub fn sched_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lockdown_core::model::ListKind;
 
     fn app(name: &str) -> AppEntry {
         AppEntry {

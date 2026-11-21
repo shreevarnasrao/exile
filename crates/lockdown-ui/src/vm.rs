@@ -2441,7 +2441,7 @@ mod tests {
         let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
         vm.set_start_list(0);
         vm.set_preset(60);
-        assert_eq!(vm.start_list_line(), "Coding · Block list");
+        assert_eq!(vm.start_list_line(), "Coding · Allow list");
         let big = vm.start_end_big();
         assert!(big.ends_with("AM") || big.ends_with("PM"), "got {big}");
         assert!(
@@ -2460,6 +2460,27 @@ mod tests {
         // Until restart says so.
         vm.set_start_end_kind(2);
         assert_eq!(vm.start_end_big(), "Restart");
+        // A break that does not fit (not shorter than the work span) reads as none.
+        vm.set_breaks("5".to_string(), "5".to_string());
+        vm.set_break_mode(1);
+        assert_eq!(vm.breaks_line(), " Breaks: none.");
+        vm.set_breaks("25".to_string(), "5".to_string());
+        assert_eq!(vm.breaks_line(), " Breaks: 5 minutes after every 25.");
+    }
+
+    /// A state with one list and a trusted now, for the Start tab's end rows.
+    fn state_one_list_trusted(now: Millis) -> State {
+        State {
+            lists: vec![AppList {
+                id: "l1".into(),
+                name: "Coding".into(),
+                kind: ListKind::Allow,
+                apps: Vec::new(),
+            }],
+            last_trusted: Some(now),
+            allowance_use: Vec::new(),
+            ..State::default()
+        }
     }
 
     #[test]

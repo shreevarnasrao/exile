@@ -14,7 +14,6 @@ use lockdown_core::{
 };
 
 use crate::backend::ist_clock_words;
-use crate::installed::FoundApp;
 use crate::vm::{app_label, friendly, friendly_date, length_words, AppVM};
 
 const MIN_MS: Millis = 60_000;
@@ -823,6 +822,7 @@ pub fn time_button_words(time: &str, use_24h: bool) -> String {
 mod tests {
     use super::*;
     use crate::backend::FakeBackend;
+    use crate::installed::FoundApp;
     use lockdown_core::{lock::Change, model::AppEntry};
 
     fn entry(name: &str) -> AppEntry {
