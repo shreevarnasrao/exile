@@ -76,6 +76,10 @@ Section "Install"
   ; An update over a running Lockdown: Windows lets a running exe be renamed but not
   ; overwritten, so each running file moves aside first (the old copy goes at the next
   ; restart). The running service restarts into the new lockdownd.exe by itself.
+  ; The old window and background UI (tray) close, so the service's UI watchdog starts the
+  ; new lockdown.exe --background in the user's session within 10 s (R36).
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /f /im lockdown.exe'
+  Pop $0
   !insertmacro MoveAside "lockdown.exe"
   !insertmacro MoveAside "lockdownd.exe"
   !insertmacro MoveAside "lockdownctl.exe"

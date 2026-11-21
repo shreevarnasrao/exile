@@ -9,7 +9,8 @@ export component BlockedCard inherits Window {
     in property <string> detail;
     in property <image> app-icon;
     callback back();
-    title: "Lockdown";
+    // background.rs finds the card's window by this title, to keep it off the taskbar.
+    title: "Lockdown card";
     no-frame: true;
     always-on-top: true;
     icon: @image-url("assets/lockdown-icon.png");
