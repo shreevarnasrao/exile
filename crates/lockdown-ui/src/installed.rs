@@ -443,6 +443,21 @@ pub fn package_name(pkg: &str) -> String {
     out
 }
 
+/// The folder of a Store package. Windows leaves `PackageRootFolder` out (or empty) for some
+/// main packages, Notepad among them; such a package sits in `<Program Files>\WindowsApps\<name>`.
+pub fn package_root(
+    stored: Option<String>,
+    program_files: Option<&str>,
+    pkg: &str,
+) -> Option<String> {
+    match stored.filter(|s| !s.trim().is_empty()) {
+        Some(root) => Some(root),
+        None => program_files
+            .filter(|p| !p.is_empty())
+            .map(|p| format!("{}\\WindowsApps\\{pkg}", p.trim_end_matches('\\'))),
+    }
+}
+
 // ---- Linux app menu files (.desktop) ----
 
 /// The name and program of a `.desktop` file, or `None` for a hidden entry, a non-app entry,
@@ -748,7 +763,12 @@ mod windows {
             return;
         };
         for pkg in subkeys(&k) {
-            let Some(root) = value(&k, &pkg, Some("PackageRootFolder")) else {
+            let program_files = std::env::var("ProgramFiles").ok();
+            let Some(root) = package_root(
+                value(&k, &pkg, Some("PackageRootFolder")),
+                program_files.as_deref(),
+                &pkg,
+            ) else {
                 continue;
             };
             // Windows parts, frameworks and system apps are not apps a user blocks.
@@ -905,6 +925,28 @@ mod tests {
         b.extend(info);
         b.extend([0u8; 4]);
         b
+    }
+
+    #[test]
+    fn store_package_without_a_stored_folder_uses_windowsapps() {
+        let pkg = "Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe";
+        const WANT: &str =
+            r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe";
+        assert_eq!(
+            package_root(None, Some(r"C:\Program Files"), pkg).as_deref(),
+            Some(WANT)
+        );
+        assert_eq!(
+            package_root(Some(String::new()), Some(r"C:\Program Files\"), pkg).as_deref(),
+            Some(WANT)
+        );
+        assert_eq!(
+            package_root(Some(r"D:\Apps\x".to_string()), Some(r"C:\Program Files"), pkg)
+                .as_deref(),
+            Some(r"D:\Apps\x")
+        );
+        assert_eq!(package_root(None, None, pkg), None);
+        assert_eq!(package_name(pkg), "Windows Notepad");
     }
 
     #[test]
