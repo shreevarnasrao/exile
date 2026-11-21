@@ -920,7 +920,8 @@ impl AppVM {
             Some(t) => !lockdown_core::schedule::has_ended(s, t, &boot),
         };
         self.locked()
-            || self.state
+            || self
+                .state
                 .schedules
                 .iter()
                 .any(|s| s.test_mode && may_hold(s))

@@ -929,7 +929,11 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
                 .collect(),
         ));
     }
-    val!(get_scheduled_can_change, set_scheduled_can_change, new.sched_can_change);
+    val!(
+        get_scheduled_can_change,
+        set_scheduled_can_change,
+        new.sched_can_change
+    );
     if changed(&|o| o.notice_rows == new.notice_rows) {
         g.set_notice_rows(model(
             new.notice_rows
