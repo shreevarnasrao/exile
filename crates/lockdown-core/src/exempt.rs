@@ -99,6 +99,52 @@ pub fn is_windowless_background(
     in_protected_folder_windows(&p.path, windows_dir)
 }
 
+/// R1 addendum (21 Nov 2026, owner's request): under an allow list, Windows' own essential
+/// tools stay open without being on the list: Command Prompt, PowerShell, Windows Terminal,
+/// Windows Security, Snipping Tool, Notepad, the Memory Diagnostic and Windows Backup. Each
+/// counts only in the folder Windows installs it to (the Windows folder, Windows' own store
+/// packages, or Program Files\PowerShell), which a normal user cannot write, so a renamed
+/// program elsewhere does not pass. A block list still closes them (step 5), and Task Manager
+/// and Settings still follow their switches (step 3). Windows only.
+pub fn is_essential_tool(p: &ProcessInfo, os: Os, windows_dir: &str) -> bool {
+    if os != Os::Windows {
+        return false;
+    }
+    let path = p.path.to_lowercase().replace('/', "\\");
+    let roots = win_roots(windows_dir);
+    if roots.drive.is_empty() || path.split('\\').any(|part| part == "." || part == "..") {
+        return false;
+    }
+    let name = file_name_of(&path);
+    if let Some(in_windows) = path
+        .strip_prefix(roots.windows.as_str())
+        .and_then(|r| r.strip_prefix('\\'))
+    {
+        if WINDOWS_ESSENTIAL_IN_WINDOWS.contains(&in_windows) {
+            return true;
+        }
+        return under_dir(in_windows, "systemapps", '\\')
+            && WINDOWS_ESSENTIAL_SYSTEMAPP.contains(&name);
+    }
+    let Some(rest) = path
+        .strip_prefix(roots.drive.as_str())
+        .and_then(|r| r.strip_prefix('\\'))
+    else {
+        return false;
+    };
+    if let Some(pwsh) = rest.strip_prefix("program files\\powershell\\") {
+        // Program Files\PowerShell\<version>\pwsh.exe
+        return pwsh.split('\\').count() == 2 && name == "pwsh.exe";
+    }
+    let Some(in_apps) = rest.strip_prefix("program files\\windowsapps\\") else {
+        return false;
+    };
+    let package = in_apps.split('\\').next().unwrap_or("");
+    WINDOWS_ESSENTIAL_PACKAGES
+        .iter()
+        .any(|(prefix, names)| package.starts_with(prefix) && names.contains(&name))
+}
+
 /// True when `path` lies in a Windows protected folder (see [`is_windowless_background`]).
 /// A path with an empty, `.` or `..` part never counts, so a crafted path cannot climb out.
 fn in_protected_folder_windows(path: &str, windows_dir: &str) -> bool {
@@ -214,6 +260,46 @@ const WINDOWS_ADMIN_TOOLS: &[&str] = &[
     "shutdown.exe",
     "bash.exe",
     "wsl.exe",
+];
+
+/// Essential tools by lower-case path relative to the Windows folder ([`is_essential_tool`]).
+const WINDOWS_ESSENTIAL_IN_WINDOWS: &[&str] = &[
+    "system32\\cmd.exe",
+    "syswow64\\cmd.exe",
+    "system32\\windowspowershell\\v1.0\\powershell.exe",
+    "syswow64\\windowspowershell\\v1.0\\powershell.exe",
+    "system32\\windowspowershell\\v1.0\\powershell_ise.exe",
+    "syswow64\\windowspowershell\\v1.0\\powershell_ise.exe",
+    "system32\\openconsole.exe",
+    "system32\\notepad.exe",
+    "syswow64\\notepad.exe",
+    "notepad.exe",
+    "system32\\mdsched.exe",
+    "system32\\sdclt.exe",
+];
+
+/// Essential tools under `<Windows>\SystemApps\` by file name ([`is_essential_tool`]).
+const WINDOWS_ESSENTIAL_SYSTEMAPP: &[&str] = &["windowsbackupclient.exe", "sechealthui.exe"];
+
+/// Windows' own store packages (name prefix in `WindowsApps`, lower case) and the essential
+/// programs in each ([`is_essential_tool`]).
+const WINDOWS_ESSENTIAL_PACKAGES: &[(&str, &[&str])] = &[
+    ("microsoft.sechealthui_", &["sechealthui.exe"]),
+    (
+        "microsoft.windowsterminal_",
+        &["windowsterminal.exe", "openconsole.exe"],
+    ),
+    (
+        "microsoft.windowsterminalpreview_",
+        &["windowsterminal.exe", "openconsole.exe"],
+    ),
+    (
+        "microsoft.screensketch_",
+        &["snippingtool.exe", "screenclippinghost.exe"],
+    ),
+    ("microsoft.windowsnotepad_", &["notepad.exe"]),
+    ("microsoft.powershell_", &["pwsh.exe"]),
+    ("microsoftwindows.client.cbs_", &["windowsbackupclient.exe"]),
 ];
 
 /// Lower-case names relative to `<Windows>\system32\`; one entry (`wbem\`) is a subfolder.

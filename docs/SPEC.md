@@ -21,6 +21,8 @@ While an allowlist block is active, a checked app may run. Every other app is bl
 
 On Windows, a process with no window that a checked app started (also through a chain of such processes) is part of that app and may run: the shells, git and build tools an allowed editor uses. A child that shows a window is an app of its own and is blocked. A blocklist still blocks what it names (21 Nov 2026). Test: `allowed_app_keeps_its_windowless_children`.
 
+On Windows, the essential Windows tools may run without being checked: Command Prompt, PowerShell (also PowerShell 7 and the ISE), Windows Terminal, Windows Security, Snipping Tool, Notepad, the Memory Diagnostic and Windows Backup. Each counts only in the folder Windows installs it to. Their windowless children may run too. A blocklist still blocks them, and Task Manager and Settings still follow their switches (21 Nov 2026, owner's request). Test: `allow_list_keeps_essential_windows_tools`.
+
 Test: `r01_allowlist_blocks_other_apps`.
 
 ### R2 Blocklist
