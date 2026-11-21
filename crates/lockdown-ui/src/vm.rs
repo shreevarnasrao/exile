@@ -3777,9 +3777,15 @@ mod tests {
             Some(END_NOT_AFTER_START),
             "the refusal shows at once"
         );
-        assert!(!vm.confirm_needed(), "no confirm over a block that cannot run");
         assert!(
-            matches!(last_sent(&mut vm), None | Some(Request::GetStatus) | Some(Request::Recent)),
+            !vm.confirm_needed(),
+            "no confirm over a block that cannot run"
+        );
+        assert!(
+            matches!(
+                last_sent(&mut vm),
+                None | Some(Request::GetStatus) | Some(Request::Recent)
+            ),
             "no change waits"
         );
         // The Schedules form: an end before its own start.
