@@ -116,8 +116,8 @@ export component LockdownUI inherits Window {
     }
 
     date-popup := DatePickerPopup {
-        x: (root.width - Theme.date-picker-w) / 2;
-        y: (root.height - Theme.date-picker-h) / 2;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
         title: "Pick a date";
         date: root.pick-date;
         accepted(d) => {
@@ -127,8 +127,8 @@ export component LockdownUI inherits Window {
         canceled => { date-popup.close(); }
     }
     time-popup := TimePickerPopup {
-        x: (root.width - Theme.time-picker-w) / 2;
-        y: (root.height - Theme.time-picker-h) / 2;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
         title: "Pick a time";
         time: root.pick-time;
         // The 12-hour face of 1.19 shows 16:43 as "16 AM", so the picker keeps the 24-hour one.

@@ -337,7 +337,9 @@ pub fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let card = BlockedCard::new()?;
     let scenes = scenes();
     let failure: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-    // Step 2k sets picture k up, step 2k+1 takes it; the card comes last.
+    // Step 3k sets picture k up (size and view-model), step 3k+1 opens what the scene opens
+    // on the window (a picker places itself from the window's size, so the resize must land
+    // first), step 3k+2 takes the picture; the card comes last.
     let pictures = scenes.len() * SIZES.len();
     let step = Rc::new(RefCell::new(0usize));
     let timer = slint::Timer::default();
@@ -356,7 +358,7 @@ pub fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     *s += 1;
                     *s - 1
                 };
-                let pic = n / 2;
+                let pic = n / 3;
                 let done = |e: String| {
                     *failure.borrow_mut() = Some(e);
                     let _ = slint::quit_event_loop();
@@ -364,12 +366,13 @@ pub fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 if pic < pictures {
                     let scene = &scenes[pic / SIZES.len()];
                     let (suffix, w, h) = SIZES[pic % SIZES.len()];
-                    if n % 2 == 0 {
+                    if n % 3 == 0 {
                         ui.invoke_close_pickers();
                         ui.window().set_size(slint::LogicalSize::new(w, h));
                         cell.borrow_mut().0 = (scene.make)();
                         forget_shown();
                         hub.run(|_| {});
+                    } else if n % 3 == 1 {
                         (scene.window)(&ui);
                     } else {
                         let file = dir.join(format!("{:02}-{}{suffix}.png", pic / 2, scene.name));
@@ -380,7 +383,7 @@ pub fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
                 // The blocked-app card of the background process.
-                if n == 2 * pictures {
+                if n == 3 * pictures {
                     card.set_heading("Chrome blocked".into());
                     card.set_detail("22 min left · Write the chapter 3 draft".into());
                     if let Err(e) = card.show() {

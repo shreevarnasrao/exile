@@ -40,7 +40,7 @@ export component SchedulesPage inherits PageScroll {
             Cell { text: "Starts"; color: Theme.text-secondary; font-size: Theme.caption; }
             Cell { text: "Ends"; color: Theme.text-secondary; font-size: Theme.caption; }
             Cell { text: "Repeats"; color: Theme.text-secondary; font-size: Theme.caption; horizontal-stretch: 3; }
-            Cell { text: "State"; color: Theme.text-secondary; font-size: Theme.caption; horizontal-stretch: 1; }
+            Cell { text: "State"; color: Theme.text-secondary; font-size: Theme.caption; }
         }
         for s in AppState.sched-model: HorizontalLayout {
             spacing: Theme.s3;
@@ -50,7 +50,7 @@ export component SchedulesPage inherits PageScroll {
             Cell { text: s.ends; color: Theme.text-secondary; }
             Cell { text: s.repeats; color: Theme.text-secondary; horizontal-stretch: 3; }
             HorizontalLayout {
-                horizontal-stretch: 1;
+                horizontal-stretch: 2;
                 min-width: 0px;
                 preferred-width: 0px;
                 spacing: Theme.s2;

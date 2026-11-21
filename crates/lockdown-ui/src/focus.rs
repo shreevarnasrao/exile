@@ -237,7 +237,7 @@ pub fn countdown(left_ms: Millis) -> String {
     if h > 0 {
         format!("{h}:{m:02}:{sec:02}")
     } else {
-        format!("{m:02}:{sec:02}")
+        format!("{m}:{sec:02}")
     }
 }
 
@@ -1020,7 +1020,8 @@ mod tests {
         let now = ist::from_ist(2026, 11, 21, 15, 0);
         assert_eq!(countdown(42 * MIN_MS + 18_000), "42:18");
         assert_eq!(countdown(102 * MIN_MS + 5_000), "1:42:05");
-        assert_eq!(countdown(-5), "00:00");
+        assert_eq!(countdown(6 * MIN_MS), "6:00");
+        assert_eq!(countdown(-5), "0:00");
         assert_eq!(until_words(now + 40 * MIN_MS, now, false), "until 3:40 PM");
         assert_eq!(until_words(now + 40 * MIN_MS, now, true), "until 15:40");
         assert_eq!(
