@@ -45,11 +45,11 @@ pub fn scan() -> Vec<FoundApp> {
 /// then says only that other apps close.
 pub fn running_now() -> Vec<FoundApp> {
     #[allow(unused_mut)]
-    let mut found = Vec::new();
+    let mut found: Vec<FoundApp> = Vec::new();
     #[cfg(windows)]
     windows::running(&mut found);
     let mut seen: Vec<String> = Vec::new();
-    found.retain(|a| {
+    found.retain(|a: &FoundApp| {
         let k = a.path.to_lowercase();
         if seen.contains(&k) {
             false
