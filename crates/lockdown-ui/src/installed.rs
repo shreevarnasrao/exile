@@ -61,6 +61,19 @@ pub fn running_now() -> Vec<FoundApp> {
     found
 }
 
+/// The pids that own a visible window on this desktop (Windows), for the service's
+/// allow-list background rule. Elsewhere none: Linux has no window data in v1.
+pub fn desktop_window_pids() -> Vec<u32> {
+    #[cfg(windows)]
+    {
+        windows::desktop_window_pids()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 /// Drop junk rows and repeats: one row per file and one per name (the first wins, so a scan
 /// adds its best sources first), only files that exist, sorted by name.
 pub fn tidy(found: Vec<FoundApp>) -> Vec<FoundApp> {
@@ -590,8 +603,8 @@ mod windows {
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible,
-        GW_OWNER,
+        EnumChildWindows, EnumWindows, GetClassNameW, GetWindow, GetWindowTextLengthW,
+        GetWindowThreadProcessId, IsWindowVisible, GW_OWNER,
     };
 
     fn wide(s: &str) -> Vec<u16> {
@@ -806,6 +819,53 @@ mod windows {
         // SAFETY: the callback only uses the set, which outlives this call.
         unsafe { EnumWindows(Some(each), &mut set as *mut _ as LPARAM) };
         set
+    }
+
+    /// Every process that owns a visible top-level window that no other window owns, titled
+    /// or not. A Store app's window belongs to ApplicationFrameHost (class
+    /// `ApplicationFrameWindow`), so the app inside it counts too. Other child windows do not
+    /// count: a WebView2 helper drawing inside an allowed app is no app of its own.
+    pub fn desktop_window_pids() -> Vec<u32> {
+        unsafe extern "system" fn child(hwnd: HWND, lp: LPARAM) -> i32 {
+            // SAFETY: lp is the set passed through EnumChildWindows below, alive for the call.
+            let set = unsafe { &mut *(lp as *mut std::collections::BTreeSet<u32>) };
+            let mut pid = 0u32;
+            // SAFETY: hwnd comes from EnumChildWindows.
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            if pid != 0 {
+                set.insert(pid);
+            }
+            1
+        }
+        unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> i32 {
+            // SAFETY: lp is the set passed to EnumWindows below, alive for the whole call.
+            let set = unsafe { &mut *(lp as *mut std::collections::BTreeSet<u32>) };
+            // SAFETY: hwnd comes from EnumWindows.
+            let shown =
+                unsafe { IsWindowVisible(hwnd) != 0 && GetWindow(hwnd, GW_OWNER).is_null() };
+            if !shown {
+                return 1;
+            }
+            let mut pid = 0u32;
+            // SAFETY: pid receives the window's process id.
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            if pid != 0 {
+                set.insert(pid);
+            }
+            let mut class = [0u16; 64];
+            // SAFETY: class holds 64 units.
+            let n = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+            if n > 0 && String::from_utf16_lossy(&class[..n as usize]) == "ApplicationFrameWindow"
+            {
+                // SAFETY: the callback only uses the set, which outlives this call.
+                unsafe { EnumChildWindows(hwnd, Some(child), lp) };
+            }
+            1
+        }
+        let mut set = std::collections::BTreeSet::new();
+        // SAFETY: the callback only uses the set, which outlives this call.
+        unsafe { EnumWindows(Some(each), &mut set as *mut _ as LPARAM) };
+        set.into_iter().collect()
     }
 
     /// The apps that show a window now, outside the Windows folder.

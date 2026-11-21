@@ -302,8 +302,9 @@ fn build_engine() -> Result<(EngineRef, PathBuf), String> {
     set_dir_acl(&dir).map_err(|e| format!("cannot set the ACL of {}: {e}", dir.display()))?;
     let (store, load) = Store::open(&dir)
         .map_err(|e| format!("cannot open the store in {}: {e}", dir.display()))?;
-    #[cfg_attr(not(feature = "dev-escape"), allow(unused_mut))]
     let mut engine = Engine::new(WinPlatform::new(), store, load, &install.to_string_lossy());
+    // Session 0 sees none of the user's windows: take them from the desktop part's reports.
+    engine.use_window_reports();
     // R41, R47 (lead review): a dev-escape build only ever acts inside the fixture folder. The
     // SCM gives a service no test environment, so the scope is set here, never from env.
     #[cfg(feature = "dev-escape")]

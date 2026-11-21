@@ -33,6 +33,9 @@ const MAX_RECENT_BLOCKED: usize = 20;
 /// R38: while idle the process snapshot is taken at most every 5 s instead of every tick; the
 /// recent-apps list (R3) then follows the same 5 s rhythm.
 const IDLE_SNAPSHOT_MS: Millis = 5_000;
+/// A window report older than this no longer counts (the user-session part reports every
+/// second; a few missed reports are fine, a stopped reporter is not).
+pub const WINDOW_REPORT_MAX_AGE_MS: i64 = 5_000;
 /// R38: a schedule that starts within this horizon keeps the snapshot on every tick, so a block
 /// that starts is enforced on the first tick after it (R12: kill within 1 s). RT7L-04: the
 /// horizon must cover a whole idle-snapshot span, so a start can never sit inside a fresh
@@ -122,6 +125,13 @@ pub struct Engine<P: Platform> {
     /// R38: monotonic time of the last process snapshot; -1 before the first. While idle the
     /// snapshot waits until 5 s have passed; enforcing ticks always snapshot.
     last_snapshot_mono: i64,
+    /// Windows: the service runs in session 0 and sees none of the user's windows, so the
+    /// windows come from the user-session part of the app ([`Engine::report_windows`]).
+    /// While on, a snapshot takes `has_window` from the latest report; with no fresh report
+    /// every process counts as windowed, so the allow-list background rule exempts nothing.
+    window_reports_on: bool,
+    /// The monotonic time and the pids of the latest window report.
+    window_report: Option<(i64, BTreeSet<u32>)>,
     /// R47: the dev-only fixture scope. From `dev_scope_from_env`, settable by tests.
     #[cfg(feature = "dev-escape")]
     scope: Option<String>,
@@ -167,6 +177,8 @@ impl<P: Platform> Engine<P> {
             recent_blocked: Vec::new(),
             boot_id,
             last_snapshot_mono: -1,
+            window_reports_on: false,
+            window_report: None,
             scope: dev_scope_from_env(),
         };
         #[cfg(not(feature = "dev-escape"))]
@@ -190,6 +202,8 @@ impl<P: Platform> Engine<P> {
             recent_blocked: Vec::new(),
             boot_id,
             last_snapshot_mono: -1,
+            window_reports_on: false,
+            window_report: None,
         };
         engine
     }
@@ -309,6 +323,37 @@ impl<P: Platform> Engine<P> {
         self.tick_with(procs)
     }
 
+    /// Take `has_window` from the user session's window reports from now on (Windows service).
+    pub fn use_window_reports(&mut self) {
+        self.window_reports_on = true;
+    }
+
+    /// The pids that own a visible top-level window on the user's desktop now.
+    pub fn report_windows(&mut self, pids: Vec<u32>) {
+        let at = self.platform.mono_ms();
+        self.window_report = Some((at, pids.into_iter().collect()));
+    }
+
+    /// Set `has_window` from the latest report when reports are on: a report older than
+    /// [`WINDOW_REPORT_MAX_AGE_MS`] (or none) marks every process windowed (fail closed).
+    fn apply_window_report(&self, procs: &mut [ProcessInfo], mono: i64) {
+        if !self.window_reports_on {
+            return;
+        }
+        match &self.window_report {
+            Some((at, pids)) if mono >= *at && mono - *at <= WINDOW_REPORT_MAX_AGE_MS => {
+                for p in procs.iter_mut() {
+                    p.has_window = pids.contains(&p.pid);
+                }
+            }
+            _ => {
+                for p in procs.iter_mut() {
+                    p.has_window = true;
+                }
+            }
+        }
+    }
+
     /// The first half of a tick: `Some` when this tick needs a process snapshot, with the
     /// arg-file settings it must be taken with; `None` while idle inside the 5 s idle cadence
     /// (R38). The caller takes the snapshot with no engine lock held, so a pipe request never
@@ -374,6 +419,7 @@ impl<P: Platform> Engine<P> {
         let procs: Vec<ProcessInfo> = match procs {
             Some(mut procs) => {
                 self.apply_scope(&mut procs);
+                self.apply_window_report(&mut procs, mono);
                 self.last_snapshot_mono = mono;
                 procs
             }
@@ -1116,6 +1162,54 @@ mod tests {
         assert!(events.contains(&Event::BlockStarted {
             id: "s1".to_string()
         }));
+    }
+
+    /// The Windows service runs in session 0 and sees no user windows, so `has_window` comes
+    /// from the desktop's reports (21 Nov 2026: Notion stayed open under an allow list). With
+    /// no fresh report every process counts as an app; a fresh report names the windowed pids.
+    #[test]
+    fn window_reports_decide_the_background_rule() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists
+                .push(allow_list("l1", &[r"C:\Users\u\AppData\Local\ide\ide.exe"]));
+            st.schedules
+                .push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
+            st.last_trusted = Some(T0);
+        });
+        let mut plat = FakePlatform::new(Os::Windows, BOOT1);
+        plat.procs = vec![
+            windowless(proc(
+                7,
+                r"C:\Program Files\WindowsApps\Notion_7.4_x64__abc\Notion\Notion.exe",
+            )),
+            windowless(proc(8, r"C:\Program Files\Common Files\Vendor\helper.exe")),
+        ];
+        let (store, load) = open_store(&dir);
+        let mut e = Engine::new(plat, store, load, INSTALL);
+        e.use_window_reports();
+        anchor_now(&mut e, T0);
+
+        // No report yet: fail closed, both close.
+        e.tick();
+        let mut killed = e.platform.killed.clone();
+        killed.sort_unstable();
+        assert_eq!(killed, vec![7, 8]);
+
+        // A fresh report: Notion shows a window and closes; the windowless helper stays.
+        e.platform.killed.clear();
+        e.report_windows(vec![7]);
+        e.tick();
+        assert_eq!(e.platform.killed, vec![7]);
+
+        // A stale report counts for nothing: both close again.
+        e.platform.killed.clear();
+        e.platform.mono += WINDOW_REPORT_MAX_AGE_MS + 1;
+        e.tick();
+        let mut killed = e.platform.killed.clone();
+        killed.sort_unstable();
+        assert_eq!(killed, vec![7, 8]);
     }
 
     /// R12: with the Minimize setting a windowed app is minimized; a windowless app is closed.

@@ -114,8 +114,34 @@ mod win {
         std::thread::Builder::new()
             .name("lockdown-poll".into())
             .spawn(move || poll_loop(fake))?;
+        if !fake {
+            std::thread::Builder::new()
+                .name("lockdown-windows".into())
+                .spawn(report_loop)?;
+        }
         slint::run_event_loop_until_quit()?;
         Ok(())
+    }
+
+    /// The service runs in session 0 and sees none of this desktop's windows. Every second,
+    /// tell it which pids own one, for the allow-list background rule. When this stops, the
+    /// service stops trusting the last report after 5 s and treats every process as an app.
+    fn report_loop() {
+        loop {
+            if let Ok(token) = crate::backend::read_token() {
+                if let Ok(mut client) = lockdown_client::Client::connect(&token) {
+                    loop {
+                        let pids = crate::installed::desktop_window_pids();
+                        let req = lockdown_core::ipc::Request::ReportWindows { pids };
+                        if client.call(&req).is_err() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
     }
 
     fn poll_loop(fake: bool) {
