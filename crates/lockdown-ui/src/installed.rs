@@ -351,6 +351,16 @@ pub struct StoreApp {
 /// Names that point at a resource (`ms-resource:`) fall back to `fallback`. Programs the Start
 /// menu does not list (`AppListEntry="none"`: helpers, updaters, background parts) are left out.
 pub fn manifest_apps(xml: &str, fallback: &str) -> Vec<StoreApp> {
+    manifest_apps_named(xml, fallback, &|_| None)
+}
+
+/// [`manifest_apps`], with `resolve` turning an `ms-resource:` display name into the name the
+/// Start menu shows (Windows: `SHLoadIndirectString`). A name it cannot resolve uses `fallback`.
+pub fn manifest_apps_named(
+    xml: &str,
+    fallback: &str,
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> Vec<StoreApp> {
     let mut out = Vec::new();
     let mut rest = xml;
     while let Some(i) = rest.find("<Application ") {
@@ -366,7 +376,14 @@ pub fn manifest_apps(xml: &str, fallback: &str) -> Vec<StoreApp> {
             if listed && exe.to_lowercase().ends_with(".exe") && !exe.contains('$') {
                 let name = visual
                     .and_then(|v| attr(v, "DisplayName"))
-                    .filter(|n| !n.starts_with("ms-resource:") && !n.is_empty())
+                    .and_then(|n| {
+                        if n.starts_with("ms-resource:") {
+                            resolve(&n)
+                        } else {
+                            Some(n)
+                        }
+                    })
+                    .filter(|n| !n.trim().is_empty())
                     .unwrap_or_else(|| fallback.to_string());
                 let logo = visual
                     .and_then(|v| attr(v, "Square44x44Logo"))
@@ -456,6 +473,62 @@ pub fn package_root(
             .filter(|p| !p.is_empty())
             .map(|p| format!("{}\\WindowsApps\\{pkg}", p.trim_end_matches('\\'))),
     }
+}
+
+/// The `SHLoadIndirectString` source of a manifest's `ms-resource:` name, for the package
+/// `pkg_full` (its full name, the registry key). `ms-resource:AppName` and
+/// `ms-resource:Resources/AppName` both live in the package's `Resources` map.
+pub fn resource_source(pkg_full: &str, res: &str) -> Option<String> {
+    let rest = res.strip_prefix("ms-resource:")?;
+    let name = pkg_full.split('_').next().filter(|n| !n.is_empty())?;
+    let uri = if let Some(full) = rest.strip_prefix("//") {
+        format!("ms-resource://{full}")
+    } else {
+        let rest = rest.trim_start_matches('/');
+        if rest.contains('/') {
+            format!("ms-resource://{name}/{rest}")
+        } else {
+            format!("ms-resource://{name}/Resources/{rest}")
+        }
+    };
+    Some(format!("@{{{pkg_full}?{uri}}}"))
+}
+
+/// The text of a `desktop.ini` (UTF-16 with a byte order mark, or UTF-8).
+pub fn ini_text(bytes: &[u8]) -> String {
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(bytes)
+            .trim_start_matches('\u{feff}')
+            .to_string()
+    }
+}
+
+/// The name a Start menu folder's `desktop.ini` gives `file` under `[LocalizedFileNames]`
+/// (often `@%SystemRoot%\system32\shell32.dll,-22067`, for `SHLoadIndirectString`).
+pub fn localized_name(ini: &str, file: &str) -> Option<String> {
+    let mut in_names = false;
+    for line in ini.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_names = line.eq_ignore_ascii_case("[LocalizedFileNames]");
+            continue;
+        }
+        if !in_names {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim().eq_ignore_ascii_case(file) && !v.trim().is_empty() {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
 }
 
 // ---- Linux app menu files (.desktop) ----
@@ -617,6 +690,27 @@ mod windows {
         std::env::var(name).ok()
     }
 
+    /// An indirect string (`@file,-id` or `@{package?ms-resource://...}`) as text.
+    fn indirect(src: &str) -> Option<String> {
+        let s = wide(src);
+        let mut buf = vec![0u16; 1024];
+        // SAFETY: s is NUL-terminated; buf holds buf.len() units; the reserved pointer is null.
+        let hr = unsafe {
+            windows_sys::Win32::UI::Shell::SHLoadIndirectString(
+                s.as_ptr(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if hr < 0 {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let out = String::from_utf16_lossy(&buf[..len]);
+        (!out.trim().is_empty()).then_some(out)
+    }
+
     pub fn scan(found: &mut Vec<FoundApp>) {
         // The Start menu first: its names are the ones the user sees.
         let mut menus = Vec::new();
@@ -638,6 +732,21 @@ mod windows {
                     continue;
                 };
                 if let Some(target) = lnk_target(&bytes, &env) {
+                    // The Start menu shows the folder's localized name when desktop.ini has one.
+                    let name = lnk
+                        .parent()
+                        .and_then(|d| std::fs::read(d.join("desktop.ini")).ok())
+                        .zip(lnk.file_name().and_then(|f| f.to_str()))
+                        .and_then(|(ini, file)| localized_name(&ini_text(&ini), file))
+                        .and_then(|v| {
+                            if v.starts_with('@') {
+                                indirect(&expand_env(&v, &env))
+                            } else {
+                                Some(v)
+                            }
+                        })
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or(name);
                     found.push(FoundApp {
                         name,
                         path: target,
@@ -771,9 +880,9 @@ mod windows {
             ) else {
                 continue;
             };
-            // Windows parts, frameworks and system apps are not apps a user blocks.
-            let lower = root.to_lowercase();
-            if lower.contains(r"\systemapps\") || lower.contains(r"\windows\") {
+            // Resource packs hold no app. System apps stay: Settings or Snipping Tool may be
+            // needed on an allow list. Hidden parts carry AppListEntry="none" and drop out below.
+            if pkg.contains("_neutral_split.") {
                 continue;
             }
             let Ok(xml) = std::fs::read_to_string(Path::new(&root).join("AppxManifest.xml")) else {
@@ -782,7 +891,8 @@ mod windows {
             if xml.contains("<Framework>true</Framework>") {
                 continue;
             }
-            for app in manifest_apps(&xml, &package_name(&pkg)) {
+            let resolve = |res: &str| resource_source(&pkg, res).and_then(|src| indirect(&src));
+            for app in manifest_apps_named(&xml, &package_name(&pkg), &resolve) {
                 // A Store program file holds a plain icon; the tile logo is the one the user knows.
                 let icon = app
                     .logo
@@ -928,10 +1038,55 @@ mod tests {
     }
 
     #[test]
+    fn store_resource_names_point_into_the_package() {
+        let pkg = "Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe";
+        assert_eq!(
+            resource_source(pkg, "ms-resource:Resources/AppDisplayName_Notepad").as_deref(),
+            Some("@{Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsNotepad/Resources/AppDisplayName_Notepad}")
+        );
+        assert_eq!(
+            resource_source(pkg, "ms-resource:AppName").as_deref(),
+            Some("@{Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.WindowsNotepad/Resources/AppName}")
+        );
+        assert_eq!(
+            resource_source(pkg, "ms-resource://Other/Strings/X").as_deref(),
+            Some("@{Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe?ms-resource://Other/Strings/X}")
+        );
+        assert_eq!(resource_source(pkg, "Notepad"), None);
+        let xml = r#"<Application Id="App" Executable="Notepad\Notepad.exe">
+            <uap:VisualElements DisplayName="ms-resource:Resources/AppDisplayName_Notepad"/>
+            </Application>"#;
+        let named = manifest_apps_named(xml, "Windows Notepad", &|_| Some("Notepad".into()));
+        assert_eq!(named[0].name, "Notepad");
+        let unnamed = manifest_apps_named(xml, "Windows Notepad", &|_| None);
+        assert_eq!(unnamed[0].name, "Windows Notepad");
+    }
+
+    #[test]
+    fn start_menu_folders_give_localized_names() {
+        let text = "[.ShellClassInfo]\r\n[LocalizedFileNames]\r\n\
+                    Magnify.lnk=@%SystemRoot%\\system32\\shell32.dll,-22067\r\n";
+        let mut bytes = vec![0xFF, 0xFE];
+        for u in text.encode_utf16() {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        let ini = ini_text(&bytes);
+        assert_eq!(
+            localized_name(&ini, "magnify.lnk").as_deref(),
+            Some(r"@%SystemRoot%\system32\shell32.dll,-22067")
+        );
+        assert_eq!(localized_name(&ini, "Narrator.lnk"), None);
+        assert_eq!(localized_name("[Other]\nA.lnk=B", "A.lnk"), None);
+        assert_eq!(
+            ini_text(b"[LocalizedFileNames]\nA.lnk=Bee"),
+            "[LocalizedFileNames]\nA.lnk=Bee"
+        );
+    }
+
+    #[test]
     fn store_package_without_a_stored_folder_uses_windowsapps() {
         let pkg = "Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe";
-        const WANT: &str =
-            r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe";
+        const WANT: &str = r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe";
         assert_eq!(
             package_root(None, Some(r"C:\Program Files"), pkg).as_deref(),
             Some(WANT)
@@ -941,8 +1096,12 @@ mod tests {
             Some(WANT)
         );
         assert_eq!(
-            package_root(Some(r"D:\Apps\x".to_string()), Some(r"C:\Program Files"), pkg)
-                .as_deref(),
+            package_root(
+                Some(r"D:\Apps\x".to_string()),
+                Some(r"C:\Program Files"),
+                pkg
+            )
+            .as_deref(),
             Some(r"D:\Apps\x")
         );
         assert_eq!(package_root(None, None, pkg), None);
