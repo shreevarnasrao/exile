@@ -99,6 +99,9 @@ pub struct Engine<P: Platform> {
     prev_allowance: BTreeSet<String>,
     /// Monotonic time of the last periodic save of `last_trusted`.
     last_saved_trusted: i64,
+    /// The awake-clock reading at which `state.last_trusted` was last set in this process, or
+    /// the reading at start (R26, R27 addendum). Awake time after it is not yet in the bound.
+    awake_saved: i64,
     /// Part 2: the apps closed or minimized recently, newest first, at most 20, in memory
     /// only — never in the saved state. The pid rides with the row, so one pid is one row.
     recent_blocked: Vec<(u32, ipc::BlockedApp)>,
@@ -124,6 +127,7 @@ impl<P: Platform> Engine<P> {
         };
         let chrome_hashes = platform.chrome_hashes();
         let boot_id = platform.boot_id();
+        let awake_saved = platform.awake_ms();
         // Unit tests keep an empty list so fake platforms are unaffected; a real build
         // hashes the host files on disk once, right here.
         #[cfg(test)]
@@ -146,6 +150,7 @@ impl<P: Platform> Engine<P> {
             prev_break: BTreeSet::new(),
             prev_allowance: BTreeSet::new(),
             last_saved_trusted: 0,
+            awake_saved,
             recent_blocked: Vec::new(),
             boot_id,
             last_snapshot_mono: -1,
@@ -167,6 +172,7 @@ impl<P: Platform> Engine<P> {
             prev_break: BTreeSet::new(),
             prev_allowance: BTreeSet::new(),
             last_saved_trusted: 0,
+            awake_saved,
             recent_blocked: Vec::new(),
             boot_id,
             last_snapshot_mono: -1,
@@ -204,19 +210,56 @@ impl<P: Platform> Engine<P> {
         if before.is_none() && now.is_some() {
             events.push(Event::TimeSynced);
         }
-        if let Some(t) = now {
-            match self.state.last_trusted {
-                Some(old) if old >= t => {}
-                _ => {
-                    let old = self.state.last_trusted;
-                    self.state.last_trusted = Some(t);
-                    if self.store.save(&self.state).is_err() {
-                        self.state.last_trusted = old;
-                    }
+        self.save_time(now);
+        events
+    }
+
+    /// R26, R27 addendum: with trusted time unknown, move `state.last_trusted` on to the lower
+    /// bound (the saved instant plus the awake time since), in memory. Trusted time wins: with
+    /// an anchor nothing moves here. A bad reading moves nothing.
+    fn advance_bound(&mut self, now: Option<Millis>) {
+        if now.is_some() {
+            return;
+        }
+        let awake = self.platform.awake_ms();
+        let Some(bound) = time::lower_bound(self.state.last_trusted, self.awake_saved, awake)
+        else {
+            return;
+        };
+        self.state.last_trusted = Some(bound);
+        self.awake_saved = awake;
+    }
+
+    /// Save the time facts (R27): with trusted time, `last_trusted` only ever upward; without,
+    /// the lower bound (R26, R27 addendum). A failed save keeps the trusted value out of memory,
+    /// the periodic save retries soon; the bound stays in memory, it is true either way.
+    fn save_time(&mut self, now: Option<Millis>) {
+        match now {
+            Some(t) => {
+                if self.state.last_trusted.is_some_and(|old| old >= t) {
+                    return;
+                }
+                let old = (self.state.last_trusted, self.awake_saved);
+                self.state.last_trusted = Some(t);
+                self.awake_saved = self.platform.awake_ms();
+                if self.store.save(&self.state).is_err() {
+                    (self.state.last_trusted, self.awake_saved) = old;
+                }
+            }
+            None => {
+                self.advance_bound(None);
+                if self.state.last_trusted.is_some() {
+                    let _ = self.store.save(&self.state);
                 }
             }
         }
-        events
+    }
+
+    /// Save the time facts once more before the service stops (shutdown, SCM stop, SIGTERM), so
+    /// the awake time since the last periodic save is kept (R26, R27 addendum).
+    pub fn save_time_on_stop(&mut self) {
+        let now = self.trusted_now();
+        self.save_time(now);
     }
 
     /// True when the runner must refresh trusted time (R24, R27): no anchor for this boot, the
@@ -256,6 +299,7 @@ impl<P: Platform> Engine<P> {
 
         let boot_id = self.boot_id.clone();
         let now = self.trusted_now();
+        self.advance_bound(now);
 
         // Allowance: close used-up pieces and drop rows of ended occurrences before the plan,
         // so a used-up allowance enforces in this very tick.
@@ -580,7 +624,7 @@ impl<P: Platform> Engine<P> {
         self.state
             .schedules
             .iter()
-            .filter(|s| block_active(s, now, boot_id))
+            .filter(|s| block_active(s, now, boot_id, self.state.last_trusted))
             .map(|s| s.id.clone())
             .collect()
     }
@@ -636,42 +680,33 @@ impl<P: Platform> Engine<P> {
     fn idle_now(&self, now: Option<Millis>) -> bool {
         match now {
             Some(t) => self.state.schedules.iter().all(|s| {
-                !block_active(s, Some(t), &self.boot_id) && !starts_within(s, t, &self.boot_id)
+                !block_active(s, Some(t), &self.boot_id, None)
+                    && !starts_within(s, t, &self.boot_id)
             }),
             None => self
                 .state
                 .schedules
                 .iter()
-                .all(|s| !block_active(s, None, &self.boot_id)),
+                .all(|s| !block_active(s, None, &self.boot_id, self.state.last_trusted)),
         }
     }
 
-    /// About once a minute of monotonic time, save `last_trusted` — only ever upward (R27).
+    /// About once a minute of monotonic time, save `last_trusted` — only ever upward (R27),
+    /// and offline the lower bound (R26, R27 addendum).
     fn periodic_save(&mut self, mono: i64, now: Option<Millis>) {
         if mono - self.last_saved_trusted < SAVE_PERIOD_MS {
             return;
         }
         self.last_saved_trusted = mono;
-        let Some(t) = now else {
-            return;
-        };
-        match self.state.last_trusted {
-            Some(old) if old >= t => {}
-            _ => {
-                let old = self.state.last_trusted;
-                self.state.last_trusted = Some(t);
-                if self.store.save(&self.state).is_err() {
-                    self.state.last_trusted = old;
-                }
-            }
-        }
+        self.save_time(now);
     }
 }
 
 /// True when the block is running (an occurrence that has not ended, break minutes included).
 /// With no trusted time (R26, R27) the block stays on unless it is provably over, like the
-/// policy's `now_unknown_enforcing`.
-fn block_active(s: &Schedule, now: Option<Millis>, boot_id: &str) -> bool {
+/// policy's `now_unknown_enforcing`: an until-restart block from another boot, or a timed block
+/// that ended by `bound` (the saved lower bound of the real time, R26, R27 addendum).
+fn block_active(s: &Schedule, now: Option<Millis>, boot_id: &str, bound: Option<Millis>) -> bool {
     if s.cancelled {
         return false;
     }
@@ -679,6 +714,7 @@ fn block_active(s: &Schedule, now: Option<Millis>, boot_id: &str) -> bool {
         Some(t) => schedule::is_in_occurrence(s, t, boot_id),
         None => {
             !s.test_mode
+                && !time::ended_by(s, bound, boot_id)
                 && match &s.end {
                     EndRule::At { .. } => true,
                     EndRule::UntilRestart { boot_id: saved } => saved == boot_id,
@@ -752,6 +788,8 @@ pub(crate) mod testutil {
         pub os: Os,
         pub procs: Vec<ProcessInfo>,
         pub mono: i64,
+        /// The awake clock (no sleep); tests move it apart from `mono` to model sleep.
+        pub awake: i64,
         pub boot: String,
         /// Never read by the engine (R25); a test changes it to prove that.
         pub pc_clock: i64,
@@ -770,6 +808,7 @@ pub(crate) mod testutil {
                 os,
                 procs: Vec::new(),
                 mono: 10_000,
+                awake: 10_000,
                 boot: boot.to_string(),
                 pc_clock: T0,
                 chrome: Vec::new(),
@@ -800,6 +839,9 @@ pub(crate) mod testutil {
         }
         fn mono_ms(&self) -> i64 {
             self.mono
+        }
+        fn awake_ms(&self) -> i64 {
+            self.awake
         }
         fn boot_id(&self) -> String {
             self.boot_reads.set(self.boot_reads.get() + 1);
@@ -1087,9 +1129,11 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
             st.lists.push(allow_list("l1", &["/home/u/ide"]));
-            // Started two days ago, ended yesterday: long past by any clock.
+            // Started yesterday, ends tomorrow: past its end by the PC clock below, but not
+            // by the last trusted instant (a block that ended before that instant is provably
+            // over, R26 and R27 addendum of 21 Nov 2026).
             st.schedules
-                .push(at_schedule("s1", "l1", T0 - 2 * DAY, T0 - DAY));
+                .push(at_schedule("s1", "l1", T0 - DAY, T0 + DAY));
             st.last_trusted = Some(T0);
         });
         let mut e = engine_with(&dir, BOOT1, vec![proc(7, "/opt/games/game")]);
@@ -1171,6 +1215,137 @@ mod tests {
         // A 60 s monotonic jump between ticks asks for a time refresh.
         b.platform.mono += 60_000;
         assert!(b.needs_time());
+    }
+
+    /// The R26/R27 addendum fixture: a 25-minute block from T0, saved by a run that last had
+    /// trusted time at T0 + 5 min, opened on a new boot with no trusted time.
+    fn offline_reboot(dir: &std::path::Path) -> Engine<FakePlatform> {
+        save_seed(dir, |st| {
+            st.lists.push(allow_list("l1", &["/home/u/ide"]));
+            st.schedules
+                .push(at_schedule("s25", "l1", T0, T0 + 25 * MIN));
+            st.last_trusted = Some(T0 + 5 * MIN);
+        });
+        let mut e = engine_with(dir, BOOT2, vec![proc(7, "/opt/games/game")]);
+        e.tick();
+        assert_eq!(e.platform.killed, vec![7]);
+        assert!(!e.status().time_ok);
+        e
+    }
+
+    /// Move both clocks by `ms` of awake time (no sleep).
+    fn awake_for(e: &mut Engine<FakePlatform>, ms: Millis) {
+        e.platform.mono += ms;
+        e.platform.awake += ms;
+    }
+
+    /// R26, R27 addendum: offline after a reboot, the saved instant plus this boot's awake time
+    /// passes the end, so the block ends, and the bound is saved for the next boot.
+    #[test]
+    fn r27_offline_reboot_ends_by_awake_time() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let mut e = offline_reboot(tmp.path());
+
+        awake_for(&mut e, 21 * MIN);
+        let events = e.tick();
+
+        assert_eq!(e.platform.killed, vec![7], "the game runs again");
+        assert!(events.contains(&Event::BlockEnded {
+            id: "s25".to_string()
+        }));
+        let status = e.status();
+        assert!(status.enforcing_ids.is_empty());
+        assert!(!status.time_ok, "the bound is not trusted time");
+        let (_, load) = open_store(tmp.path());
+        let LoadResult::Loaded(saved) = load else {
+            panic!("the saved state loads");
+        };
+        assert!(saved.last_trusted.is_some_and(|t| t >= T0 + 25 * MIN));
+    }
+
+    /// R26, R27 addendum: offline after a reboot, before the end the block stays on; the awake
+    /// time adds up over two offline boots, and the block ends only once the sum passes the end.
+    #[test]
+    fn r27_offline_reboot_before_end_stays_on() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let mut e = offline_reboot(tmp.path());
+        awake_for(&mut e, 10 * MIN);
+        e.tick();
+        assert_eq!(e.platform.killed, vec![7, 7]);
+        assert!(e.status().enforcing_ids.contains(&"s25".to_string()));
+        drop(e);
+
+        // A second offline reboot: about 15 min are proved; 9 more are not enough.
+        let mut e = engine_with(tmp.path(), "boot-3", vec![proc(7, "/opt/games/game")]);
+        awake_for(&mut e, 9 * MIN);
+        e.tick();
+        assert_eq!(e.platform.killed, vec![7]);
+        assert!(e.status().enforcing_ids.contains(&"s25".to_string()));
+        awake_for(&mut e, 2 * MIN);
+        e.tick();
+        assert_eq!(e.platform.killed, vec![7]);
+        assert!(e.status().enforcing_ids.is_empty());
+    }
+
+    /// R25 with the R26/R27 addendum: a PC clock change and sleep (the boot-time clock jumps,
+    /// the awake clock does not) do not move the bound; only awake time does.
+    #[test]
+    fn r25_offline_bound_ignores_clock_and_sleep() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let mut e = offline_reboot(tmp.path());
+
+        e.platform.pc_clock += 365 * DAY;
+        e.platform.mono += 2 * DAY;
+        e.platform.awake += MIN;
+        e.tick();
+
+        assert_eq!(e.platform.killed, vec![7, 7]);
+        assert!(e.status().enforcing_ids.contains(&"s25".to_string()));
+        let bound = e.state.last_trusted.expect("a bound");
+        assert!(bound > T0 + 5 * MIN && bound <= T0 + 6 * MIN);
+    }
+
+    /// R35 with the R26/R27 addendum: a bad awake reading (the clock went back, or the call
+    /// failed and gave 0) never moves the bound, so the block stays on.
+    #[test]
+    fn r35_bad_awake_reading_keeps_block_on() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let mut e = offline_reboot(tmp.path());
+        let before = e.state.last_trusted;
+
+        e.platform.awake = 0;
+        e.platform.mono += 30 * MIN;
+        e.tick();
+
+        assert_eq!(e.platform.killed, vec![7, 7]);
+        assert!(e.status().enforcing_ids.contains(&"s25".to_string()));
+        assert_eq!(e.state.last_trusted, before);
+    }
+
+    /// R27 with the addendum: when trusted time returns it wins; the awake clock no longer
+    /// moves the time, and the block ends by the trusted end only.
+    #[test]
+    fn r27_trusted_time_overrides_bound() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let mut e = offline_reboot(tmp.path());
+        awake_for(&mut e, 10 * MIN);
+        e.tick();
+        assert!(e.state.last_trusted.is_some_and(|t| t < T0 + 15 * MIN));
+
+        anchor_now(&mut e, T0 + 20 * MIN);
+        assert_eq!(e.trusted_now(), Some(T0 + 20 * MIN));
+        // Awake time alone (no monotonic time) does not move trusted time past the end.
+        e.platform.awake += 30 * MIN;
+        e.tick();
+        assert_eq!(e.trusted_now(), Some(T0 + 20 * MIN));
+        assert_eq!(e.platform.killed, vec![7, 7, 7]);
+        assert!(e.status().enforcing_ids.contains(&"s25".to_string()));
+
+        anchor_now(&mut e, T0 + 26 * MIN);
+        e.tick();
+        assert_eq!(e.platform.killed, vec![7, 7, 7]);
+        assert!(e.status().enforcing_ids.is_empty());
+        assert_eq!(e.state.last_trusted, Some(T0 + 26 * MIN));
     }
 
     /// R8: an until-restart block from boot one does not enforce on boot two.

@@ -39,7 +39,12 @@ fn schedule_enforcing(s: &crate::model::Schedule, input: &PolicyInput) -> bool {
             is_enforcing(s, t, input.boot_id)
                 && !allowance_running(s, &input.state.allowance_use, t, input.boot_id)
         }
-        None => now_unknown_enforcing(s, input.boot_id),
+        // R26, R27 addendum: the saved `last_trusted` is a lower bound of the real time (the
+        // service moves it on by awake time while offline); a timed block that ended by then is over.
+        None => {
+            now_unknown_enforcing(s, input.boot_id)
+                && !crate::time::ended_by(s, input.state.last_trusted, input.boot_id)
+        }
     }
 }
 
