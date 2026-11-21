@@ -9,7 +9,11 @@
 use lockdown_core::{
     ipc::{BlockedApp, Status},
     ist,
-    model::{AllowanceUse, AppList, Breaks, EndRule, ListKind, Millis, Schedule, State},
+    model::{
+        AllowanceUse, AppList, Breaks, EndRule, ListKind, Millis, Os, ProcessInfo, Schedule, State,
+        DEFAULT_WINDOWS_DIR,
+    },
+    policy::{decide, PolicyInput, Verdict},
     schedule,
 };
 
@@ -578,8 +582,65 @@ impl AppVM {
     /// on an allow list, or the open apps on a block list. Lockdown and the desktop shell
     /// are never named.
     pub fn will_close(&self) -> Vec<String> {
+        #[cfg(windows)]
+        let (os, windows_dir) = (
+            Os::Windows,
+            std::env::var("SystemRoot").unwrap_or_else(|_| DEFAULT_WINDOWS_DIR.to_string()),
+        );
+        #[cfg(not(windows))]
+        let (os, windows_dir) = (Os::Linux, DEFAULT_WINDOWS_DIR.to_string());
+        self.will_close_on(os, &windows_dir)
+    }
+
+    /// [`will_close`] for `os`. Under an allow list an app that is not on it closes only when
+    /// the service's own rules close it too, so the essential Windows tools, the system
+    /// processes, and Task Manager and Settings with their switches off are not named.
+    fn will_close_on(&self, os: Os, windows_dir: &str) -> Vec<String> {
         let Some(l) = self.state.lists.get(self.start_index) else {
             return Vec::new();
+        };
+        // The block as the service would judge it: this list alone, enforcing now.
+        let mut judged = self.state.clone();
+        judged.lists = vec![l.clone()];
+        judged.schedules = vec![Schedule {
+            id: "will-close".to_string(),
+            list_id: l.id.clone(),
+            start: 0,
+            end: EndRule::At { end: Millis::MAX },
+            repeat: None,
+            breaks: None,
+            test_mode: false,
+            cancelled: false,
+            allowance_min: None,
+            intention: None,
+        }];
+        let input = PolicyInput {
+            state: &judged,
+            now: Some(1),
+            boot_id: "",
+            os,
+            install_dir: "",
+            windows_dir,
+            chrome_hashes: &[],
+            host_hashes: &[],
+        };
+        let service_closes = |path: &str| {
+            let p = ProcessInfo {
+                pid: 100,
+                ppid: 4,
+                path: path.to_string(),
+                name: path.rsplit(['\\', '/']).next().unwrap_or(path).to_string(),
+                original_filename: None,
+                product_name: None,
+                sha256: None,
+                session: 1,
+                has_window: true,
+                file_user_writable: true,
+                cmdline: Vec::new(),
+                arg_files: Vec::new(),
+                arg_overflow: false,
+            };
+            decide(&input, &p) == Verdict::Block
         };
         let mut out: Vec<String> = Vec::new();
         for a in &self.running_apps {
@@ -592,7 +653,7 @@ impl AppVM {
                 .iter()
                 .any(|e| same_path(&e.path, &a.path) || stem_lower(&e.name) == stem);
             let closes = match l.kind {
-                ListKind::Allow => !on,
+                ListKind::Allow => !on && service_closes(&a.path),
                 ListKind::Block => {
                     on || (is_chrome_name(&a.path) && self.state.settings.chrome_allowed.is_empty())
                 }
@@ -1095,6 +1156,31 @@ mod tests {
         assert_eq!(
             vm.will_close_line(),
             "Open now and will close: Spotify, Discord. Save your work first."
+        );
+        // The essential Windows tools and Settings (switch off) stay open, so they are not
+        // named (R1 addendum, R11).
+        vm.state.settings.block_settings = false;
+        vm.running_apps = vec![
+            found("Spotify", "Spotify.exe"),
+            FoundApp {
+                name: "Terminal".into(),
+                path: r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.25.3131.0_x64__8wekyb3d8bbwe\WindowsTerminal.exe".into(),
+                icon: None,
+            },
+            FoundApp {
+                name: "Command Prompt".into(),
+                path: r"C:\Windows\System32\cmd.exe".into(),
+                icon: None,
+            },
+            FoundApp {
+                name: "Settings".into(),
+                path: r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe".into(),
+                icon: None,
+            },
+        ];
+        assert_eq!(
+            vm.will_close_on(Os::Windows, DEFAULT_WINDOWS_DIR),
+            vec!["Spotify"]
         );
         vm.set_start_end_kind(2);
         assert_eq!(vm.start_end_big(), "Restart");
