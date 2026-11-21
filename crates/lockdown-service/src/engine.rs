@@ -1846,7 +1846,7 @@ mod tests {
     /// a protected process) is no close: no "Recently blocked" row and no notice. The next
     /// tick tries again, and the row and the notice come with the first kill that works.
     #[test]
-    fn fix3_failed_kill_is_not_recorded() {
+    fn r14_failed_kill_is_not_recorded() {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
@@ -1897,7 +1897,7 @@ mod tests {
     /// `SESSION_UNKNOWN`) is not enforceable: it is not killed and not recorded. Before the
     /// fix it counted as a user session.
     #[test]
-    fn fix3_unknown_session_is_skipped() {
+    fn r45_unknown_session_is_skipped() {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
@@ -1957,7 +1957,7 @@ mod tests {
     /// now takes the snapshot with the lock free, then locks to decide and act: the blocked
     /// app is still killed by the engine's own platform in the same tick.
     #[test]
-    fn fix7_snapshot_runs_outside_the_engine_lock() {
+    fn r34_snapshot_runs_outside_the_engine_lock() {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {

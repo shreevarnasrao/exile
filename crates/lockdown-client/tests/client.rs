@@ -167,7 +167,7 @@ fn within<T: Send + 'static>(
 /// `ClientError::Timeout`, whose text is "The Lockdown service does not answer".
 #[cfg(unix)]
 #[test]
-fn fix7_client_times_out_when_the_service_does_not_answer() {
+fn r34_client_times_out_when_the_service_does_not_answer() {
     let path = fake::socket_path("silent");
     let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind fake server");
     // Accept and hold the connection, but never read or write.
@@ -202,7 +202,7 @@ fn fix7_client_times_out_when_the_service_does_not_answer() {
 /// returns `ClientError::Timeout` after the timeout instead of waiting for ever.
 #[cfg(unix)]
 #[test]
-fn fix7_call_times_out_when_the_reply_never_comes() {
+fn r34_call_times_out_when_the_reply_never_comes() {
     let path = fake::socket_path("hello-only");
     let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind fake server");
     let (keep_tx, keep_rx) = std::sync::mpsc::channel::<()>();
@@ -248,7 +248,7 @@ fn fix7_call_times_out_when_the_reply_never_comes() {
 /// `ClientError::Timeout`. Before the fix the read waited for ever.
 #[cfg(windows)]
 #[test]
-fn fix7_pipe_client_times_out_when_the_service_does_not_answer() {
+fn r34_pipe_client_times_out_when_the_service_does_not_answer() {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
     use windows_sys::Win32::System::Pipes::{

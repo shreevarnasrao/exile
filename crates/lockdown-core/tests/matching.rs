@@ -984,7 +984,7 @@ fn rtf9_overflow_blocks_and_never_allows() {
 /// package folder, and the allow entry used to need the exact path. Under
 /// `Program Files\WindowsApps` the entry now matches by package name, publisher id and the exe
 /// path inside the package: version 4.56 is allowed, version 4.57 of the same package still
-/// matches, and a different package (or publisher, or exe) does not. The PE names still count.
+/// matches, and a different package or publisher does not. The PE names of the exe still count.
 #[test]
 fn r43_store_app_update_keeps_the_allow_entry() {
     use lockdown_core::matching::allow_entry_matches_in;
@@ -1044,7 +1044,10 @@ fn r43_store_app_update_keeps_the_allow_entry() {
         Some("game.exe"),
         Some("Game"),
     );
-    for p in [&weather, &publisher, &other_exe, &other_pe] {
+    // Another exe of the same package is the same app as a helper (R30), as before the fix
+    // for one version folder; now also across versions.
+    assert!(allow_entry_matches_in(&e, &other_exe, WIN, WINDIR));
+    for p in [&weather, &publisher, &other_pe] {
         assert!(
             !allow_entry_matches_in(&e, p, WIN, WINDIR),
             "{} must not match",

@@ -132,3 +132,14 @@ None of these lets a normal user end or skip a block.
 - RT4W L2: the Windows service reads process details at 64-bit offsets. The build now fails for any target that is not 64-bit (RTF8), so a wrong build cannot ship.
 - RT4W L3: Lockdown needs Windows 10 or later. On older Windows the service cannot read command lines, so script and file rules do not work.
 - RTF9 (RT6W-02): when the scan of a command line hits a size bound, the process is treated as blocked while a block list is active, so filler arguments cannot hide a blocked file.
+
+## 21 Nov 2026: allow lists leave Windows background processes alone
+
+An allow list closed Windows background processes, logged closes that never happened, and froze the window. The lead verified each defect on the laptop. The rules are in SPEC.md (R45, R43 and R34 addenda).
+
+- Decision: under an allow list, a windowless process in a protected Windows folder is not blocked. A window, a user-writable folder, a script host, or an admin, kill or settings tool keeps it enforced. A windowless helper of a blocked app is still blocked (R30), through its parent or the app's install folder. The code is `exempt::is_windowless_background` and `policy::decide_all`.
+- Why not a longer exempt list: background processes change with every Windows and app update. The folder rule needs no update; the user cannot write those folders.
+- Change to an earlier rule: a failed session lookup used to count as a user session, so that a failure could never exempt a process. It is now "not enforceable". The service has SeDebugPrivilege, so the lookup fails only for a process it cannot open, and then the kill cannot open it either. Blocking it only logged a false close every 500 ms.
+- The Windows folder comes from `GetSystemWindowsDirectoryW` once at start. `model::DEFAULT_WINDOWS_DIR` is only the fallback for tests and for a failed read.
+- Store apps match without the version (R43 addendum). Only Windows writes `Program Files\WindowsApps`, so the RT1-11 hash rule for user-writable files does not apply there.
+- The client times out after 3 s (`lockdown_client::IO_TIMEOUT`). A request that takes longer (a big file hashed for a new block entry) can call `Client::set_timeout`.
