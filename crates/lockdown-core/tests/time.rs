@@ -235,6 +235,7 @@ mod offline_bound {
             test_mode: false,
             cancelled: false,
             allowance_min: None,
+            intention: None,
         }
     }
 
