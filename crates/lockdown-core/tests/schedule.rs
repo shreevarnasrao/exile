@@ -438,7 +438,10 @@ fn r18_prunable_only_a_day_after_the_end() {
     daily.repeat = Some(Repeat::Daily {
         until: start + 7 * DAY,
     });
-    assert!(!schedule::prunable(&daily, end + 3 * DAY, "b"), "repeats left");
+    assert!(
+        !schedule::prunable(&daily, end + 3 * DAY, "b"),
+        "repeats left"
+    );
     assert!(schedule::prunable(&daily, start + 9 * DAY, "b"));
 
     let mut cancelled = block("p3", start, start + 30 * DAY);
@@ -450,7 +453,13 @@ fn r18_prunable_only_a_day_after_the_end() {
     restart.end = EndRule::UntilRestart {
         boot_id: "b".to_string(),
     };
-    assert!(!schedule::prunable(&restart, start + 5 * DAY, "b"), "same boot runs on");
+    assert!(
+        !schedule::prunable(&restart, start + 5 * DAY, "b"),
+        "same boot runs on"
+    );
     assert!(schedule::prunable(&restart, start + 5 * DAY, "other"));
-    assert!(!schedule::prunable(&restart, start + 1, "other"), "too early");
+    assert!(
+        !schedule::prunable(&restart, start + 1, "other"),
+        "too early"
+    );
 }

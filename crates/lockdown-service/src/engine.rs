@@ -1185,8 +1185,12 @@ mod tests {
             st.lists.push(block_list("l1", &["/opt/games/game"]));
             st.schedules
                 .push(at_schedule("old", "l1", T0 - 3 * day, T0 - 2 * day));
-            st.schedules
-                .push(at_schedule("recent", "l1", T0 - 2 * MIN - 60 * MIN, T0 - 60 * MIN));
+            st.schedules.push(at_schedule(
+                "recent",
+                "l1",
+                T0 - 2 * MIN - 60 * MIN,
+                T0 - 60 * MIN,
+            ));
             let mut cancelled = at_schedule("cancelled", "l1", T0 - 2 * day, T0 + day);
             cancelled.cancelled = true;
             st.schedules.push(cancelled);
