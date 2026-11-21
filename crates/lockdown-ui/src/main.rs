@@ -18,6 +18,7 @@ mod icons;
 mod installed;
 mod notices;
 mod resolve;
+mod selfcheck;
 mod shots;
 mod snapshot;
 mod vm;
@@ -68,6 +69,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--fake" => fake = true,
             "--background" => background = true,
             "--focus-again" => focus_again = true,
+            // The Health check's test app: a copy of this program that only waits, with no
+            // window, until the check's block closes it (or 2 minutes pass).
+            "--probe" => {
+                std::thread::sleep(Duration::from_secs(120));
+                return Ok(());
+            }
+            // The Health section from a terminal: the live lines, then the check.
+            "--self-check" => {
+                let token = backend::read_token().map_err(|e| e.to_string())?;
+                let mut client = lockdown_client::Client::connect(&token)
+                    .map_err(|e| format!("the service does not answer: {e}"))?;
+                let mut call =
+                    |req: lockdown_core::ipc::Request| client.call(&req).map_err(|e| e.to_string());
+                let status = match call(lockdown_core::ipc::Request::GetStatus) {
+                    Ok(lockdown_core::ipc::Response::Status { status }) => Some(*status),
+                    _ => None,
+                };
+                let window = match call(lockdown_core::ipc::Request::Health) {
+                    Ok(lockdown_core::ipc::Response::Health {
+                        window_reports,
+                        window_report_age_ms,
+                    }) => Some((window_reports, window_report_age_ms)),
+                    _ => None,
+                };
+                let mut all_ok = true;
+                for (ok, text) in selfcheck::live_lines(status.as_ref(), window) {
+                    all_ok &= ok;
+                    println!("{} {text}", if ok { "OK  " } else { "FAIL" });
+                }
+                let check = selfcheck::run(&mut call);
+                all_ok &= check.ok;
+                println!("{} {}", if check.ok { "OK  " } else { "FAIL" }, check.text);
+                std::process::exit(if all_ok { 0 } else { 1 });
+            }
             // The apps Add apps would show, one `name<TAB>path` line each, then the end.
             "--list-apps" => {
                 for a in installed::scan() {
@@ -593,6 +628,8 @@ fn wire(ui: &LockdownUI, hub: &Hub) {
     on!(on_start_allowance, |vm, i| vm.start_allowance(index(i)));
     on!(on_stop_allowance, |vm, i| vm.stop_allowance(index(i)));
     on!(on_end_test, |vm| vm.end_tests());
+    // Health: the end-to-end check (selfcheck).
+    on!(on_run_check, |vm| vm.run_check());
 
     // The confirm (R19): Yes sends the waiting save, Cancel none.
     on!(on_confirm, |vm| {

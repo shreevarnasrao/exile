@@ -295,6 +295,12 @@ pub struct AppVM {
     /// each one as a small card and drains the list.
     pub cards: Vec<crate::focus::CardNote>,
     pending: Option<Request>,
+    /// The service's window health for the Health section: reports on, age of the last.
+    pub health: Option<(bool, Option<i64>)>,
+    /// The last Health check's result, and how many checks ran (the window's button waits
+    /// for this number to change).
+    pub check: Option<crate::selfcheck::CheckResult>,
+    pub check_count: u32,
 }
 
 /// The longest intention the window keeps, in characters.
@@ -428,6 +434,9 @@ impl AppVM {
             running_apps: Vec::new(),
             cards: Vec::new(),
             pending: None,
+            health: None,
+            check: None,
+            check_count: 0,
         }
     }
 
@@ -568,9 +577,40 @@ impl AppVM {
     /// Pull the live status (R34) and mirror it. Shared by the save flow and the 2 s poll.
     fn fetch_status(&mut self) -> Option<Status> {
         match self.call(Request::GetStatus) {
-            Some(Response::Status { status }) => Some(*status),
+            Some(Response::Status { status }) => {
+                // The Health check's own list, block and test app never show (selfcheck).
+                let mut status = *status;
+                crate::selfcheck::hide(&mut status);
+                self.health = match self.backend.call(Request::Health) {
+                    Ok(Response::Health {
+                        window_reports,
+                        window_report_age_ms,
+                    }) => Some((window_reports, window_report_age_ms)),
+                    _ => None,
+                };
+                Some(status)
+            }
             _ => None,
         }
+    }
+
+    /// The Health section's lines: the live ones, then the last check's result.
+    pub fn health_rows(&self) -> Vec<(bool, String)> {
+        let status = if self.service_down {
+            None
+        } else {
+            self.status.as_ref()
+        };
+        crate::selfcheck::live_lines(status, self.health)
+    }
+
+    /// Run the Health check (about 2 to 10 s) and keep its result.
+    pub fn run_check(&mut self) {
+        let backend = &mut self.backend;
+        let mut call = |req: Request| backend.call(req).map_err(|e| e.to_string());
+        self.check = Some(crate::selfcheck::run(&mut call));
+        self.check_count += 1;
+        self.poll();
     }
 
     fn sync_status(&mut self) {

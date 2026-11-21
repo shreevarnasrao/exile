@@ -49,6 +49,13 @@ pub fn handle<P: Platform>(e: &mut Engine<P>, req: Request) -> Response {
             e.report_windows(pids);
             Response::Ok
         }
+        Request::Health => {
+            let (window_reports, window_report_age_ms) = e.window_health();
+            Response::Health {
+                window_reports,
+                window_report_age_ms,
+            }
+        }
         #[cfg(feature = "dev-escape")]
         Request::DevEscape => dev_escape(e),
     }

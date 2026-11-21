@@ -31,6 +31,9 @@ pub enum Request {
     ReportWindows {
         pids: Vec<u32>,
     },
+    /// The Health section of Status: is the window data current. Answered by
+    /// `Response::Health`.
+    Health,
     /// R40, R47: cancel every block that started less than 5 minutes ago (dev builds only).
     #[cfg(feature = "dev-escape")]
     DevEscape,
@@ -77,9 +80,21 @@ pub enum Response {
     Ok,
     // The status is boxed: clippy's large-enum-variant gate forbids a 280-byte variant,
     // and the wire shape stays exactly as it is (Box is serde-transparent).
-    Status { status: Box<Status> },
-    Recent { apps: Vec<AppEntry> },
-    Error { message: String },
+    Status {
+        status: Box<Status>,
+    },
+    Recent {
+        apps: Vec<AppEntry>,
+    },
+    Error {
+        message: String,
+    },
+    /// `window_reports`: the service takes window data from the desktop (Windows).
+    /// `window_report_age_ms`: how old the last report is, `None` before the first.
+    Health {
+        window_reports: bool,
+        window_report_age_ms: Option<i64>,
+    },
 }
 
 pub fn encode<T: Serialize>(v: &T) -> String {

@@ -328,6 +328,16 @@ impl<P: Platform> Engine<P> {
         self.window_reports_on = true;
     }
 
+    /// For the Health section: whether reports are on, and the age of the last one (ms).
+    pub fn window_health(&self) -> (bool, Option<i64>) {
+        let mono = self.platform.mono_ms();
+        let age = self
+            .window_report
+            .as_ref()
+            .map(|(at, _)| (mono - *at).max(0));
+        (self.window_reports_on, age)
+    }
+
     /// The pids that own a visible top-level window on the user's desktop now.
     pub fn report_windows(&mut self, pids: Vec<u32>) {
         let at = self.platform.mono_ms();
@@ -1190,6 +1200,7 @@ mod tests {
         let mut e = Engine::new(plat, store, load, INSTALL);
         e.use_window_reports();
         anchor_now(&mut e, T0);
+        assert_eq!(e.window_health(), (true, None));
 
         // No report yet: fail closed, both close.
         e.tick();
@@ -1200,6 +1211,7 @@ mod tests {
         // A fresh report: Notion shows a window and closes; the windowless helper stays.
         e.platform.killed.clear();
         e.report_windows(vec![7]);
+        assert_eq!(e.window_health(), (true, Some(0)));
         e.tick();
         assert_eq!(e.platform.killed, vec![7]);
 
