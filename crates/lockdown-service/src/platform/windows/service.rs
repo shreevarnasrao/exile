@@ -72,7 +72,7 @@ const TIME_RETRY_MS: u64 = 5_000;
 /// The wait hint reported while running.
 const RUN_WAIT_HINT: Duration = Duration::from_secs(5);
 /// The UI binary the watchdog keeps alive (R36).
-const UI_EXE: &str = "lockdown.exe";
+const UI_EXE: &str = crate::engine::UI_EXE_WINDOWS;
 /// RT7W-02: the wait between two tries to take the UI pipe name back.
 const PIPE_RETRY_MS: u64 = 2_000;
 /// RT7W-02: a pipe failure line runs at most once per minute (a squatter may sit for hours).
@@ -302,7 +302,10 @@ fn build_engine() -> Result<(EngineRef, PathBuf), String> {
     set_dir_acl(&dir).map_err(|e| format!("cannot set the ACL of {}: {e}", dir.display()))?;
     let (store, load) = Store::open(&dir)
         .map_err(|e| format!("cannot open the store in {}: {e}", dir.display()))?;
-    let mut engine = Engine::new(WinPlatform::new(), store, load, &install.to_string_lossy());
+    // The long form, so the caller check of window reports (R45 addendum) compares like
+    // with like: the client's path is read in the long form too.
+    let install_long = super::procs::long_path(&install.to_string_lossy());
+    let mut engine = Engine::new(WinPlatform::new(), store, load, &install_long);
     // Session 0 sees none of the user's windows: take them from the desktop part's reports.
     engine.use_window_reports();
     // R41, R47 (lead review): a dev-escape build only ever acts inside the fixture folder. The
@@ -465,10 +468,10 @@ fn time_loop(engine: EngineRef, stop: Arc<AtomicBool>) {
 /// A failure is logged at most once a minute.
 fn pipe_loop(engine: EngineRef, stop: Arc<AtomicBool>, token: String, pipe_name: &str) {
     let handler_stop = Arc::clone(&stop);
-    let handler: super::pipe::Handler = Arc::new(move |request| {
+    let handler: super::pipe::Handler = Arc::new(move |request, caller| {
         let response = {
             let mut guard = lock_engine(&engine);
-            server::handle(&mut guard, request.clone())
+            server::handle_from(&mut guard, request.clone(), caller)
         };
         // A quit or an allowed uninstall stops the service through this same pipe (R22):
         // the service refuses an SCM stop while locked, and the pipe asks the same question
@@ -512,8 +515,10 @@ fn pipe_loop(engine: EngineRef, stop: Arc<AtomicBool>, token: String, pipe_name:
     }
 }
 
-/// The UI watchdog (R36): every 10 s, start `<install>\lockdown.exe --background` in the
-/// active console session when it is not running there. Never in session 0; skipped when no
+/// The UI watchdog (R36): at once when the service starts, then every 10 s, start
+/// `<install>\lockdown.exe --background` in the active console session when it is not
+/// running there (R45 addendum, 22 Nov 2026: no first 10 s wait, so window reports start
+/// soon after every boot, install and update). Never in session 0; skipped when no
 /// user is logged on. It runs whether or not a block is on (21 Nov 2026): the background
 /// process holds the tray icon, and an update that closes the old one gets the new one back.
 fn watchdog_loop(stop: Arc<AtomicBool>, install: PathBuf) {
@@ -523,22 +528,22 @@ fn watchdog_loop(stop: Arc<AtomicBool>, install: PathBuf) {
     let mut snapper = WinPlatform::new();
     snapper.set_arg_files(false, &[], false);
     loop {
-        rest(&stop, WATCHDOG_MS);
         if stop.load(Ordering::SeqCst) {
             return;
         }
         let session = unsafe { WTSGetActiveConsoleSessionId() };
-        if session == 0 || session == u32::MAX {
-            continue; // session 0 never gets a UI (R36)
+        // Session 0 never gets a UI (R36); u32::MAX means no console session.
+        if session != 0 && session != u32::MAX {
+            let running = snapper.snapshot().iter().any(|p| {
+                p.name.eq_ignore_ascii_case(UI_EXE)
+                    && path_in_folder(&p.path, &folder)
+                    && p.session == session
+            });
+            if !running {
+                start_ui(&install, session);
+            }
         }
-        let running = snapper.snapshot().iter().any(|p| {
-            p.name.eq_ignore_ascii_case(UI_EXE)
-                && path_in_folder(&p.path, &folder)
-                && p.session == session
-        });
-        if !running {
-            start_ui(&install, session);
-        }
+        rest(&stop, WATCHDOG_MS);
     }
 }
 

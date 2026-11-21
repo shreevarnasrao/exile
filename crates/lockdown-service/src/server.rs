@@ -13,7 +13,7 @@ use lockdown_core::model::Millis;
 use lockdown_core::model::{AppEntry, EndRule, ListKind, Os, ProcessInfo};
 use lockdown_core::policy::{decide, Verdict};
 
-use crate::engine::Engine;
+use crate::engine::{Caller, Engine};
 use crate::platform::api::Platform;
 
 #[cfg(feature = "dev-escape")]
@@ -32,8 +32,16 @@ pub fn check_hello(req: &Request, token: &str) -> bool {
     }
 }
 
-/// Answer one request against the engine.
+/// Answer one request against the engine, from a caller the transport could not identify
+/// (the Linux socket, tests). Such a caller's window reports are refused.
 pub fn handle<P: Platform>(e: &mut Engine<P>, req: Request) -> Response {
+    handle_from(e, req, &Caller::default())
+}
+
+/// Answer one request against the engine. `caller` is what the transport read from the OS
+/// about the client when it connected (R45 addendum, 22 Nov 2026: only the desktop app may
+/// report windows).
+pub fn handle_from<P: Platform>(e: &mut Engine<P>, req: Request, caller: &Caller) -> Response {
     match req {
         // The transport checked the token before calling handle (R34).
         Request::Hello { .. } => Response::Ok,
@@ -45,10 +53,12 @@ pub fn handle<P: Platform>(e: &mut Engine<P>, req: Request) -> Response {
         },
         Request::Change { change } => apply_change(e, change),
         Request::RestartApp { entry } => restart_app(e, entry),
-        Request::ReportWindows { pids } => {
-            e.report_windows(pids);
-            Response::Ok
-        }
+        Request::ReportWindows { pids } => match e.report_windows(pids, caller) {
+            Ok(()) => Response::Ok,
+            Err(refused) => Response::Error {
+                message: refused.to_string(),
+            },
+        },
         Request::Health => {
             let (window_reports, window_report_age_ms) = e.window_health();
             Response::Health {

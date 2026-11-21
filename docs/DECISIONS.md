@@ -176,3 +176,14 @@ The owner asked to edit a block and its list during the block or once it is sche
 - Repeating blocks are left out: their end is the last day of the repeat, not today's end, so "later" would mean more days, not more minutes. A new block covers that case.
 - The window asks the R19 confirm first, because the change cannot be undone.
 - A dev build refuses any extension (R40), so a dev block never runs past 5 minutes.
+
+## 22 Nov 2026: who may report windows, the start grace, and short paths (R45, R36, R43 addenda)
+
+Red-team findings: any local program could send the service an empty window report, so every app in Program Files counted as windowless and stayed open under an allow list. After every service start, the first report came 10 s or more later, and in that gap the service closed the protected windowless helpers the R45 addendum keeps open. An app started through an 8.3 short path did not match its allow entry and was closed.
+
+- Decision: the service takes window reports only from `lockdown.exe` in its install folder, in a user session. It reads the caller's path and session from Windows (`GetNamedPipeClientProcessId`, then the process's image path and session) when the pipe connects.
+- Known limit: a program that runs as the same user can still start `lockdown.exe` and change it in memory (a debugger or code injection). That needs real effort; the old hole needed one loop of requests.
+- Decision: reports are kept per session. Before, one report from session 1 also decided the processes of every other session, and those counted as windowless. They now count as apps until their own session reports.
+- Decision: an empty report is ignored, not trusted. A real desktop always has the taskbar window. What changes if we choose otherwise: with explorer.exe dead and no window open, a session would keep the protected helpers open; with this choice it closes them after 5 s. That case is rare and short.
+- Decision: a 30 s start grace. In it, a session with no report yet counts only its protected-folder processes as windowless. Trade-off: for at most 30 s after a service start (boot, install, update, crash restart), a windowed app in a protected folder that the allow list does not name can stay open. The watchdog now starts the desktop part at once, so the first report normally comes in 1 to 3 s and ends the grace early. A user cannot restart the service during a block (R22, R36). What changes if we choose otherwise: without the grace, every start closes Defender helpers, WebView2 and similar helpers until the first report.
+- Decision: process paths are expanded with `GetLongPathNameW` (only a path with a `~` needs it). `GetFinalPathNameByHandleW` is not used: it opens the file by path at snapshot time, and a user can point a junction somewhere else after the program started, so a blocked program could look like an allowed one. A short name always names the same entry in the same folder.
