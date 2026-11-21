@@ -150,6 +150,9 @@ export global AppState {
     // True where the native file dialogs work (Windows, a Linux desktop session).
     in property <bool> has-dialogs;
     in property <bool> service-locked;
+    // The Chrome "Allow" of Settings is refused: a real lock counts, and a test block
+    // counts too (R28, R31), with the words that say so.
+    in property <bool> chrome-locked;
     in property <StatusRow> status-row;
 
     // ---- Settings (R10 to R14) ----
@@ -237,6 +240,9 @@ export global AppState {
     in property <StatsRow> stats;
     in property <[BlockRow]> block-rows;
     in property <[NextRow]> scheduled-next;
+    // The caption under the Scheduled rows shows only when a listed row carries its
+    // change buttons (finding 6 of the Status hunt, 22 Nov 2026).
+    in property <bool> scheduled-can-change;
     in property <[TimedRow]> notice-rows;
     in property <[string]> enforcing-apps;
     in property <[AllowRow]> allow-rows;
@@ -309,7 +315,8 @@ export global AppState {
     callback restart-app(int);
     callback start-allowance(int);
     callback stop-allowance(int);
-    callback end-test();
+    // R31: end one running test (the hero's or a row's); the id tells which.
+    callback end-test(string);
     // Make a block stricter (R18 addendum): start it now, and/or end it `minutes` later.
     callback tighten-block(string, bool, int);
     callback run-check();

@@ -87,6 +87,9 @@ pub struct Snapshot {
     pub message: String,
     pub has_dialogs: bool,
     pub service_locked: bool,
+    /// The Chrome "Allow" is refused: a real block counts (service_locked) and a test
+    /// counts too (finding 3 of the Status hunt, 22 Nov 2026).
+    pub chrome_locked: bool,
     pub status: StatusSnap,
     // Settings
     pub use_24h: bool,
@@ -157,6 +160,10 @@ pub struct Snapshot {
     pub block_rows: Vec<(String, bool, String, String, String, bool, bool)>,
     /// id, words, can start now or end later.
     pub scheduled_next: Vec<(String, String, bool)>,
+    /// True when at least one row under "Scheduled" carries its Start now and +15 min
+    /// buttons, so the caption under them promises only what those rows can do (finding 6
+    /// of the Status hunt, 22 Nov 2026).
+    pub sched_can_change: bool,
     pub notice_rows: Vec<(String, String)>,
     pub enforcing_apps: Vec<String>,
     pub allow_rows: Vec<(String, String, bool, bool)>,
@@ -256,6 +263,7 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
             || (cfg!(target_os = "linux")
                 && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| !d.is_empty())),
         service_locked: vm.locked(),
+        chrome_locked: vm.chrome_locked(),
         use_24h,
         block_task_manager: s.settings.block_task_manager,
         block_settings: s.settings.block_settings,
@@ -520,6 +528,9 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
             }
         }
     }
+    // The caption under the Scheduled rows promises changes only when a listed row can
+    // truly change (finding 6 of the Status hunt, 22 Nov 2026).
+    out.sched_can_change = out.scheduled_next.iter().any(|(_, _, can)| *can);
     out.notice_rows = vm.notice_rows();
     out.enforcing_apps = vm.enforcing_apps.iter().map(|(l, _)| l.clone()).collect();
     out.allow_rows = vm.allowance_rows();
@@ -539,8 +550,8 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
         out.confirm_title = title;
         out.confirm_words = words;
         out.confirm_intention = intention;
-        out.confirm_also = vm.also_blocked_line();
-        out.confirm_close = vm.will_close_line();
+        out.confirm_also = vm.confirm_also_line();
+        out.confirm_close = vm.confirm_will_close_line();
     }
 
     // ---- the Add apps picker ----
@@ -657,6 +668,7 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
     text!(get_message, set_message, new.message);
     val!(get_has_dialogs, set_has_dialogs, new.has_dialogs);
     val!(get_service_locked, set_service_locked, new.service_locked);
+    val!(get_chrome_locked, set_chrome_locked, new.chrome_locked);
     if changed(&|o| o.status == new.status) {
         let s = &new.status;
         g.set_status_row(StatusRow {
@@ -917,6 +929,7 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
                 .collect(),
         ));
     }
+    val!(get_scheduled_can_change, set_scheduled_can_change, new.sched_can_change);
     if changed(&|o| o.notice_rows == new.notice_rows) {
         g.set_notice_rows(model(
             new.notice_rows
@@ -1022,5 +1035,124 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
         } else {
             g.set_picker_rows(model(fresh));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The Status scenes of `build`, for the words that promise what a button does.
+
+    use super::*;
+    use crate::backend::FakeBackend;
+    use lockdown_core::{
+        ist,
+        model::{AppList, Repeat, Schedule, State},
+    };
+
+    const DAY_MS: Millis = 86_400_000;
+
+    /// A state with one block list, for the Status scenes.
+    fn state_with(now: Millis, schedules: Vec<Schedule>) -> State {
+        State {
+            lists: vec![AppList {
+                id: "l1".into(),
+                name: "Coding".into(),
+                kind: ListKind::Block,
+                apps: Vec::new(),
+            }],
+            last_trusted: Some(now),
+            schedules,
+            ..State::default()
+        }
+    }
+
+    fn snap_of(state: State, now: Millis) -> Snapshot {
+        let mut vm = AppVM::new(
+            Box::new(FakeBackend {
+                now: Some(now),
+                time_ok: true,
+                ..Default::default()
+            }),
+            state,
+        );
+        vm.refresh();
+        build(&vm, &mut IconCache::default(), 1)
+    }
+
+    #[test]
+    fn scheduled_caption_shows_only_when_a_row_can_change() {
+        // Finding 6 of the Status hunt (22 Nov 2026): the caption under the Scheduled
+        // rows promises only rows that carry their change buttons (R18 addendum), so
+        // repeating and until-restart blocks alone show none.
+        let now = ist::from_ist(2026, 11, 21, 15, 0);
+        let rep = Schedule {
+            id: "rep".into(),
+            list_id: "l1".into(),
+            start: now + DAY_MS,
+            end: EndRule::At {
+                end: now + DAY_MS + 3_600_000,
+            },
+            repeat: Some(Repeat::Daily {
+                until: now + 7 * DAY_MS,
+            }),
+            breaks: None,
+            test_mode: false,
+            cancelled: false,
+            allowance_min: None,
+            intention: None,
+        };
+        let restart = Schedule {
+            id: "boot".into(),
+            list_id: "l1".into(),
+            start: now + 2 * DAY_MS,
+            end: EndRule::UntilRestart {
+                boot_id: "b".into(),
+            },
+            repeat: None,
+            breaks: None,
+            test_mode: false,
+            cancelled: false,
+            allowance_min: None,
+            intention: None,
+        };
+        let once = Schedule {
+            id: "once".into(),
+            list_id: "l1".into(),
+            start: now + 3 * DAY_MS,
+            end: EndRule::At {
+                end: now + 3 * DAY_MS + 3_600_000,
+            },
+            repeat: None,
+            breaks: None,
+            test_mode: false,
+            cancelled: false,
+            allowance_min: None,
+            intention: None,
+        };
+        // Both rows are listed; neither can be changed, so the caption promises nothing.
+        let snap = snap_of(state_with(now, vec![rep, restart.clone()]), now);
+        assert_eq!(snap.scheduled_next.len(), 2, "both rows are listed");
+        assert!(
+            snap.scheduled_next.iter().all(|(_, _, can)| !can),
+            "a repeat and an until-restart block cannot be changed"
+        );
+        assert!(!snap.sched_can_change);
+        // A one-time block joins the list: the caption may come, for its own row.
+        let snap = snap_of(state_with(now, vec![rep, restart, once]), now);
+        assert_eq!(snap.scheduled_next.len(), 3);
+        assert!(snap.sched_can_change);
+        assert!(
+            snap.scheduled_next
+                .iter()
+                .any(|(id, _, can)| id == "once" && *can),
+            "the one-time block is the row the caption may promise for"
+        );
+        assert!(
+            snap.scheduled_next
+                .iter()
+                .filter(|(id, _, _)| id != "once")
+                .all(|(_, _, can)| !can),
+            "the other rows still cannot change"
+        );
     }
 }

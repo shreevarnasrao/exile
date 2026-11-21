@@ -631,7 +631,7 @@ fn wire(ui: &LockdownUI, hub: &Hub) {
     on!(on_restart_app, |vm, i| vm.restart_app(index(i)));
     on!(on_start_allowance, |vm, i| vm.start_allowance(index(i)));
     on!(on_stop_allowance, |vm, i| vm.stop_allowance(index(i)));
-    on!(on_end_test, |vm| vm.end_tests());
+    on!(on_end_test, |vm, id| vm.end_test(id.to_string()));
     on!(on_tighten_block, |vm, id, start_now, minutes| vm
         .tighten_block(id.to_string(), start_now, minutes));
     // Health: the end-to-end check (selfcheck).

@@ -176,3 +176,15 @@ The owner asked to edit a block and its list during the block or once it is sche
 - Repeating blocks are left out: their end is the last day of the repeat, not today's end, so "later" would mean more days, not more minutes. A new block covers that case.
 - The window asks the R19 confirm first, because the change cannot be undone.
 - A dev build refuses any extension (R40), so a dev block never runs past 5 minutes.
+
+## 22 Nov 2026: the Status and Settings words say what the buttons really do
+
+A red-team review of the Status, Schedules and Settings pages found five places where a button was missing or the text promised something else (findings 1, 2, 3, 6, 7 of the hunt).
+
+- Decision: every running test row under "Also active" carries its own End test, and each End test ends exactly that test (R31). A test can now always be cancelled while a real block leads Status.
+- The confirm of "+15 min", "+1 hour" and "Start now" reads the list of the schedule being changed, not the New block page's picked list, and a stretch of a running block names no app that would close (R55).
+- The Chrome path, Browse and Allow controls stay disabled while any block may enforce, test blocks included, with a banner that says why (R28). With no trusted time the answer fails closed.
+- The caption under the Scheduled rows shows only when a listed row can truly be changed (R18).
+- The Settings banner says weaker changes are refused until every block ends; nothing waits and nothing is applied later (R22).
+
+What changes if we choose otherwise: the old words told the user a queued change would come (it never would), the test cancel path vanished whenever a real block held, and the service had to answer each click that the window offered.

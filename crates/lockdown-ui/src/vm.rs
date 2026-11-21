@@ -517,6 +517,65 @@ impl AppVM {
         }
     }
 
+    /// The list the pending save touches (R19, R55): the new block's own list, or the list
+    /// of the block being tightened — never the New block page's picked list (finding 2 of
+    /// the Status hunt, 22 Nov 2026).
+    fn pending_list_id(&self) -> Option<String> {
+        match self.pending.as_ref()? {
+            Request::Change { change } => match change {
+                Change::AddSchedule { schedule } => Some(schedule.list_id.clone()),
+                Change::StartNow { list_id, .. } => Some(list_id.clone()),
+                Change::TightenSchedule { id, .. } => Some(
+                    self.state
+                        .schedules
+                        .iter()
+                        .find(|s| s.id == *id)?
+                        .list_id
+                        .clone(),
+                ),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The also-blocked line of the confirm (R19, R55): the settings line of the list the
+    /// pending change touches. A change on another schedule no longer quotes the New
+    /// block page's picked list.
+    pub fn confirm_also_line(&self) -> String {
+        let Some(id) = self.pending_list_id() else {
+            return String::new();
+        };
+        let Some(l) = self.state.lists.iter().find(|l| l.id == id) else {
+            return String::new();
+        };
+        self.also_blocked_of(l)
+    }
+
+    /// The will-close line of the confirm (R55): the open apps the pending change closes,
+    /// from the same list. A running block that only ends later closes nothing new, so its
+    /// confirm names no app.
+    pub fn confirm_will_close_line(&self) -> String {
+        if matches!(
+            self.pending.as_ref(),
+            Some(Request::Change {
+                change: Change::TightenSchedule {
+                    start_now: false,
+                    ..
+                }
+            })
+        ) {
+            return String::new();
+        }
+        let Some(id) = self.pending_list_id() else {
+            return String::new();
+        };
+        let Some(l) = self.state.lists.iter().find(|l| l.id == id) else {
+            return String::new();
+        };
+        Self::close_line_of(self.will_close_of(l))
+    }
+
     /// True while the window has not heard from the service yet and no call failed: the
     /// window says "Connecting" instead of empty pages.
     pub fn connecting(&self) -> bool {
@@ -845,6 +904,27 @@ impl AppVM {
     /// loosen while it is on.
     pub fn locked(&self) -> bool {
         self.status.as_ref().is_some_and(|st| st.locked)
+    }
+
+    /// True when the Chrome "Allow" of Settings is refused: R28 lets Chrome in only while
+    /// no block is active and none is scheduled, and the service counts test blocks too
+    /// (R31), so the Chrome controls stay disabled for a test's duration as well, with the
+    /// words that say so (finding 3 of the Status hunt, 22 Nov 2026). A scheduled real
+    /// block already turns `locked` on, which this includes. With no trusted time the
+    /// answer fails closed: a test counts until it is provably ended (R26, R27).
+    pub fn chrome_locked(&self) -> bool {
+        let now = self.status.as_ref().and_then(|st| st.trusted_now);
+        let boot = crate::backend::boot_id();
+        self.locked()
+            || self.state.schedules.iter().any(|s| {
+                s.test_mode
+                    && match now {
+                        Some(t) => {
+                            !lockdown_core::schedule::has_ended(s, t, &boot)
+                        }
+                        None => !s.cancelled,
+                    }
+            })
     }
 
     /// R28: allow one Chrome path. The service refuses it while a block is active or
@@ -1824,20 +1904,22 @@ impl AppVM {
         }
     }
 
-    /// End test: every running Test-mode block ends now (R31: a test can always be ended).
-    pub fn end_tests(&mut self) {
-        let ids: Vec<String> = self
+    /// R31: end one running test now. The hero's End test and the End test of its row
+    /// under "Also active" each end exactly that test, so a test stays cancellable while
+    /// a real block holds too (finding 1 of the Status hunt, 22 Nov 2026). Any other id
+    /// sends nothing: only a running test can be cancelled.
+    pub fn end_test(&mut self, id: String) {
+        if !self
             .state
             .schedules
             .iter()
-            .filter(|s| s.test_mode && !s.cancelled)
-            .map(|s| s.id.clone())
-            .collect();
-        for id in ids {
-            self.send(Request::Change {
-                change: Change::CancelTest { id },
-            });
+            .any(|s| s.id == id && s.test_mode && !s.cancelled)
+        {
+            return;
         }
+        self.send(Request::Change {
+            change: Change::CancelTest { id },
+        });
     }
 
     /// R18 addendum: make a one-time block stricter: start it now, and/or end it `minutes`
@@ -2073,6 +2155,275 @@ mod tests {
         // Nothing to change: nothing waits.
         vm.tighten_block("x".to_string(), false, 0);
         assert!(!vm.confirm_needed());
+    }
+
+    #[test]
+    fn r31_end_test_reads_its_row_beside_a_real_block() {
+        // Finding 1 of the Status hunt (22 Nov 2026): while a real block leads Status, the
+        // running test shows under "Also active"; its End test ends exactly that test.
+        let now = ist::from_ist(2026, 11, 19, 15, 0);
+        let mut state = state_one_list_trusted(now);
+        state.schedules.push(Schedule {
+            id: "real".into(),
+            list_id: "l1".into(),
+            start: now - 60_000,
+            end: EndRule::At {
+                end: now + 60 * 60_000,
+            },
+            repeat: None,
+            breaks: None,
+            test_mode: false,
+            cancelled: false,
+            allowance_min: None,
+            intention: None,
+        });
+        let test = Schedule {
+            id: "test-1".into(),
+            list_id: "l1".into(),
+            start: now - 60_000,
+            end: EndRule::At {
+                end: now + 5 * 60_000,
+            },
+            repeat: None,
+            breaks: None,
+            test_mode: true,
+            cancelled: false,
+            allowance_min: None,
+            intention: None,
+        };
+        state.schedules.push(test);
+        let mut vm = AppVM::new(
+            Box::new(FakeBackend {
+                now: Some(now),
+                time_ok: true,
+                ..Default::default()
+            }),
+            state,
+        );
+        vm.refresh();
+        let st = vm.status.clone().expect("a status");
+        // Both hold, and the real block leads Status (focus::hero).
+        assert!(st.enforcing_ids.contains(&"real".to_string()));
+        assert!(st.enforcing_ids.contains(&"test-1".to_string()));
+        assert_eq!(crate::focus::hero(&st).map(|h| h.id), Some("real".into()));
+        // The test row's End test ends the test only.
+        vm.end_test("test-1".into());
+        assert!(
+            vm.state.schedules.iter().any(|s| s.id == "test-1" && s.cancelled),
+            "the test block ended"
+        );
+        assert!(
+            vm.state.schedules.iter().any(|s| s.id == "real" && !s.cancelled),
+            "the real block keeps running"
+        );
+        // End test never touches a real block: nothing is sent for its id.
+        vm.end_test("real".into());
+        let cancels = vm
+            .backend_fake()
+            .sent
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r,
+                    Request::Change {
+                        change: Change::CancelTest { id }
+                    } if id.as_str() == "real"
+                )
+            })
+            .count();
+        assert_eq!(cancels, 0);
+    }
+
+    #[test]
+    fn r55_confirm_quotes_the_changed_schedule_not_the_pick_list() {
+        // Finding 2 of the Status hunt (22 Nov 2026): the also-blocked and will-close lines
+        // of a confirm describe the schedule the pending change touches, never the New
+        // block page's picked list. A running block that only ends later closes nothing,
+        // so its confirm names no app.
+        let now = ist::from_ist(2026, 11, 19, 15, 0);
+        let found = |name: &str, file: &str| FoundApp {
+            name: name.into(),
+            path: format!("C:\\apps\\{file}"),
+            icon: None,
+        };
+        let entry = |file: &str| AppEntry {
+            path: format!("C:\\apps\\{file}"),
+            name: file.into(),
+            original_filename: None,
+            product_name: None,
+            sha256: None,
+            size: None,
+        };
+        let scheduled_once = Schedule {
+            id: "sch".into(),
+            list_id: "l1".into(),
+            start: now + 30 * 60_000,
+            end: EndRule::At {
+                end: now + 90 * 60_000,
+            },
+            repeat: None,
+            breaks: None,
+            test_mode: false,
+            cancelled: false,
+            allowance_min: None,
+            intention: None,
+        };
+        // "Start now" on a scheduled block of the ALLOW list Coding, while the New block
+        // page picks the BLOCK list Games: the confirm's also-blocked line reads Coding.
+        let st_a = State {
+            lists: vec![
+                AppList {
+                    id: "l1".into(),
+                    name: "Coding".into(),
+                    kind: ListKind::Allow,
+                    apps: vec![entry("code.exe")],
+                },
+                AppList {
+                    id: "l2".into(),
+                    name: "Games".into(),
+                    kind: ListKind::Block,
+                    apps: vec![entry("steam.exe")],
+                },
+            ],
+            last_trusted: Some(now),
+            schedules: vec![scheduled_once.clone()],
+            ..State::default()
+        };
+        let mut vm = AppVM::new(
+            Box::new(FakeBackend {
+                now: Some(now),
+                time_ok: true,
+                ..Default::default()
+            }),
+            st_a,
+        );
+        vm.refresh();
+        vm.set_start_list(1);
+        vm.running_apps = vec![found("Visual Studio Code", "code.exe")];
+        assert_eq!(
+            vm.also_blocked_line(),
+            "Also blocked: Chrome, Settings, Task Manager.",
+            "the Start page quotes its own pick, the Games block list"
+        );
+        vm.tighten_block("sch".into(), true, 0);
+        assert!(vm.confirm_needed());
+        assert_eq!(
+            vm.confirm_also_line(),
+            "Every other app closes.",
+            "the confirm quotes the changed schedule's list (Coding)"
+        );
+        vm.cancel();
+        // The same on two BLOCK lists, with a second block running: the will-close names
+        // come from the changed schedule's list too, and "+15 min" on the running block
+        // closes nothing new, so no app is named.
+        let mut st_b = State {
+            lists: vec![
+                AppList {
+                    id: "l1".into(),
+                    name: "Coding".into(),
+                    kind: ListKind::Block,
+                    apps: vec![entry("code.exe")],
+                },
+                AppList {
+                    id: "l2".into(),
+                    name: "Games".into(),
+                    kind: ListKind::Block,
+                    apps: vec![entry("steam.exe")],
+                },
+            ],
+            last_trusted: Some(now),
+            ..State::default()
+        };
+        st_b.schedules = vec![
+            scheduled_once,
+            Schedule {
+                id: "run".into(),
+                list_id: "l2".into(),
+                start: now - 10 * 60_000,
+                end: EndRule::At {
+                    end: now + 50 * 60_000,
+                },
+                repeat: None,
+                breaks: None,
+                test_mode: false,
+                cancelled: false,
+                allowance_min: None,
+                intention: None,
+            },
+        ];
+        let mut vm = AppVM::new(
+            Box::new(FakeBackend {
+                now: Some(now),
+                time_ok: true,
+                ..Default::default()
+            }),
+            st_b,
+        );
+        vm.refresh();
+        vm.set_start_list(1);
+        vm.running_apps = vec![
+            found("Visual Studio Code", "code.exe"),
+            found("Steam", "steam.exe"),
+        ];
+        // The Start page's own line quotes its pick, the Games list.
+        assert_eq!(
+            vm.will_close_line(),
+            "Open now and will close: Steam. Save your work first."
+        );
+        vm.tighten_block("sch".into(), true, 0);
+        assert_eq!(
+            vm.confirm_will_close_line(),
+            "Open now and will close: Visual Studio Code. Save your work first.",
+            "the confirm quotes the changed schedule's list (Coding)"
+        );
+        vm.cancel();
+        vm.tighten_block("run".into(), false, 15);
+        assert!(vm.confirm_needed());
+        assert_eq!(
+            vm.confirm_will_close_line(),
+            "",
+            "a running block that ends later closes nothing new"
+        );
+        vm.cancel();
+    }
+
+    #[test]
+    fn r28_chrome_allow_is_refused_while_a_test_runs() {
+        // Finding 3 of the Status hunt (22 Nov 2026): a test alone does not lock (R31),
+        // but the service refuses AllowChrome while any block may enforce, tests included
+        // (R28), so the Chrome controls stay disabled for the test's duration.
+        let now = ist::from_ist(2026, 11, 19, 15, 0);
+        let mut vm = AppVM::new(
+            Box::new(FakeBackend {
+                now: Some(now),
+                time_ok: true,
+                ..Default::default()
+            }),
+            state_one_list_trusted(now),
+        );
+        vm.refresh();
+        assert!(!vm.locked(), "no block runs and none is scheduled");
+        assert!(!vm.chrome_locked(), "Allow is usable");
+        vm.start_test(5);
+        assert_eq!(vm.tab, Tab::Status);
+        assert!(!vm.locked(), "a test alone does not lock (R31)");
+        assert!(
+            vm.chrome_locked(),
+            "the service refuses AllowChrome during a test"
+        );
+        // Past the test's end: usable again.
+        vm.backend_fake().now = Some(now + 6 * 60_000);
+        vm.refresh();
+        assert!(!vm.chrome_locked());
+        // No trusted time: fail closed, a running test still counts (R26, R27).
+        vm.backend_fake().now = Some(now);
+        vm.backend_fake().state.last_trusted = None;
+        vm.refresh();
+        assert!(vm.chrome_locked());
+        // An ended test no longer holds Allow back.
+        let id = vm.state.schedules[0].id.clone();
+        vm.end_test(id);
+        assert!(!vm.chrome_locked());
     }
 
     #[test]
@@ -3314,13 +3665,11 @@ mod tests {
         vm.start_test(5);
         assert_eq!(vm.state.schedules.len(), 1);
         assert!(vm.state.schedules[0].test_mode);
-        vm.end_tests();
+        let id = vm.state.schedules[0].id.clone();
+        vm.end_test(id.clone());
         assert!(vm.state.schedules[0].cancelled, "the test block ended");
         let cancels = vm
-            .backend
-            .as_any_mut()
-            .downcast_ref::<FakeBackend>()
-            .unwrap()
+            .backend_fake()
             .sent
             .iter()
             .filter(|r| {
@@ -3333,6 +3682,22 @@ mod tests {
             })
             .count();
         assert_eq!(cancels, 1);
+        // A second press sends nothing: the test has already ended.
+        vm.end_test(id);
+        let cancels = vm
+            .backend_fake()
+            .sent
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r,
+                    Request::Change {
+                        change: Change::CancelTest { .. }
+                    }
+                )
+            })
+            .count();
+        assert_eq!(cancels, 1, "only a running test can be ended");
     }
 
     fn sent_lists(vm: &mut AppVM) -> Vec<AppList> {
