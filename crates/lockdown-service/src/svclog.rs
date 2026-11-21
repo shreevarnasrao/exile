@@ -136,7 +136,10 @@ mod tests {
         for i in 0..100 {
             log.write_line(T, &format!("line {i:03} {}", "x".repeat(50)));
             let now = fs::metadata(&path).expect("log exists").len();
-            assert!(now <= max, "service.log grew to {now} bytes past the cap {max}");
+            assert!(
+                now <= max,
+                "service.log grew to {now} bytes past the cap {max}"
+            );
         }
         let old_len = fs::metadata(&old).expect("service.log.1 exists").len();
         assert!(old_len <= max);
