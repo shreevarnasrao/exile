@@ -9,6 +9,8 @@ use crate::schedule;
 const MIN_MS: Millis = 60_000;
 /// `StartNow` runs one minute to one year (R21).
 const START_NOW_MAX_MIN: u32 = 525_600;
+/// The longest schedule id the service stores; the window's ids are far shorter.
+const MAX_ID_LEN: usize = 64;
 /// Test mode lasts 5 to 10 minutes (R31).
 const TEST_MIN_MINUTES: u32 = 5;
 const TEST_MAX_MINUTES: u32 = 10;
@@ -153,6 +155,11 @@ fn trusted_time(now: Option<Millis>) -> Result<Millis, LockError> {
 }
 
 fn require_unused_schedule_id(state: &State, id: &str) -> Result<(), LockError> {
+    if id.is_empty() || id.len() > MAX_ID_LEN {
+        return Err(LockError::Invalid(
+            "a schedule id is 1 to 64 characters".to_string(),
+        ));
+    }
     if state.schedules.iter().any(|s| s.id == id) {
         return Err(LockError::Invalid(
             "a schedule with this id already exists".to_string(),
@@ -236,6 +243,9 @@ pub fn apply(
                     "a test-mode block must use StartTest".to_string(),
                 ));
             }
+            // A real block turns protection on (22 Nov 2026): with protection off it would
+            // lock the machine and close nothing.
+            state.settings.protection_on = true;
             state.schedules.push(s);
         }
         Change::RemoveSchedule { id } => {
@@ -322,6 +332,7 @@ pub fn apply(
             let Some(end) = end_after(t, minutes) else {
                 return Err(LockError::Invalid("minutes too large".to_string()));
             };
+            state.settings.protection_on = true;
             state.schedules.push(Schedule {
                 id,
                 list_id,

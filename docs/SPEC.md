@@ -119,6 +119,8 @@ A schedule has a list, a start date and time, an end date and time, and an optio
 
 Test: `r16_schedule_fields`.
 
+Addendum (22 Nov 2026): the service refuses a weekday outside 0 (Monday) to 6 (Sunday), a one-time block longer than one year, an intention over 80 characters (R53), and a schedule id that is empty or over 64 characters. The window never sends these; the service checks them for any caller. Test: `add_schedule_bounds_and_protection`.
+
 ### R17 Overlap
 
 Two schedules may sit back to back. Two schedules may overlap. The enforced set is the stricter union: an app is allowed only when every active allowlist allows it, and an app is blocked when any active blocklist blocks it.
@@ -167,6 +169,8 @@ While any block is active or scheduled, these actions fail:
 Test: `r22_locked_actions_fail`.
 
 ## Time
+
+Addendum (22 Nov 2026): saving a real block (a schedule or Start now, not a test) turns protection on. A block with protection off would lock the machine and close nothing. Test: `add_schedule_bounds_and_protection`.
 
 ### R23 Trusted time
 
@@ -232,6 +236,8 @@ Test: `r29_chrome_copies_blocked`.
 Lockdown treats helper processes as the same app as the parent when they share the install path. An app with no window is still enforced.
 
 Test: `r30_multiprocess_and_no_window`.
+
+Addendum (22 Nov 2026): on Windows, a windowless process that an allowed app started (the R1 allow-list rule for children) is still blocked when it runs from the install folder of an app the block closes, or below it. Test: `freed_child_in_a_blocked_apps_folder_still_closes`.
 
 ### R31 Test mode
 

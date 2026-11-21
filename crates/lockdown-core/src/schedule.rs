@@ -6,6 +6,10 @@ const MIN_MS: Millis = 60_000;
 const DAY_MS: Millis = 86_400_000;
 const TEST_MIN_MS: Millis = 5 * MIN_MS;
 const TEST_MAX_MS: Millis = 10 * MIN_MS;
+/// R18 addendum, R21: one block lasts at most one year (525600 minutes).
+const MAX_BLOCK_MS: Millis = 525_600 * MIN_MS;
+/// R53: the intention holds at most 80 characters.
+const MAX_INTENTION_CHARS: usize = 80;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ScheduleError {
@@ -29,6 +33,12 @@ pub enum ScheduleError {
     BreaksAndAllowance,
     #[error("test mode has no allowance")]
     TestAllowance,
+    #[error("weekdays are 0 (Monday) to 6 (Sunday)")]
+    BadWeekday,
+    #[error("a block lasts at most one year")]
+    TooLong,
+    #[error("the intention is at most 80 characters")]
+    IntentionTooLong,
 }
 
 /// Floor division and the least non-negative remainder. Every caller passes a positive `b`
@@ -240,6 +250,16 @@ pub fn validate(s: &Schedule, list_exists: bool) -> Result<(), ScheduleError> {
     if len.is_some_and(|l| l <= 0) {
         return Err(ScheduleError::EndBeforeStart);
     }
+    if s.repeat.is_none() && len.is_some_and(|l| l > MAX_BLOCK_MS) {
+        return Err(ScheduleError::TooLong);
+    }
+    if s
+        .intention
+        .as_ref()
+        .is_some_and(|i| i.chars().count() > MAX_INTENTION_CHARS)
+    {
+        return Err(ScheduleError::IntentionTooLong);
+    }
     if s.test_mode {
         let fits =
             len.is_some_and(|l| (TEST_MIN_MS..=TEST_MAX_MS).contains(&l)) && s.repeat.is_none();
@@ -274,6 +294,9 @@ pub fn validate(s: &Schedule, list_exists: bool) -> Result<(), ScheduleError> {
         if let Repeat::Weekdays { days, .. } = rep {
             if days.is_empty() {
                 return Err(ScheduleError::NoWeekdays);
+            }
+            if days.iter().any(|d| *d > 6) {
+                return Err(ScheduleError::BadWeekday);
             }
         }
         if len.is_some_and(|l| l > DAY_MS) {

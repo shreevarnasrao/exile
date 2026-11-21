@@ -176,3 +176,13 @@ The owner asked to edit a block and its list during the block or once it is sche
 - Repeating blocks are left out: their end is the last day of the repeat, not today's end, so "later" would mean more days, not more minutes. A new block covers that case.
 - The window asks the R19 confirm first, because the change cannot be undone.
 - A dev build refuses any extension (R40), so a dev block never runs past 5 minutes.
+
+## 22 Nov 2026: red-team fixes in the core rules
+
+A read-only red team of the lock rules found no change that ends a block early. It found these gaps, now closed:
+
+- A weekday 7 was saved. It never matches a day, so the repeat never enforced and counted as ended at once. Weekdays are now 0 to 6.
+- AddSchedule had no one-year cap; Start now and the tighten change did. A longer block then refused even "+15 min". All three now share the cap.
+- The 80-character intention (R53) and the schedule id had no length check in the service.
+- With protection off (allowed while nothing is locked), a new block locked the machine and closed nothing. Decision: saving a real block turns protection on. The other choice, refusing the block, would leave the owner with an error and no block; turning it on is the stricter result the owner asked for.
+- The allow-list rule for the windowless children of an allowed app ran before the R30 folder tie, so a game's windowless helper started from cmd stayed open while the game closed. The folder tie now also applies to those children.

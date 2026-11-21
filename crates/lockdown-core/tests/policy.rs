@@ -600,6 +600,41 @@ fn allowed_app_keeps_its_windowless_children() {
     );
 }
 
+/// R30 under the R45 addendum (22 Nov 2026): a windowless child of an allowed shell is still
+/// blocked when it runs from the install folder of an app the block closes. Without this, a
+/// game's windowless server started from cmd stayed open while the game itself closed.
+#[test]
+fn freed_child_in_a_blocked_apps_folder_still_closes() {
+    let ide_path = r"C:\Users\u\AppData\Local\Programs\t3code\T3 Code (Beta).exe";
+    let mut st = state();
+    st.lists.push(allow_list("work", &[ide_path]));
+    st.schedules.push(sched("s1", "work", at(9, 0), at(12, 0)));
+    let ip = input(&st);
+    let mut ide = proc(ide_path);
+    ide.pid = 10;
+    ide.ppid = 1;
+    let mut game = proc(r"C:\Program Files\Steam\steamapps\common\Game\game.exe");
+    game.pid = 20;
+    game.ppid = 1;
+    let procs = vec![
+        ide,
+        background(r"C:\Windows\System32\cmd.exe", 11, 10),
+        game,
+        background(r"C:\Program Files\Steam\steamapps\common\Game\server.exe", 21, 11),
+        background(r"C:\Program Files\Git\usr\bin\bash.exe", 22, 11),
+    ];
+    assert_eq!(
+        decide_all(&ip, &procs),
+        vec![
+            Verdict::Allow,
+            Verdict::Allow,
+            Verdict::Block,
+            Verdict::Block,
+            Verdict::Allow,
+        ]
+    );
+}
+
 /// R29: copies of Chrome are blocked even when Chrome itself is allowed elsewhere.
 #[test]
 fn r29_chrome_copies_blocked() {
