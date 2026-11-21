@@ -620,7 +620,11 @@ fn freed_child_in_a_blocked_apps_folder_still_closes() {
         ide,
         background(r"C:\Windows\System32\cmd.exe", 11, 10),
         game,
-        background(r"C:\Program Files\Steam\steamapps\common\Game\server.exe", 21, 11),
+        background(
+            r"C:\Program Files\Steam\steamapps\common\Game\server.exe",
+            21,
+            11,
+        ),
         background(r"C:\Program Files\Git\usr\bin\bash.exe", 22, 11),
     ];
     assert_eq!(

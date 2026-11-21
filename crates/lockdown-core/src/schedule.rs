@@ -253,12 +253,10 @@ pub fn validate(s: &Schedule, list_exists: bool) -> Result<(), ScheduleError> {
     if s.repeat.is_none() && len.is_some_and(|l| l > MAX_BLOCK_MS) {
         return Err(ScheduleError::TooLong);
     }
-    if s
-        .intention
-        .as_ref()
-        .is_some_and(|i| i.chars().count() > MAX_INTENTION_CHARS)
-    {
-        return Err(ScheduleError::IntentionTooLong);
+    if let Some(i) = &s.intention {
+        if i.chars().count() > MAX_INTENTION_CHARS {
+            return Err(ScheduleError::IntentionTooLong);
+        }
     }
     if s.test_mode {
         let fits =
