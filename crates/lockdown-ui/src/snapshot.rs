@@ -1130,7 +1130,7 @@ mod tests {
             intention: None,
         };
         // Both rows are listed; neither can be changed, so the caption promises nothing.
-        let snap = snap_of(state_with(now, vec![rep, restart.clone()]), now);
+        let snap = snap_of(state_with(now, vec![rep.clone(), restart.clone()]), now);
         assert_eq!(snap.scheduled_next.len(), 2, "both rows are listed");
         assert!(
             snap.scheduled_next.iter().all(|(_, _, can)| !can),

@@ -607,9 +607,11 @@ impl AppVM {
         self.will_close_of_os(l, os, &windows_dir)
     }
 
-    /// [`will_close`] for `os`. Under an allow list an app that is not on it closes only when
-    /// the service's own rules close it too, so the essential Windows tools, the system
-    /// processes, and Task Manager and Settings with their switches off are not named.
+    /// [`will_close`] for `os`, for the tests to freeze the OS an allow list is judged on.
+    /// Under an allow list an app that is not on it closes only when the service's own rules
+    /// close it too, so the essential Windows tools, the system processes, and Task Manager
+    /// and Settings with their switches off are not named.
+    #[cfg(test)]
     fn will_close_on(&self, os: Os, windows_dir: &str) -> Vec<String> {
         match self.state.lists.get(self.start_index) {
             Some(l) => self.will_close_of_os(l, os, windows_dir),

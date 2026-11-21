@@ -915,16 +915,15 @@ impl AppVM {
     pub fn chrome_locked(&self) -> bool {
         let now = self.status.as_ref().and_then(|st| st.trusted_now);
         let boot = crate::backend::boot_id();
+        let may_hold = |s: &Schedule| match now {
+            None => !s.cancelled,
+            Some(t) => !lockdown_core::schedule::has_ended(s, t, &boot),
+        };
         self.locked()
-            || self.state.schedules.iter().any(|s| {
-                s.test_mode
-                    && match now {
-                        Some(t) => {
-                            !lockdown_core::schedule::has_ended(s, t, &boot)
-                        }
-                        None => !s.cancelled,
-                    }
-            })
+            || self.state
+                .schedules
+                .iter()
+                .any(|s| s.test_mode && may_hold(s))
     }
 
     /// R28: allow one Chrome path. The service refuses it while a block is active or
@@ -2209,29 +2208,26 @@ mod tests {
         // The test row's End test ends the test only.
         vm.end_test("test-1".into());
         assert!(
-            vm.state.schedules.iter().any(|s| s.id == "test-1" && s.cancelled),
+            vm.state
+                .schedules
+                .iter()
+                .any(|s| s.id == "test-1" && s.cancelled),
             "the test block ended"
         );
         assert!(
-            vm.state.schedules.iter().any(|s| s.id == "real" && !s.cancelled),
+            vm.state
+                .schedules
+                .iter()
+                .any(|s| s.id == "real" && !s.cancelled),
             "the real block keeps running"
         );
         // End test never touches a real block: nothing is sent for its id.
         vm.end_test("real".into());
-        let cancels = vm
-            .backend_fake()
-            .sent
+        let cancelled_real = vm
+            .sent_changes()
             .iter()
-            .filter(|r| {
-                matches!(
-                    r,
-                    Request::Change {
-                        change: Change::CancelTest { id }
-                    } if id.as_str() == "real"
-                )
-            })
-            .count();
-        assert_eq!(cancels, 0);
+            .any(|c| matches!(c, Change::CancelTest { id } if id == "real"));
+        assert!(!cancelled_real);
     }
 
     #[test]
