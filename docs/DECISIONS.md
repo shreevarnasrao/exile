@@ -176,3 +176,12 @@ The owner asked to edit a block and its list during the block or once it is sche
 - Repeating blocks are left out: their end is the last day of the repeat, not today's end, so "later" would mean more days, not more minutes. A new block covers that case.
 - The window asks the R19 confirm first, because the change cannot be undone.
 - A dev build refuses any extension (R40), so a dev block never runs past 5 minutes.
+
+## 22 Nov 2026: ended schedules leave the saved state (R18 addendum)
+
+The owner's laptop held 17 schedules that had ended, some pointing at lists already deleted. Nothing ever removed them, so the saved state and every status reply grew with each block and each self-check.
+
+- Decision: the service drops a schedule one day after it ended. A cancelled schedule goes one day after its start.
+- Why a day: the window's notices and the Status page read only blocks that are running or still to come, so a day keeps a margin and no user-facing state changes.
+- An ended schedule cannot enforce again (R18), so dropping it cannot loosen a block.
+- Not while trusted time is unknown, and not while the state is tampered (R35): there the lock depends on the schedules that are present.
