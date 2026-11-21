@@ -84,6 +84,17 @@ fn ask(cmd: Command, client: &mut Client) -> Result<Response, String> {
         Command::CancelTest { id } => Request::Change {
             change: Change::CancelTest { id },
         },
+        Command::Tighten {
+            id,
+            add_minutes,
+            start_now,
+        } => Request::Change {
+            change: Change::TightenSchedule {
+                id,
+                start_now,
+                add_minutes,
+            },
+        },
         Command::StartAllowance { schedule_id } => Request::Change {
             change: Change::StartAllowance { schedule_id },
         },
@@ -257,6 +268,12 @@ enum Command {
     CancelTest {
         id: String,
     },
+    /// `tighten <schedule id> <minutes later> [start-now]` (R18 addendum).
+    Tighten {
+        id: String,
+        add_minutes: u32,
+        start_now: bool,
+    },
     Schedule {
         list_id: String,
         start: i64,
@@ -340,6 +357,19 @@ fn parse(args: &[String]) -> Result<Command, String> {
             } else {
                 Ok(Command::RemoveApp { list_id, path })
             }
+        }
+        "tighten" => {
+            let start_now = match rest.len() {
+                2 => false,
+                3 if rest[2] == "start-now" => true,
+                _ => return Err(bad(rest)),
+            };
+            let add_minutes: u32 = rest[1].parse().map_err(|_| bad(rest))?;
+            Ok(Command::Tighten {
+                id: rest[0].clone(),
+                add_minutes,
+                start_now,
+            })
         }
         "start-now" | "start-test" => {
             if rest.len() != 2 {
@@ -689,6 +719,17 @@ mod tests {
         };
         assert_eq!(id, "deadbeef");
         assert!(parse(&args(&["start-now", "games", "x"])).is_err());
+        let Command::Tighten {
+            id,
+            add_minutes,
+            start_now,
+        } = parse(&args(&["tighten", "s1", "15", "start-now"])).expect("tighten")
+        else {
+            panic!("expected tighten");
+        };
+        assert_eq!((id.as_str(), add_minutes, start_now), ("s1", 15, true));
+        assert!(parse(&args(&["tighten", "s1"])).is_err());
+        assert!(parse(&args(&["tighten", "s1", "15", "later"])).is_err());
     }
 
     #[test]

@@ -166,3 +166,13 @@ The owner asked that Command Prompt, PowerShell, Windows Security and the other 
 - Each tool counts only in the folder Windows installs it to, which a normal user cannot write. A renamed copy elsewhere still closes.
 - A block list still closes these tools, and Task Manager and Settings still follow their switches.
 - Notepad is not on the list: it is an ordinary app the owner may want to block.
+
+## 21 Nov 2026: a block can be made stricter after it is saved (R18 addendum)
+
+The owner asked to edit a block and its list during the block or once it is scheduled, and chose "stricter edits only".
+
+- Decision: `Change::TightenSchedule` moves the end of a one-time block later, or moves the start of a block that has not started to now. Nothing can move an end earlier, a start later, or remove a block.
+- Lists already followed the same rule (R20): during a block, an allow list may only lose apps and a block list may only gain them.
+- Repeating blocks are left out: their end is the last day of the repeat, not today's end, so "later" would mean more days, not more minutes. A new block covers that case.
+- The window asks the R19 confirm first, because the change cannot be undone.
+- A dev build refuses any extension (R40), so a dev block never runs past 5 minutes.

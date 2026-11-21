@@ -31,6 +31,14 @@ export struct SchedRow {
     state: string,
 }
 
+// One scheduled block of Status that has not started: its words, and whether it can start
+// now or end later (a one-time block with an end time).
+export struct NextRow {
+    id: string,
+    text: string,
+    can-tighten: bool,
+}
+
 export struct DayRow {
     label: string,
     checked: bool,
@@ -38,6 +46,8 @@ export struct DayRow {
 
 // One more active block of Status, under the one Status shows big.
 export struct BlockRow {
+    id: string,
+    can-extend: bool,
     name: string,
     ends: string,
     left: string,
@@ -95,6 +105,9 @@ export struct TimeValue {
 // The block Status shows big.
 export struct HeroRow {
     shown: bool,
+    // The schedule id, and whether it can end later (a one-time block with an end time).
+    id: string,
+    can-extend: bool,
     list: string,
     kind: string,
     is-test: bool,
@@ -223,7 +236,7 @@ export global AppState {
     in property <HeroRow> hero;
     in property <StatsRow> stats;
     in property <[BlockRow]> block-rows;
-    in property <[string]> scheduled-next;
+    in property <[NextRow]> scheduled-next;
     in property <[TimedRow]> notice-rows;
     in property <[string]> enforcing-apps;
     in property <[AllowRow]> allow-rows;
@@ -297,6 +310,8 @@ export global AppState {
     callback start-allowance(int);
     callback stop-allowance(int);
     callback end-test();
+    // Make a block stricter (R18 addendum): start it now, and/or end it `minutes` later.
+    callback tighten-block(string, bool, int);
     callback run-check();
     callback confirm();
     callback cancel();

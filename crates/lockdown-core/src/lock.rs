@@ -34,6 +34,17 @@ pub enum Change {
     RemoveSchedule {
         id: String,
     },
+    /// R18 addendum (21 Nov 2026): make a one-time block stricter. `start_now` moves the
+    /// start of a block that has not started to `now`; `add_minutes` moves its end later.
+    /// Allowed any time, locked or not: either only adds blocking. A repeating block, a test
+    /// block and an until-restart block cannot be changed this way.
+    TightenSchedule {
+        id: String,
+        #[serde(default)]
+        start_now: bool,
+        #[serde(default)]
+        add_minutes: u32,
+    },
     /// R21: a schedule that starts at `now`.
     StartNow {
         list_id: String,
@@ -160,6 +171,12 @@ pub fn is_locked(state: &State, now: Option<Millis>, boot_id: &str) -> bool {
         .any(|s| !s.test_mode && may_enforce(s, now, boot_id))
 }
 
+/// True when `TightenSchedule` can change this schedule (R18 addendum): a one-time block with
+/// an end time that is not a test. Whether it has ended is judged when the change applies.
+pub fn can_tighten(s: &Schedule) -> bool {
+    !s.test_mode && s.repeat.is_none() && matches!(s.end, EndRule::At { .. })
+}
+
 /// Apply one change. On error the state is unchanged. On success `generation` grows by one.
 /// `Quit` and `Uninstall` change nothing; they return Ok only when not locked.
 pub fn apply(
@@ -229,6 +246,63 @@ pub fn apply(
                 return Err(LockError::ScheduleFixed);
             }
             state.schedules.remove(pos);
+        }
+        Change::TightenSchedule {
+            id,
+            start_now,
+            add_minutes,
+        } => {
+            let t = trusted_time(now)?;
+            let Some(pos) = state.schedules.iter().position(|s| s.id == id) else {
+                return Err(LockError::NotFound);
+            };
+            let old = &state.schedules[pos];
+            // can_tighten() says the same; the separate checks give each case its words.
+            if old.test_mode {
+                return Err(LockError::Invalid(
+                    "a test block cannot be changed; end it or let it run".to_string(),
+                ));
+            }
+            if old.repeat.is_some() {
+                return Err(LockError::Invalid(
+                    "a repeating block cannot be changed; add another block instead".to_string(),
+                ));
+            }
+            let EndRule::At { end } = old.end else {
+                return Err(LockError::Invalid(
+                    "a block until restart has no end time to change".to_string(),
+                ));
+            };
+            if schedule::has_ended(old, t, boot_id) {
+                return Err(LockError::Invalid(
+                    "this block has already ended".to_string(),
+                ));
+            }
+            let move_start = start_now && old.start > t;
+            if !move_start && add_minutes == 0 {
+                return Err(LockError::Invalid("nothing to change".to_string()));
+            }
+            let mut s = old.clone();
+            if move_start {
+                s.start = t;
+            }
+            if add_minutes > 0 {
+                let Some(new_end) = end_after(end, add_minutes) else {
+                    return Err(LockError::Invalid("minutes too large".to_string()));
+                };
+                s.end = EndRule::At { end: new_end };
+            }
+            let EndRule::At { end: new_end } = s.end else {
+                unreachable!("the end stays At");
+            };
+            if new_end - s.start > i64::from(START_NOW_MAX_MIN) * 60_000 {
+                return Err(LockError::Invalid(
+                    "a block lasts at most one year".to_string(),
+                ));
+            }
+            let list_exists = state.lists.iter().any(|l| l.id == s.list_id);
+            schedule::validate(&s, list_exists).map_err(|e| LockError::Invalid(e.to_string()))?;
+            state.schedules[pos] = s;
         }
         Change::StartNow {
             list_id,

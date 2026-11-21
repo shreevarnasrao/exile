@@ -428,6 +428,10 @@ fn wire(ui: &LockdownUI, hub: &Hub) {
             let h = hub.clone();
             g.$cb(move |$a, $b| h.run(move |$vm| $body));
         }};
+        ($cb:ident, |$vm:ident, $a:ident, $b:ident, $c:ident| $body:expr) => {{
+            let h = hub.clone();
+            g.$cb(move |$a, $b, $c| h.run(move |$vm| $body));
+        }};
     }
 
     // The sidebar (R42, R50) and the message bar.
@@ -628,6 +632,8 @@ fn wire(ui: &LockdownUI, hub: &Hub) {
     on!(on_start_allowance, |vm, i| vm.start_allowance(index(i)));
     on!(on_stop_allowance, |vm, i| vm.stop_allowance(index(i)));
     on!(on_end_test, |vm| vm.end_tests());
+    on!(on_tighten_block, |vm, id, start_now, minutes| vm
+        .tighten_block(id.to_string(), start_now, minutes));
     // Health: the end-to-end check (selfcheck).
     on!(on_run_check, |vm| vm.run_check());
 

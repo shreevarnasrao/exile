@@ -39,6 +39,23 @@ component Hero inherits Card {
             clicked => { AppState.end-test(); }
         }
     }
+    if !AppState.hero.is-test && AppState.hero.can-extend: HorizontalLayout {
+        padding-top: Theme.s3;
+        spacing: Theme.s2;
+        alignment: start;
+        Button {
+            text: "+15 min";
+            clicked => { AppState.tighten-block(AppState.hero.id, false, 15); }
+        }
+        Button {
+            text: "+1 hour";
+            clicked => { AppState.tighten-block(AppState.hero.id, false, 60); }
+        }
+        VerticalLayout {
+            alignment: center;
+            Caption { text: "A block can be made longer, never shorter."; }
+        }
+    }
     if !AppState.hero.is-test && AppState.status-row.locked-text != "": Caption {
         text: AppState.status-row.locked-text;
     }
@@ -102,6 +119,10 @@ export component StatusPage inherits PageScroll {
             if row.in-break: Caption { text: "On a break"; vertical-alignment: center; }
             Caption { text: row.ends == "" ? "" : "until " + row.ends; vertical-alignment: center; }
             Strong { text: row.left; vertical-alignment: center; }
+            if row.can-extend: Button {
+                text: "+15 min";
+                clicked => { AppState.tighten-block(row.id, false, 15); }
+            }
         }
     }
 
@@ -129,7 +150,20 @@ export component StatusPage inherits PageScroll {
     Card {
         gap: Theme.s1;
         if AppState.scheduled-next.length == 0: Note { text: "Nothing is scheduled."; }
-        for line in AppState.scheduled-next: Body { text: line; }
+        for next in AppState.scheduled-next: HorizontalLayout {
+            spacing: Theme.s3;
+            min-height: Theme.control;
+            Body { text: next.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; wrap: no-wrap; }
+            if next.can-tighten: Button {
+                text: "Start now";
+                clicked => { AppState.tighten-block(next.id, true, 0); }
+            }
+            if next.can-tighten: Button {
+                text: "+15 min";
+                clicked => { AppState.tighten-block(next.id, false, 15); }
+            }
+        }
+        if AppState.scheduled-next.length > 0: Caption { text: "A scheduled block can start sooner or end later. It cannot be moved later, made shorter or removed."; }
     }
 
     SectionHeader { text: "Recently blocked"; }
