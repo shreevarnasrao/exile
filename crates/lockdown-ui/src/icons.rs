@@ -23,6 +23,42 @@ pub fn of_file(_path: &str) -> Option<Icon> {
     None
 }
 
+/// The name a program gives itself in its version data: `Paint` for mspaint.exe, `Google
+/// Chrome` for chrome.exe. `None` on Linux, or when the file names nothing useful.
+#[cfg(windows)]
+pub fn program_name(path: &str) -> Option<String> {
+    let (desc, product) = windows::version_names(path)?;
+    pick_name(&desc, &product)
+}
+
+#[cfg(not(windows))]
+pub fn program_name(_path: &str) -> Option<String> {
+    None
+}
+
+/// The better of a FileDescription and a ProductName: the description, unless it is empty, a
+/// framework's name or only a file name (Paint's says `mspaint.exe`); then the product name,
+/// unless it names Windows itself.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn pick_name(desc: &str, product: &str) -> Option<String> {
+    let useful = |s: &str| {
+        let l = s.to_lowercase();
+        !s.is_empty()
+            && s.chars().count() <= 40
+            && !["electron", "application", "app"].contains(&l.as_str())
+            && !l.ends_with(".exe")
+    };
+    let (desc, product) = (desc.trim(), product.trim());
+    if useful(desc) {
+        return Some(desc.to_string());
+    }
+    let windows_itself = {
+        let l = product.to_lowercase();
+        l.contains("operating system") || l.contains("windows®")
+    };
+    (useful(product) && !windows_itself).then(|| product.to_string())
+}
+
 /// The icon a Linux menu entry names: an absolute PNG path, or a name looked up in the
 /// hicolor theme and the pixmaps folder, the sizes nearest 48 px first.
 pub fn of_theme_name(name: &str, roots: &[std::path::PathBuf]) -> Option<Icon> {
@@ -94,6 +130,63 @@ mod windows {
         SHDefExtractIconW, SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
+
+    /// The FileDescription and ProductName of a program's version data, in its first language.
+    pub fn version_names(path: &str) -> Option<(String, String)> {
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+        };
+        let w: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+        let mut ignored = 0u32;
+        // SAFETY: w is NUL-terminated.
+        let size = unsafe { GetFileVersionInfoSizeW(w.as_ptr(), &mut ignored) };
+        if size == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        // SAFETY: buf holds size bytes.
+        if unsafe { GetFileVersionInfoW(w.as_ptr(), 0, size, buf.as_mut_ptr().cast()) } == 0 {
+            return None;
+        }
+        let query = |key: &str| -> Option<(*const c_void, u32)> {
+            let k: Vec<u16> = key.encode_utf16().chain(Some(0)).collect();
+            let mut ptr: *mut c_void = std::ptr::null_mut();
+            let mut len = 0u32;
+            // SAFETY: buf is the version block filled above; ptr points into it.
+            let ok = unsafe { VerQueryValueW(buf.as_ptr().cast(), k.as_ptr(), &mut ptr, &mut len) };
+            (ok != 0 && !ptr.is_null() && len > 0).then_some((ptr as *const c_void, len))
+        };
+        // The strings sit under the language and code page the file names, but some files
+        // (Paint) name one and store another, or name none: then the usual tables are tried.
+        let named = query("\\VarFileInfo\\Translation")
+            .filter(|(_, len)| *len >= 4)
+            .map(|(tp, _)| {
+                // SAFETY: the entry holds at least two u16 values, checked above.
+                let (lang, cp) = unsafe {
+                    let p = tp as *const u16;
+                    (p.read_unaligned(), p.add(1).read_unaligned())
+                };
+                format!("{lang:04x}{cp:04x}")
+            });
+        let tables: Vec<String> = named
+            .into_iter()
+            .chain(["040904b0", "040904e4", "04090000", "000004b0"].map(String::from))
+            .collect();
+        let text = |name: &str| -> String {
+            tables
+                .iter()
+                .find_map(|t| query(&format!("\\StringFileInfo\\{t}\\{name}")))
+                .map(|(p, n)| {
+                    // SAFETY: n UTF-16 units at p, inside buf.
+                    let units = unsafe { std::slice::from_raw_parts(p as *const u16, n as usize) };
+                    String::from_utf16_lossy(units)
+                        .trim_end_matches('\0')
+                        .to_string()
+                })
+                .unwrap_or_default()
+        };
+        Some((text("FileDescription"), text("ProductName")))
+    }
 
     pub fn of_file(path: &str) -> Option<Icon> {
         let w: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
@@ -242,6 +335,21 @@ mod tests {
         assert_eq!(icon.rgba, vec![10, 20, 30, 255, 40, 50, 60, 255]);
         assert_eq!(of_theme_name("missing", &[root.path().to_path_buf()]), None);
         assert_eq!(of_theme_name("", &[root.path().to_path_buf()]), None);
+    }
+
+    #[test]
+    fn a_program_name_skips_file_names_frameworks_and_windows_itself() {
+        assert_eq!(
+            pick_name("Google Chrome", "Google Chrome").as_deref(),
+            Some("Google Chrome")
+        );
+        assert_eq!(pick_name("mspaint.exe", "Paint").as_deref(), Some("Paint"));
+        assert_eq!(pick_name("Electron", "T3 Code").as_deref(), Some("T3 Code"));
+        assert_eq!(
+            pick_name("charmap.exe", "Microsoft® Windows® Operating System"),
+            None
+        );
+        assert_eq!(pick_name("", ""), None);
     }
 
     #[test]

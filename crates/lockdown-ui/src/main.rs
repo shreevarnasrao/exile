@@ -75,6 +75,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return Ok(());
             }
+            // The name a blocked-app card would give this program (a check for support).
+            "--app-name" => {
+                let path = args.next().unwrap_or_default();
+                println!("{}", icons::program_name(&path).unwrap_or_default());
+                return Ok(());
+            }
             "--screenshot" => {
                 let Some(dir) = args.next() else {
                     return Err("--screenshot needs a directory".into());
