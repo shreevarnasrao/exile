@@ -278,20 +278,42 @@ mod offline_bound {
     #[test]
     fn r35_bad_readings_give_no_bound() {
         assert_eq!(lower_bound(None, 0, 20 * MIN), None, "nothing saved");
-        assert_eq!(lower_bound(Some(T0), 10_000, 9_999), None, "the clock went back");
-        assert_eq!(lower_bound(Some(T0), -1, 20 * MIN), None, "negative reading");
-        assert_eq!(lower_bound(Some(i64::MAX - 10), 0, 20 * MIN), None, "overflow");
+        assert_eq!(
+            lower_bound(Some(T0), 10_000, 9_999),
+            None,
+            "the clock went back"
+        );
+        assert_eq!(
+            lower_bound(Some(T0), -1, 20 * MIN),
+            None,
+            "negative reading"
+        );
+        assert_eq!(
+            lower_bound(Some(i64::MAX - 10), 0, 20 * MIN),
+            None,
+            "overflow"
+        );
     }
 
     #[test]
     fn r27_offline_bound_past_end_ends_block() {
-        assert_eq!(enforcing_offline(timed(T0, T0 + 25 * MIN), Some(T0 + 25 * MIN)), 0);
-        assert!(ended_by(&timed(T0, T0 + 25 * MIN), Some(T0 + 26 * MIN), BOOT));
+        assert_eq!(
+            enforcing_offline(timed(T0, T0 + 25 * MIN), Some(T0 + 25 * MIN)),
+            0
+        );
+        assert!(ended_by(
+            &timed(T0, T0 + 25 * MIN),
+            Some(T0 + 26 * MIN),
+            BOOT
+        ));
     }
 
     #[test]
     fn r26_offline_bound_before_end_keeps_block() {
-        assert_eq!(enforcing_offline(timed(T0, T0 + 25 * MIN), Some(T0 + 24 * MIN)), 1);
+        assert_eq!(
+            enforcing_offline(timed(T0, T0 + 25 * MIN), Some(T0 + 24 * MIN)),
+            1
+        );
         assert_eq!(enforcing_offline(timed(T0, T0 + 25 * MIN), None), 1);
     }
 

@@ -680,7 +680,8 @@ impl<P: Platform> Engine<P> {
     fn idle_now(&self, now: Option<Millis>) -> bool {
         match now {
             Some(t) => self.state.schedules.iter().all(|s| {
-                !block_active(s, Some(t), &self.boot_id, None) && !starts_within(s, t, &self.boot_id)
+                !block_active(s, Some(t), &self.boot_id, None)
+                    && !starts_within(s, t, &self.boot_id)
             }),
             None => self
                 .state

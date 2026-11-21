@@ -123,7 +123,11 @@ pub fn now(
 /// awake clock never counts sleep and a user cannot set it, so the sum is never later than the
 /// real time. 0.1 % (rounded up) comes off the count for clock-rate error. `None` when nothing
 /// is saved or the readings are bad (negative, or the clock went back): then nothing ends early.
-pub fn lower_bound(saved: Option<Millis>, awake_saved: Millis, awake_now: Millis) -> Option<Millis> {
+pub fn lower_bound(
+    saved: Option<Millis>,
+    awake_saved: Millis,
+    awake_now: Millis,
+) -> Option<Millis> {
     let saved = saved?;
     if awake_saved < 0 || awake_now < awake_saved {
         return None;
