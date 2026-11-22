@@ -270,6 +270,12 @@ A live check on the owner's laptop ran `lockdownctl settings action=minimize`. T
 
 - Decision: the tool reads the saved settings first and changes only the keys given. The old test asserted the default reset; it now asserts that untouched keys keep their saved values.
 - The tool can now also set `notify_app_blocked`, which it could not before.
+## 22 Nov 2026: the picker's same-name rule, narrowed
+
+After the earlier fix (one row per program file), the laptop's picker showed "Microsoft Edge" and "Freedom" twice: a versioned copy of `msedge.exe`, and a copy of `FreedomBlocker.exe` that Windows Installer keeps for a shortcut icon. The owner has asked before for no duplicate rows.
+
+- Decision: one display name plus one file name, where one copy sits in a folder inside the other's folder, is one row, and the shorter path wins. A Store copy and a desktop copy of one app are two installs and keep two rows. Two different programs under one name ("Photos" as `Photos.exe` and as OneDrive's `OneDrive.App.exe`) still show twice, each with its folder.
+- `C:\Windows\Installer` paths are junk.
 ## 22 Nov 2026: a new app gets 3 seconds to show its window under Minimize (R12 addendum)
 
 - Live bug at 06:23 IST on the laptop: with the Minimize action, an app opened during a block was closed in the same second instead of minimized.
