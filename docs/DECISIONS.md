@@ -199,6 +199,17 @@ Red-team findings: any local program could send the service an empty window repo
 - Decision: a 30 s start grace. In it, a session with no report yet counts only its protected-folder processes as windowless. Trade-off: for at most 30 s after a service start (boot, install, update, crash restart), a windowed app in a protected folder that the allow list does not name can stay open. The watchdog now starts the desktop part at once, so the first report normally comes in 1 to 3 s and ends the grace early. A user cannot restart the service during a block (R22, R36). What changes if we choose otherwise: without the grace, every start closes Defender helpers, WebView2 and similar helpers until the first report.
 - Decision: process paths are expanded with `GetLongPathNameW` (only a path with a `~` needs it). `GetFinalPathNameByHandleW` is not used: it opens the file by path at snapshot time, and a user can point a junction somewhere else after the program started, so a blocked program could look like an allowed one. A short name always names the same entry in the same folder.
 - With both: the minimize queue keeps each pid's session, and a report hands over only the pids of its own session. A minimize goes to the desktop part only while the pid's own session has a fresh report; otherwise the app closes.
+
+## 22 Nov 2026: a Change hashes files outside the engine lock (R34 addendum)
+
+A red-team review found that adding an app to a Block list hashed its file while the pipe handler held the engine lock. A game or IDE exe of several GB took up to 30 s. In that time no blocked app closed, the window reports waited and went stale, and the fail-closed window rule then closed windowless helpers.
+
+- Decision: the pipe reads and hashes the files between two short locks. The first lock checks the change and copies the stored entries. The second lock applies the change.
+- The identity rules stay the same (RT6W-03, RT8W-02): a stored entry at the same path wins, and a new block entry whose file cannot be read refuses the change.
+- When another request changed the stored list during the read, the change is backfilled again with the new stored list, at most 3 times, then refused with "try again".
+- The tampered (R35) and dev-length (R40) checks run in both locks.
+
+What changes if we choose otherwise: with the hash under the lock, one large app on a list can freeze enforcement for up to 30 s.
 ## 22 Nov 2026: the Status and Settings words say what the buttons really do
 
 A red-team review of the Status, Schedules and Settings pages found five places where a button was missing or the text promised something else (findings 1, 2, 3, 6, 7 of the hunt).
@@ -240,3 +251,15 @@ The red-team review of the New block page, the Lists page and the Add apps picke
 - An end not after the start shows its message at once and never opens the "This cannot be undone." confirm (R19 addendum).
 
 Finding 6 (Squirrel `--processStart` shortcuts missing from the scan) was not part of this task and stays open.
+
+## 22 Nov 2026: the Windows service keeps running and keeps quiet (R14, R33, R35, R36 addenda)
+
+A review of the Windows service found five defects. Each fix has a test.
+
+- An app that relaunches every second (OneDrive's FileCoAuth.exe under an allow list) is still closed every time; the policy does not change. Its app file gets one "Recently blocked" row and one event per 60 seconds, not one per new process. Reason: one notice, card and log line per relaunch filled the day.
+- What changes if we choose otherwise: a per-pid event gives two cards a second for as long as the helper keeps coming back.
+- The service log gets an IST time stamp on each line and moves to `service.log.1` at 1 MB. Before, it only started over at a service start and grew for as long as the service ran.
+- One failed SCM status report no longer ends the tick thread. Before, the service could show Running and enforce nothing for the rest of the boot.
+- The store key is written to a temp file and renamed into place, like the state copies. Before, a power cut mid-write made the next start read the saved state as tampered and drop every list.
+- The watchdog starts the UI with the user's own environment, not SYSTEM's.
+- The pipe's stop watcher thread ends on every path. Before, a client that went away before the connect left one thread that woke every 15 ms for ever.

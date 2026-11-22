@@ -100,6 +100,24 @@ pub fn serve(
     handler: Handler,
     stop: Arc<AtomicBool>,
 ) -> io::Result<()> {
+    serve_counted(
+        pipe_name,
+        token,
+        handler,
+        stop,
+        Arc::new(AtomicUsize::new(0)),
+    )
+}
+
+/// [`serve`], with `watchers` counting the live stop-watcher threads, so a test can check
+/// that every listening instance releases its watcher on every path.
+fn serve_counted(
+    pipe_name: &str,
+    token: String,
+    handler: Handler,
+    stop: Arc<AtomicBool>,
+    watchers: Arc<AtomicUsize>,
+) -> io::Result<()> {
     let sd = make_security_descriptor()?;
     let _sd = LocalFreeOnDrop(sd);
     let name: Vec<u16> = pipe_name.encode_utf16().chain([0]).collect();
@@ -117,14 +135,10 @@ pub fn serve(
         let handle = make_instance(&name, &sec, first)?;
         first = false;
         // When `stop` fires while we block in ConnectNamedPipe, the watcher opens one dummy
-        // client connection, which ends the block.
-        let served = Arc::new(AtomicBool::new(false));
-        {
-            let stop = Arc::clone(&stop);
-            let served = Arc::clone(&served);
-            let name = pipe_name.to_string();
-            thread::spawn(move || stop_watcher(stop, served, name));
-        }
+        // client connection, which ends the block. The guard releases the watcher when this
+        // instance is served and on every early exit (`continue`, `return`), so no watcher
+        // outlives its instance.
+        let watcher = spawn_stop_watcher(&stop, pipe_name, &watchers);
         let connect_ev = match create_event() {
             Ok(ev) => ev,
             Err(e) => {
@@ -172,7 +186,7 @@ pub fn serve(
             }
         }
         unsafe { CloseHandle(connect_ev) };
-        served.store(true, Ordering::Relaxed);
+        drop(watcher);
         if stop.load(Ordering::Relaxed) {
             close_instance(handle);
             return Ok(());
@@ -334,6 +348,35 @@ fn close_instance(handle: HANDLE) {
         DisconnectNamedPipe(handle);
         CloseHandle(handle);
     }
+}
+
+/// Sets the watcher's `served` flag when dropped, so the watcher of one listening instance
+/// exits on every path that leaves the instance.
+struct WatcherRelease(Arc<AtomicBool>);
+
+impl Drop for WatcherRelease {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Start the stop watcher for one listening instance; `watchers` counts it while it lives.
+fn spawn_stop_watcher(
+    stop: &Arc<AtomicBool>,
+    pipe_name: &str,
+    watchers: &Arc<AtomicUsize>,
+) -> WatcherRelease {
+    let served = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(stop);
+    let flag = Arc::clone(&served);
+    let name = pipe_name.to_string();
+    let watchers = Arc::clone(watchers);
+    watchers.fetch_add(1, Ordering::Relaxed);
+    thread::spawn(move || {
+        stop_watcher(stop, flag, name);
+        watchers.fetch_sub(1, Ordering::Relaxed);
+    });
+    WatcherRelease(served)
 }
 
 /// Wait for `stop`; then open one dummy client connection so the blocked
@@ -808,6 +851,66 @@ mod tests {
                 .recv_timeout(Duration::from_secs(2))
                 .expect("serve ended within 2 s after stop");
             ended.expect("serve returned Ok on stop");
+        });
+    }
+
+    /// Wait up to 3 s for `count` to drop to `at_most`; answer the last value seen.
+    fn settle(count: &AtomicUsize, at_most: usize) -> usize {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let now = count.load(Ordering::Relaxed);
+            if now <= at_most || Instant::now() >= deadline {
+                return now;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn r34_stop_watcher_released_on_drop() {
+        // Service finding 3 (22 Nov 2026): dropping the release guard ends the watcher,
+        // so an early exit from a listening instance frees its thread.
+        let stop = Arc::new(AtomicBool::new(false));
+        let watchers = Arc::new(AtomicUsize::new(0));
+        let guards: Vec<WatcherRelease> = (0..8)
+            .map(|_| spawn_stop_watcher(&stop, &unique_pipe(), &watchers))
+            .collect();
+        assert_eq!(watchers.load(Ordering::Relaxed), 8);
+        drop(guards);
+        assert_eq!(
+            settle(&watchers, 0),
+            0,
+            "every watcher ended after its release"
+        );
+    }
+
+    #[test]
+    fn r34_clients_that_hang_up_leave_no_watchers() {
+        // Service finding 3 (22 Nov 2026): clients that open the pipe and close it at once
+        // (some of them before the connect completes, the ERROR_NO_DATA path) leave only
+        // the watcher of the one instance that is listening now.
+        with_deadline(|| {
+            let name = unique_pipe();
+            let stop = Arc::new(AtomicBool::new(false));
+            let watchers = Arc::new(AtomicUsize::new(0));
+            {
+                let (name, stop, watchers) =
+                    (name.clone(), Arc::clone(&stop), Arc::clone(&watchers));
+                thread::spawn(move || {
+                    serve_counted(&name, TOKEN.to_string(), handled(), stop, watchers)
+                        .expect("serve runs")
+                });
+            }
+            for _ in 0..300 {
+                drop(connect(&name));
+            }
+            assert!(
+                settle(&watchers, 1) <= 1,
+                "stop watchers leaked: {}",
+                watchers.load(Ordering::Relaxed)
+            );
+            stop.store(true, Ordering::Relaxed);
+            assert_eq!(settle(&watchers, 0), 0, "the last watcher ends on stop");
         });
     }
 
