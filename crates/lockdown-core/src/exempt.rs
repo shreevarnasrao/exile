@@ -145,6 +145,52 @@ pub fn is_essential_tool(p: &ProcessInfo, os: Os, windows_dir: &str) -> bool {
         .any(|(prefix, names)| package.starts_with(prefix) && names.contains(&name))
 }
 
+/// R1 addendum (22 Nov 2026, owner's choice): under an allow list, OneDrive's
+/// FileCoAuth.exe stays open. It is the windowless helper that lets Office save and
+/// co-edit OneDrive files. OneDrive installs it per user under
+/// `Users\<user>\AppData\Local\Microsoft\OneDrive\<version>\`, a folder the user can
+/// write, so the path alone proves nothing. All of these must hold: the file is
+/// `FileCoAuth.exe` in `<version>\` right below that OneDrive folder (or below
+/// `Program Files\Microsoft OneDrive\` or `Program Files (x86)\Microsoft OneDrive\`), its
+/// version resource names it `FileCoAuth.exe`, the platform found a valid Microsoft
+/// signature on it ([`ProcessInfo::microsoft_signed`]), and it has no window. A renamed
+/// program fails the signature or the name; a renamed Microsoft program fails the name.
+/// Windows only.
+pub fn is_onedrive_coauth(p: &ProcessInfo, os: Os, windows_dir: &str) -> bool {
+    const FILE: &str = "filecoauth.exe";
+    if os != Os::Windows || p.has_window || !p.microsoft_signed {
+        return false;
+    }
+    let pe_ok = p
+        .original_filename
+        .as_deref()
+        .is_some_and(|n| n.eq_ignore_ascii_case(FILE));
+    if !pe_ok || !match_name(p).eq_ignore_ascii_case(FILE) {
+        return false;
+    }
+    let path = p.path.to_lowercase().replace('/', "\\");
+    let roots = win_roots(windows_dir);
+    let Some(rest) = path
+        .strip_prefix(roots.drive.as_str())
+        .and_then(|r| r.strip_prefix('\\'))
+    else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('\\').collect();
+    if roots.drive.is_empty()
+        || parts
+            .iter()
+            .any(|x| x.is_empty() || *x == "." || *x == "..")
+    {
+        return false;
+    }
+    match parts.as_slice() {
+        ["users", _, "appdata", "local", "microsoft", "onedrive", _, file] => *file == FILE,
+        ["program files" | "program files (x86)", "microsoft onedrive", _, file] => *file == FILE,
+        _ => false,
+    }
+}
+
 /// True when `path` lies in a Windows protected folder (see [`is_windowless_background`]).
 /// A path with an empty, `.` or `..` part never counts, so a crafted path cannot climb out.
 pub fn in_protected_folder_windows(path: &str, windows_dir: &str) -> bool {

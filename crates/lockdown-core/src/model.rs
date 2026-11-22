@@ -233,6 +233,11 @@ pub struct ProcessInfo {
     pub has_window: bool,
     /// Linux: true when the user who runs the process cannot write the file. Windows: unused.
     pub file_user_writable: bool,
+    /// Windows: true when the file has a valid Authenticode signature whose chain ends in a
+    /// Microsoft root. The platform checks only the files a rule needs it for (OneDrive's
+    /// FileCoAuth.exe, R1 addendum 22 Nov 2026); false for every other file and on Linux.
+    #[serde(default)]
+    pub microsoft_signed: bool,
     pub cmdline: Vec<String>,
     /// Existing regular files named on the command line (RTF5), resolved to absolute
     /// paths by the platform; block side only.

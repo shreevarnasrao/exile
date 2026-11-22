@@ -256,7 +256,7 @@ Finding 6 (Squirrel `--processStart` shortcuts missing from the scan) was not pa
 
 A review of the Windows service found five defects. Each fix has a test.
 
-- An app that relaunches every second (OneDrive's FileCoAuth.exe under an allow list) is still closed every time; the policy does not change. Its app file gets one "Recently blocked" row and one event per 60 seconds, not one per new process. Reason: one notice, card and log line per relaunch filled the day.
+- An app that relaunches every second (OneDrive's FileCoAuth.exe under an allow list, before the entry "OneDrive's FileCoAuth.exe stays open" below) is closed every time; this fix does not change the policy. Its app file gets one "Recently blocked" row and one event per 60 seconds, not one per new process. Reason: one notice, card and log line per relaunch filled the day.
 - What changes if we choose otherwise: a per-pid event gives two cards a second for as long as the helper keeps coming back.
 - The service log gets an IST time stamp on each line and moves to `service.log.1` at 1 MB. Before, it only started over at a service start and grew for as long as the service ran.
 - One failed SCM status report no longer ends the tick thread. Before, the service could show Running and enforce nothing for the rest of the boot.
@@ -284,3 +284,12 @@ After the earlier fix (one row per program file), the laptop's picker showed "Mi
 - Why 3 seconds: two to three reports pass, which covers a normal app start. It is under the 5-second report age, so a stopped reporter still fails closed.
 - Cost: a blocked app with no window can run up to 3 seconds before it closes, once per new process. The Close action and Linux are unchanged.
 - What changes if we choose otherwise: without the grace, Minimize closes every app the user opens during the block.
+## 22 Nov 2026: OneDrive's FileCoAuth.exe stays open under an allow list (R1 addendum)
+
+The owner chose to keep FileCoAuth.exe open during allow blocks. It has no window, so it gives nothing to look at. Closing it cost CPU (OneDrive starts it again about twice a second) and can break Office AutoSave to OneDrive.
+
+- Problem: OneDrive installs it in `AppData\Local\Microsoft\OneDrive\<version>\`, which the user can write. A rule by path alone lets any program renamed to FileCoAuth.exe run in a block.
+- Decision: it stays open only when all of these hold: the OneDrive folder and depth, `FileCoAuth.exe` as file name and as version-resource name, a valid Authenticode signature whose chain ends in a Microsoft product root (`CERT_CHAIN_POLICY_MICROSOFT_ROOT`), and no window. A renamed program fails the signature. A renamed Microsoft program (Edge, say) fails the version-resource name. It counts as a background part, so its children are not freed and a blocked parent still closes it (R30).
+- Cost: the service reads one signature per FileCoAuth.exe process (the file is user-writable, so each new process is checked again). No other file is checked. No revocation and no network fetch, so a snapshot never waits on the network.
+- Known limit: a revoked Microsoft certificate is not seen, because revocation is not checked.
+- What changes if we choose otherwise: with the path alone, anyone can bypass an allow list with a renamed copy. With no exception, FileCoAuth.exe keeps closing about twice a second.

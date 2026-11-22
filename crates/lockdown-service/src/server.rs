@@ -228,6 +228,7 @@ fn restart_app<P: Platform>(e: &Engine<P>, entry: AppEntry) -> Response {
         session: 1,
         has_window: true,
         file_user_writable: false,
+        microsoft_signed: false,
         cmdline: Vec::new(),
         arg_files: Vec::new(),
         arg_overflow: false,
