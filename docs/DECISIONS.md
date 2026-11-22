@@ -208,3 +208,11 @@ A read-only red team of the lock rules found no change that ends a block early. 
 - The 80-character intention (R53) and the schedule id had no length check in the service.
 - With protection off (allowed while nothing is locked), a new block locked the machine and closed nothing. Decision: saving a real block turns protection on. The other choice, refusing the block, would leave the owner with an error and no block; turning it on is the stricter result the owner asked for.
 - The allow-list rule for the windowless children of an allowed app ran before the R30 folder tie, so a game's windowless helper started from cmd stayed open while the game closed. The folder tie now also applies to those children.
+## 22 Nov 2026: ended schedules leave the saved state (R18 addendum)
+
+The owner's laptop held 17 schedules that had ended, some pointing at lists already deleted. Nothing ever removed them, so the saved state and every status reply grew with each block and each self-check.
+
+- Decision: the service drops a schedule one day after it ended. A cancelled schedule goes one day after its start.
+- Why a day: the window's notices and the Status page read only blocks that are running or still to come, so a day keeps a margin and no user-facing state changes.
+- An ended schedule cannot enforce again (R18), so dropping it cannot loosen a block.
+- Not while trusted time is unknown, and not while the state is tampered (R35): there the lock depends on the schedules that are present.

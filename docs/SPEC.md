@@ -143,6 +143,8 @@ Test: `r18_saved_schedule_is_fixed`.
 
 Addendum (21 Nov 2026, owner's choice: stricter edits only): a one-time block with an end time may still be made stricter, while it runs or before it starts. It may end later, and a block that has not started may start now. The Status page offers "+15 min" and "+1 hour" on the running block, "+15 min" on the other active blocks, and "Start now" and "+15 min" on each scheduled block, each after the R19 confirm. A repeating block, a test block and a block until restart cannot be changed. A block lasts at most one year. Tests: `r18_running_block_can_end_later`, `r18_scheduled_block_can_start_now_and_end_later`, `r18_tighten_refuses_what_it_cannot_do`.
 
+Addendum (22 Nov 2026): the service drops a schedule from the saved state one day after it has ended (a cancelled one, one day after its start). An ended schedule can never enforce again, so this changes no block. It keeps the saved state and each status reply small. Nothing is dropped while trusted time is unknown or the state is tampered (R35). Tests: `r18_prunable_only_a_day_after_the_end`, `ended_schedules_leave_the_state_after_a_day`.
+
 ### R19 Confirm
 
 Before a save that cannot be undone, the UI shows the words "this cannot be undone" and waits for a second confirm.

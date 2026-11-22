@@ -345,6 +345,19 @@ pub fn has_ended(s: &Schedule, now: Millis, boot_id: &str) -> bool {
     }
 }
 
+/// True when the service may drop this schedule from the saved state: it had already ended a
+/// full day before `now` (a cancelled one: its start is over a day old). An ended schedule can
+/// never enforce again (R18), so dropping it changes no block; it keeps the state small.
+pub fn prunable(s: &Schedule, now: Millis, boot_id: &str) -> bool {
+    let Some(past) = now.checked_sub(DAY_MS) else {
+        return false;
+    };
+    if s.cancelled {
+        return past >= s.start;
+    }
+    has_ended(s, past, boot_id)
+}
+
 /// The allowance bounds: 1 minute to one day.
 pub fn allowance_bound_ok(min: u32) -> bool {
     (1..=1440).contains(&min)
