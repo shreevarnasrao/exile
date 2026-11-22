@@ -227,3 +227,16 @@ The owner's laptop held 17 schedules that had ended, some pointing at lists alre
 - Why a day: the window's notices and the Status page read only blocks that are running or still to come, so a day keeps a margin and no user-facing state changes.
 - An ended schedule cannot enforce again (R18), so dropping it cannot loosen a block.
 - Not while trusted time is unknown, and not while the state is tampered (R35): there the lock depends on the schedules that are present.
+## 22 Nov 2026: the ui-lists review fixes (findings 1, 2, 3, 4, 5, 7, 8)
+
+The red-team review of the New block page, the Lists page and the Add apps picker found seven real flaws. All are fixed on their own rules' addenda in `docs/SPEC.md`.
+
+- The Schedules form's list picker now reaches the view-model, so the 2-second poll does not reset it and Save schedules the picked list (R16 addendum).
+- Schedule ids hold the start, the list and a counter, so two schedules at one start save both (R16, R17).
+- One file joins a list once: add by path, add from recent apps and the picker all dedupe with the same case-insensitive compare, and Remove takes every same-path copy (R3 addendum).
+- The "will close" line of Start and the confirm counts open Store (UWP) apps, through the ApplicationFrameHost-aware `desktop_window_pids` the service itself uses (R55 addendum).
+- The Delete button of one list waits only while that list is used by a running or scheduled block, exactly the service rule; other lists stay deletable (R15 addendum).
+- The Add apps picker keeps a second program file that shares a display name (one row per file), told apart by the path on the row (R42 addendum).
+- An end not after the start shows its message at once and never opens the "This cannot be undone." confirm (R19 addendum).
+
+Finding 6 (Squirrel `--processStart` shortcuts missing from the scan) was not part of this task and stays open.

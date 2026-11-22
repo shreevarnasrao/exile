@@ -175,6 +175,8 @@ export global AppState {
     in-out property <int> list-index;
     in property <string> chosen-name;
     in property <string> chosen-kind;
+    // The chosen list is used by a running or scheduled block: its Delete button waits.
+    in property <bool> chosen-list-in-use;
     in property <[AppRow]> app-model;
     in property <[string]> recent-apps;
     in-out property <int> recent-index;
@@ -311,6 +313,7 @@ export global AppState {
     callback sched-lasts-m-changed(string);
     callback repeat-kind-changed(int);
     callback day-toggled(int, bool);
+    callback schedule-list-picked(int);
     callback do-new-schedule();
     callback restart-app(int);
     callback start-allowance(int);

@@ -71,6 +71,9 @@ export component SchedulesPage inherits PageScroll {
             Select {
                 model: AppState.list-names;
                 current-index <=> AppState.schedule-list-index;
+                // The pick rides to the view-model at once, so the 2 s poll writes the same
+                // index back and Save blocks the list the user sees here.
+                selected(i) => { AppState.schedule-list-picked(i); }
             }
         }
     }
