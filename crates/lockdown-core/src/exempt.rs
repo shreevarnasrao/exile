@@ -147,7 +147,7 @@ pub fn is_essential_tool(p: &ProcessInfo, os: Os, windows_dir: &str) -> bool {
 
 /// True when `path` lies in a Windows protected folder (see [`is_windowless_background`]).
 /// A path with an empty, `.` or `..` part never counts, so a crafted path cannot climb out.
-fn in_protected_folder_windows(path: &str, windows_dir: &str) -> bool {
+pub fn in_protected_folder_windows(path: &str, windows_dir: &str) -> bool {
     let path = path.to_lowercase().replace('/', "\\");
     let roots = win_roots(windows_dir);
     if roots.drive.is_empty() {

@@ -126,15 +126,26 @@ mod win {
     /// The service runs in session 0 and sees none of this desktop's windows. Every second,
     /// tell it which pids own one, for the allow-list background rule. When this stops, the
     /// service stops trusting the last report after 5 s and treats every process as an app.
+    /// Nor can the service minimize the user's windows: the answer names the pids to
+    /// minimize (Block action Minimize, R12 addendum), and the next report says which of them
+    /// had no window, so the service closes those.
     fn report_loop() {
+        use lockdown_core::ipc::{Request, Response};
         loop {
             if let Ok(token) = crate::backend::read_token() {
                 if let Ok(mut client) = lockdown_client::Client::connect(&token) {
+                    let mut minimize_failed: Vec<u32> = Vec::new();
                     loop {
-                        let pids = crate::installed::desktop_window_pids();
-                        let req = lockdown_core::ipc::Request::ReportWindows { pids };
-                        if client.call(&req).is_err() {
-                            break;
+                        let req = Request::ReportWindows {
+                            pids: crate::installed::desktop_window_pids(),
+                            minimize_failed: std::mem::take(&mut minimize_failed),
+                        };
+                        match client.call(&req) {
+                            Ok(Response::Minimize { pids }) => {
+                                minimize_failed = crate::minimize::minimize_pids(&pids);
+                            }
+                            Ok(_) => {}
+                            Err(_) => break,
                         }
                         std::thread::sleep(Duration::from_secs(1));
                     }
