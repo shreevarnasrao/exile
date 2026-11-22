@@ -2,7 +2,7 @@
 
 use crate::chrome::{chrome_is_allowed, is_chrome};
 use crate::exempt::{
-    is_essential_tool, is_settings_app, is_system_exempt_in, is_task_manager,
+    is_essential_tool, is_onedrive_coauth, is_settings_app, is_system_exempt_in, is_task_manager,
     is_windowless_background,
 };
 use crate::matching::{
@@ -190,7 +190,11 @@ fn decide_one(input: &PolicyInput, p: &ProcessInfo) -> Decision {
         if is_essential_tool(p, input.os, input.windows_dir) {
             return Decision::Listed;
         }
-        if is_windowless_background(p, input.os, input.windows_dir, input.host_hashes) {
+        // R1 addendum (22 Nov 2026): OneDrive's signed FileCoAuth.exe helper stays open as
+        // a background part, so R30 still closes it with a blocked parent or folder.
+        if is_onedrive_coauth(p, input.os, input.windows_dir)
+            || is_windowless_background(p, input.os, input.windows_dir, input.host_hashes)
+        {
             return Decision::Background;
         }
         return Decision::NotListed;

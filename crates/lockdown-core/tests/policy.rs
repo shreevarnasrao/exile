@@ -36,6 +36,7 @@ fn proc(path: &str) -> ProcessInfo {
         session: 1,
         has_window: true,
         file_user_writable: false,
+        microsoft_signed: false,
         cmdline: Vec::new(),
         arg_files: Vec::new(),
         arg_overflow: false,
@@ -1157,4 +1158,101 @@ fn allow_list_keeps_essential_windows_tools() {
     let mut cmd = proc(r"C:\Windows\System32\cmd.exe");
     cmd.has_window = true;
     assert_eq!(decide(&ip, &cmd), Verdict::Block);
+}
+
+/// R1 addendum (22 Nov 2026, owner's choice): under an allow list, OneDrive's FileCoAuth.exe
+/// stays open only when it is in OneDrive's own folder, its version resource names it, the
+/// platform found a Microsoft signature, and it has no window. A block list still closes it,
+/// and so does R30 when its parent is blocked.
+#[test]
+fn allow_list_keeps_signed_onedrive_coauth() {
+    let mut st = state();
+    st.lists.push(allow_list(
+        "work",
+        &[r"C:\Users\u\AppData\Local\Programs\t3code\T3 Code (Beta).exe"],
+    ));
+    st.schedules.push(sched("s1", "work", at(9, 0), at(12, 0)));
+    let ip = input(&st);
+    let coauth = |path: &str, signed: bool, pe: &str, window: bool| {
+        let mut p = with_pe(proc(path), pe, "Microsoft OneDrive");
+        p.microsoft_signed = signed;
+        p.has_window = window;
+        p.file_user_writable = true;
+        p
+    };
+    let user = r"C:\Users\u\AppData\Local\Microsoft\OneDrive\26.204.1019.0007\FileCoAuth.exe";
+    for path in [
+        user,
+        r"C:\Program Files\Microsoft OneDrive\26.204.1019.0007\FileCoAuth.exe",
+        r"c:/program files (x86)/microsoft onedrive/26.1/filecoauth.exe",
+    ] {
+        assert_eq!(
+            decide(&ip, &coauth(path, true, "FileCoAuth.exe", false)),
+            Verdict::Allow,
+            "{path}"
+        );
+    }
+    let closed = [
+        // Not signed by Microsoft: a renamed program.
+        coauth(user, false, "FileCoAuth.exe", false),
+        // A renamed Microsoft program: its version resource names another file.
+        coauth(user, true, "msedge.exe", false),
+        // A window: FileCoAuth.exe has none.
+        coauth(user, true, "FileCoAuth.exe", true),
+        // Another folder or another depth.
+        coauth(
+            r"C:\Users\u\Downloads\26.1\FileCoAuth.exe",
+            true,
+            "FileCoAuth.exe",
+            false,
+        ),
+        coauth(
+            r"C:\Users\u\AppData\Local\Microsoft\OneDrive\FileCoAuth.exe",
+            true,
+            "FileCoAuth.exe",
+            false,
+        ),
+        coauth(
+            r"C:\Users\u\AppData\Local\Microsoft\OneDrive\26.1\x\FileCoAuth.exe",
+            true,
+            "FileCoAuth.exe",
+            false,
+        ),
+        coauth(
+            r"C:\Users\u\AppData\Local\Microsoft\OneDrive\..\OneDrive\26.1\FileCoAuth.exe",
+            true,
+            "FileCoAuth.exe",
+            false,
+        ),
+        // Another file in OneDrive's folder.
+        coauth(
+            r"C:\Users\u\AppData\Local\Microsoft\OneDrive\26.1\OneDrive.exe",
+            true,
+            "FileCoAuth.exe",
+            false,
+        ),
+    ];
+    for p in &closed {
+        assert_eq!(decide(&ip, p), Verdict::Block, "{}", p.path);
+    }
+
+    // R30: it goes with a blocked parent.
+    let mut parent = proc(r"C:\Users\u\Games\game.exe");
+    parent.pid = 30;
+    let mut child = coauth(user, true, "FileCoAuth.exe", false);
+    child.pid = 31;
+    child.ppid = 30;
+    assert_eq!(
+        decide_all(&ip, &[parent, child]),
+        vec![Verdict::Block, Verdict::Block]
+    );
+
+    // A block list that names it still closes it.
+    st.lists.push(block_list("sync", &[user]));
+    st.schedules.push(sched("s2", "sync", at(9, 0), at(12, 0)));
+    let ip = input(&st);
+    assert_eq!(
+        decide(&ip, &coauth(user, true, "FileCoAuth.exe", false)),
+        Verdict::Block
+    );
 }
