@@ -263,3 +263,10 @@ A review of the Windows service found five defects. Each fix has a test.
 - The store key is written to a temp file and renamed into place, like the state copies. Before, a power cut mid-write made the next start read the saved state as tampered and drop every list.
 - The watchdog starts the UI with the user's own environment, not SYSTEM's.
 - The pipe's stop watcher thread ends on every path. Before, a client that went away before the connect left one thread that woke every 15 ms for ever.
+
+## 22 Nov 2026: `lockdownctl settings` changes only the keys it names
+
+A live check on the owner's laptop ran `lockdownctl settings action=minimize`. The tool built the new settings from the defaults, so the owner's other switches were reset: Task Manager and Settings blocking came back on, the notices came back on, and the 24-hour clock went off. Windows Settings then closed during the next test block.
+
+- Decision: the tool reads the saved settings first and changes only the keys given. The old test asserted the default reset; it now asserts that untouched keys keep their saved values.
+- The tool can now also set `notify_app_blocked`, which it could not before.
