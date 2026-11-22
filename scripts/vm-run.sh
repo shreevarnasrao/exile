@@ -29,13 +29,22 @@ remote='set -u
 safe=$1; shift
 d=~/lockdown/$safe
 mkdir -p "$d"
+# Hold this folder lock for the whole run, so a parallel run on this VM that is short of disk
+# does not delete this folder mid-build.
+exec 9>"$d.lock"
+flock -n 9 || { echo "another gate for this branch runs on this VM" >&2; exit 75; }
 touch "$d"
 # Keep the VM clean by itself: drop branch checkouts unused for 2 days, and their bundles.
 find ~/lockdown -mindepth 1 -maxdepth 1 -type d ! -name bundles ! -name "$safe" -mtime +2 -exec rm -rf {} + 2>/dev/null
 find ~/lockdown/bundles -type f -mtime +2 -delete 2>/dev/null
 # Low disk (under 12 GiB free; one branch build needs about 8 GiB): drop every other branch checkout too; it is rebuilt on its next run.
 if [ "$(df -Pk ~ | tail -1 | tr -s " " | cut -d " " -f4)" -lt 12582912 ]; then
-  find ~/lockdown -mindepth 1 -maxdepth 1 -type d ! -name bundles ! -name "$safe" -exec rm -rf {} + 2>/dev/null
+  for x in ~/lockdown/*/; do
+    x=${x%/}; n=${x##*/}
+    [ "$n" = bundles ] || [ "$n" = "$safe" ] && continue
+    # A running gate holds the folder lock: keep it. Any idle folder goes.
+    flock -n "$x.lock" true 2>/dev/null && rm -rf "$x"
+  done
 fi
 cd "$d" || exit 70
 [ -d .git ] || git init -q .
