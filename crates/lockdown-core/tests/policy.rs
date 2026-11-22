@@ -1247,6 +1247,22 @@ fn allow_list_keeps_signed_onedrive_coauth() {
         vec![Verdict::Block, Verdict::Block]
     );
 
+    // Live bug (22 Nov 2026): OneDrive's sync service in the same version folder is not
+    // listed and closes; FileCoAuth.exe stays open all the same (no R30 folder tie).
+    let mut sync = proc(
+        r"C:\Users\u\AppData\Local\Microsoft\OneDrive\26.204.1019.0007\OneDrive.Sync.Service.exe",
+    );
+    sync.pid = 40;
+    sync.has_window = false;
+    sync.file_user_writable = true;
+    let mut helper = coauth(user, true, "FileCoAuth.exe", false);
+    helper.pid = 41;
+    helper.ppid = 1234;
+    assert_eq!(
+        decide_all(&ip, &[sync, helper]),
+        vec![Verdict::Block, Verdict::Allow]
+    );
+
     // A block list that names it still closes it.
     st.lists.push(block_list("sync", &[user]));
     st.schedules.push(sched("s2", "sync", at(9, 0), at(12, 0)));

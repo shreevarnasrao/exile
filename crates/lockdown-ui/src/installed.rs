@@ -335,6 +335,134 @@ pub fn lnk_target(b: &[u8], env: &dyn Fn(&str) -> Option<String>) -> Option<Stri
     }
 }
 
+/// The command-line arguments a shortcut passes to its target (its COMMAND_LINE_ARGUMENTS
+/// string), or `None` when it has none.
+pub fn lnk_args(b: &[u8]) -> Option<String> {
+    if u32_at(b, 0)? != 0x4C {
+        return None;
+    }
+    let flags = u32_at(b, 0x14)?;
+    let unicode = flags & 0x80 != 0;
+    let mut at = 0x4Cusize;
+    if flags & 0x1 != 0 {
+        at += 2 + u16_at(b, at)? as usize;
+    }
+    if flags & 0x2 != 0 {
+        at += u32_at(b, at)? as usize;
+    }
+    for bit in [0x4, 0x8, 0x10, 0x20] {
+        if flags & bit == 0 {
+            continue;
+        }
+        let n = u16_at(b, at)? as usize;
+        let len = if unicode { n * 2 } else { n };
+        if bit == 0x20 {
+            let raw = b.get(at + 2..at + 2 + len)?;
+            let text = if unicode {
+                let units: Vec<u16> = (0..raw.len() / 2)
+                    .map(|i| u16::from_le_bytes([raw[2 * i], raw[2 * i + 1]]))
+                    .collect();
+                String::from_utf16_lossy(&units)
+            } else {
+                raw.iter().map(|&c| c as char).collect()
+            };
+            return (!text.trim().is_empty()).then_some(text);
+        }
+        at += 2 + len;
+    }
+    None
+}
+
+/// Squirrel apps (Discord, Slack, GitHub Desktop): the Start menu shortcut starts
+/// `Update.exe --processStart "Discord.exe"`. This gives the file name it starts, or `None`.
+/// A name with a folder part is refused, so the result stays inside the app's own folder.
+pub fn squirrel_start_name(args: &str) -> Option<String> {
+    let mut words = args.split_whitespace();
+    while let Some(w) = words.next() {
+        let (flag, inline) = match w.split_once('=') {
+            Some((f, v)) => (f, Some(v.to_string())),
+            None => (w, None),
+        };
+        if !flag.eq_ignore_ascii_case("--processStart")
+            && !flag.eq_ignore_ascii_case("--processStartAndWait")
+        {
+            continue;
+        }
+        let raw = match inline {
+            Some(v) => v,
+            None => {
+                let first = words.next()?.to_string();
+                if first.starts_with('"') && !(first.len() > 1 && first.ends_with('"')) {
+                    // A quoted name with spaces: join words up to the closing quote.
+                    let mut joined = first;
+                    for more in words.by_ref() {
+                        joined.push(' ');
+                        joined.push_str(more);
+                        if more.ends_with('"') {
+                            break;
+                        }
+                    }
+                    joined
+                } else {
+                    first
+                }
+            }
+        };
+        let name = raw.trim_matches('"').trim().to_string();
+        let ok = name.to_lowercase().ends_with(".exe")
+            && !name.contains(['\\', '/'])
+            && name != ".."
+            && name.len() > 4;
+        return ok.then_some(name);
+    }
+    None
+}
+
+/// The version numbers of a Squirrel `app-1.0.9` folder name, for sorting; `None` when the
+/// name is not `app-` and numbers.
+fn squirrel_version(dir_name: &str) -> Option<Vec<u64>> {
+    let v = dir_name.strip_prefix("app-")?;
+    v.split(['.', '-'])
+        .map(|part| part.parse::<u64>().ok())
+        .collect()
+}
+
+/// The real program of a Squirrel app: `exe` (or, when `None`, the file named after the app's
+/// folder, such as `Discord\...\Discord.exe`) in the newest `app-<version>` folder next to
+/// `update_exe`. `None` when no such file exists. Squirrel moves the app to a new folder on
+/// each update, so the picker shows the current one.
+pub fn squirrel_app(update_exe: &Path, exe: Option<&str>) -> Option<PathBuf> {
+    let root = update_exe.parent()?;
+    let exe = match exe {
+        Some(e) => e.to_string(),
+        None => format!("{}.exe", root.file_name()?.to_str()?),
+    };
+    let mut versions: Vec<(Vec<u64>, PathBuf)> = std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| {
+            let v = squirrel_version(e.file_name().to_str()?)?;
+            Some((v, e.path()))
+        })
+        .collect();
+    versions.sort_by(|a, b| b.0.cmp(&a.0));
+    versions.into_iter().find_map(|(_, dir)| {
+        std::fs::read_dir(&dir).ok()?.flatten().find_map(|f| {
+            let name = f.file_name();
+            let name = name.to_str()?;
+            (name.eq_ignore_ascii_case(&exe) && f.path().is_file()).then(|| f.path())
+        })
+    })
+}
+
+/// True when `path` names a Squirrel `Update.exe` (any case).
+pub fn is_squirrel_update(path: &str) -> bool {
+    path.rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|f| f.eq_ignore_ascii_case("update.exe"))
+}
+
 /// `%NAME%` replaced by the value `env` gives (left as it is when unknown).
 pub fn expand_env(s: &str, env: &dyn Fn(&str) -> Option<String>) -> String {
     let mut out = String::new();
@@ -827,6 +955,17 @@ mod windows {
                     continue;
                 };
                 if let Some(target) = lnk_target(&bytes, &env) {
+                    // A Squirrel shortcut starts Update.exe, which starts the app: list the
+                    // app itself (its current `app-<version>` copy), or skip the shortcut.
+                    let target = if is_squirrel_update(&target) {
+                        let start = lnk_args(&bytes).and_then(|a| squirrel_start_name(&a));
+                        match squirrel_app(Path::new(&target), start.as_deref()) {
+                            Some(app) => app.to_string_lossy().into_owned(),
+                            None => continue,
+                        }
+                    } else {
+                        target
+                    };
                     // The Start menu shows the folder's localized name when desktop.ini has one.
                     let name = lnk
                         .parent()
@@ -948,7 +1087,19 @@ mod windows {
                 let Some(name) = value(&k, &sub, Some("DisplayName")) else {
                     continue;
                 };
-                if let Some(exe) = value(&k, &sub, Some("DisplayIcon")).and_then(|v| exe_of(&v)) {
+                let icon_exe = value(&k, &sub, Some("DisplayIcon"))
+                    .and_then(|v| exe_of(&v))
+                    .filter(|e| !is_squirrel_update(e));
+                // A Squirrel app's key names `app.ico` and `Update.exe --uninstall`: the
+                // program is in the newest `app-<version>` folder next to Update.exe.
+                let exe = icon_exe.or_else(|| {
+                    value(&k, &sub, Some("UninstallString"))
+                        .and_then(|v| exe_of(&v))
+                        .filter(|e| is_squirrel_update(e))
+                        .and_then(|u| squirrel_app(Path::new(&u), None))
+                        .map(|p| p.to_string_lossy().into_owned())
+                });
+                if let Some(exe) = exe {
                     found.push(FoundApp {
                         name,
                         path: exe,
@@ -1144,6 +1295,99 @@ mod tests {
         b.extend(info);
         b.extend([0u8; 4]);
         b
+    }
+
+    /// A shortcut's string data: the arguments (flag 0x20) in UTF-16 or single bytes.
+    fn with_args(mut b: Vec<u8>, args: &str, unicode: bool) -> Vec<u8> {
+        // Drop the 4-byte terminal block, add the arguments, put the block back.
+        b.truncate(b.len() - 4);
+        let mut flags = u32::from_le_bytes(b[0x14..0x18].try_into().unwrap()) | 0x20;
+        if !unicode {
+            flags &= !0x80;
+        }
+        b[0x14..0x18].copy_from_slice(&flags.to_le_bytes());
+        if unicode {
+            let units: Vec<u16> = args.encode_utf16().collect();
+            b.extend((units.len() as u16).to_le_bytes());
+            for u in units {
+                b.extend(u.to_le_bytes());
+            }
+        } else {
+            b.extend((args.len() as u16).to_le_bytes());
+            b.extend(args.bytes());
+        }
+        b.extend([0u8; 4]);
+        b
+    }
+
+    /// Squirrel apps (22 Nov 2026): the shortcut's arguments come back, with or without a
+    /// LinkInfo before them, and the target path still reads.
+    #[test]
+    fn lnk_arguments_read_after_the_link_info() {
+        let target = r"C:\Users\u\AppData\Local\Discord\Update.exe";
+        let args = r#"--processStart "Discord.exe""#;
+        let b = with_args(lnk_with_linkinfo(target, true), args, true);
+        assert_eq!(lnk_args(&b).as_deref(), Some(args));
+        assert_eq!(lnk_target(&b, &no_env).as_deref(), Some(target));
+        let b = with_args(lnk_with_linkinfo(target, false), args, false);
+        assert_eq!(lnk_args(&b).as_deref(), Some(args));
+        assert_eq!(lnk_args(&lnk_with_linkinfo(target, true)), None);
+        assert_eq!(lnk_args(b"not a shortcut"), None);
+    }
+
+    #[test]
+    fn squirrel_start_names() {
+        let n = |a: &str| squirrel_start_name(a);
+        assert_eq!(
+            n(r#"--processStart "Discord.exe""#).as_deref(),
+            Some("Discord.exe")
+        );
+        assert_eq!(n("--processStart slack.exe").as_deref(), Some("slack.exe"));
+        assert_eq!(
+            n(r#"--processStartAndWait "GitHub Desktop.exe" --process-start-args "x""#).as_deref(),
+            Some("GitHub Desktop.exe")
+        );
+        assert_eq!(n("--processStart=Teams.exe").as_deref(), Some("Teams.exe"));
+        // A folder part, no .exe, or no flag: refused.
+        assert_eq!(n(r#"--processStart "..\..\evil.exe""#), None);
+        assert_eq!(n("--processStart notes.txt"), None);
+        assert_eq!(n("--squirrel-firstrun"), None);
+        assert_eq!(n("--processStart"), None);
+    }
+
+    /// The newest `app-<version>` folder that holds the program wins (numbers, not text:
+    /// 1.0.10 is newer than 1.0.9); a newer folder without it, and other folders, are skipped.
+    #[test]
+    fn squirrel_app_is_the_newest_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Discord");
+        let mk = |dir: &str, file: &str| {
+            let d = root.join(dir);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(file), b"MZ").unwrap();
+        };
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("Update.exe"), b"MZ").unwrap();
+        mk("app-1.0.9", "Discord.exe");
+        mk("app-1.0.10", "Discord.exe");
+        mk("app-1.0.11", "Squirrel.exe");
+        mk("app-2.0.0-beta", "Discord.exe");
+        mk("packages", "Discord.exe");
+        let update = root.join("Update.exe");
+        let want = root.join("app-1.0.10").join("Discord.exe");
+        assert_eq!(
+            squirrel_app(&update, Some("Discord.exe")),
+            Some(want.clone())
+        );
+        assert_eq!(
+            squirrel_app(&update, Some("discord.EXE")),
+            Some(want.clone())
+        );
+        // No name: the file named after the app's folder.
+        assert_eq!(squirrel_app(&update, None), Some(want));
+        assert_eq!(squirrel_app(&update, Some("Other.exe")), None);
+        assert!(is_squirrel_update(r"C:\x\Discord\Update.exe"));
+        assert!(!is_squirrel_update(r"C:\x\Discord\Updater.exe"));
     }
 
     #[test]

@@ -237,9 +237,13 @@ pub fn decide_all(input: &PolicyInput, procs: &[ProcessInfo]) -> Vec<Verdict> {
             if *d != Decision::Background && !freed_child {
                 continue;
             }
-            let in_blocked_folder = blocked_folders
-                .iter()
-                .any(|f| under_folder(&p.path, f, input));
+            // R1 addendum (22 Nov 2026): OneDrive's signed FileCoAuth.exe shares its version
+            // folder with OneDrive's other programs, which an allow list closes; the folder
+            // tie would close it with them. Only a blocked parent closes it.
+            let in_blocked_folder = !is_onedrive_coauth(p, input.os, input.windows_dir)
+                && blocked_folders
+                    .iter()
+                    .any(|f| under_folder(&p.path, f, input));
             let blocked_parent = !freed_child && p.ppid != p.pid && blocked_pids.contains(&p.ppid);
             if in_blocked_folder || blocked_parent {
                 *d = Decision::Block;

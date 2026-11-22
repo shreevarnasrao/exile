@@ -250,7 +250,7 @@ The red-team review of the New block page, the Lists page and the Add apps picke
 - The Add apps picker keeps a second program file that shares a display name (one row per file), told apart by the path on the row (R42 addendum).
 - An end not after the start shows its message at once and never opens the "This cannot be undone." confirm (R19 addendum).
 
-Finding 6 (Squirrel `--processStart` shortcuts missing from the scan) was not part of this task and stays open.
+Finding 6 (Squirrel `--processStart` shortcuts missing from the scan) was not part of this task; it is fixed by the entry "Squirrel apps show in the picker" below.
 
 ## 22 Nov 2026: the Windows service keeps running and keeps quiet (R14, R33, R35, R36 addenda)
 
@@ -293,3 +293,10 @@ The owner chose to keep FileCoAuth.exe open during allow blocks. It has no windo
 - Cost: the service reads one signature per FileCoAuth.exe process (the file is user-writable, so each new process is checked again). No other file is checked. No revocation and no network fetch, so a snapshot never waits on the network.
 - Known limit: a revoked Microsoft certificate is not seen, because revocation is not checked.
 - What changes if we choose otherwise: with the path alone, anyone can bypass an allow list with a renamed copy. With no exception, FileCoAuth.exe keeps closing about twice a second.
+## 22 Nov 2026: Squirrel apps show in the picker
+
+- Problem: Discord, Slack, GitHub Desktop and other Squirrel apps were missing from Add apps. Their shortcut points to `Update.exe` (dropped as an updater), and their Uninstall key names `app.ico`, not a program.
+- Decision: the picker reads the shortcut's `--processStart <name>.exe` argument (or, from the Uninstall key, the file named after the app's folder) and lists that file from the newest `app-<version>` folder next to `Update.exe`. A name with a folder part is refused, so the result stays inside the app's folder.
+- Cost: after a Squirrel update the app runs from a new folder, so its list entry stops matching until the user adds it again. This is the same rule as for every user-writable app (R43): a path plus a hash, failing closed. The service and the matching rules do not change.
+- What changes if we choose otherwise: listing `Update.exe` would add a program that never runs as the app, so the entry would never match. Leaving it as before hides these apps from the picker.
+- Live bug (22 Nov 2026, 13:49 IST, Test mode on the laptop): FileCoAuth.exe still closed. OneDrive.Sync.Service.exe in the same version folder is not listed, so it closed, and the R30 folder tie ("a background part in a blocked app's folder goes with it") closed FileCoAuth.exe too. The platform fields were right (signed, no window, read as the user and as SYSTEM). Decision: the folder tie does not apply to the signed FileCoAuth.exe; a blocked parent still closes it. OneDrive's sync service still closes under an allow list, as before.
