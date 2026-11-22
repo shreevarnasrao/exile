@@ -37,6 +37,8 @@ The user can add an app from a list of apps opened in the last session.
 
 Test: `r03_add_recent_app`.
 
+Addendum (22 Nov 2026): one file joins a list once. Adding by path (R4) and adding a recent app skip a file the list already holds, with the same case-insensitive compare the picker uses (R43), and say "That app is already on the list" instead. Remove still takes every same-path copy an imported list may hold. Test: `ux_one_file_joins_the_list_once`.
+
 ### R4 Pick an exe
 
 On Windows the user can browse to an `.exe`. On Linux the user can browse to an executable file.
@@ -121,11 +123,17 @@ The user can save any number of lists. Each list has a name. Example names: Codi
 
 Test: `r15_named_lists`.
 
+Addendum (22 Nov 2026): the Delete button of one list waits only when that list is used by a running or scheduled block — the service's own rule (`list_in_use`) — not while any block on another list runs.
+
 ### R16 Schedule fields
 
 A schedule has a list, a start date and time, an end date and time, and an optional repeat. The length may be minutes or months. The repeat is daily, or a set of weekdays.
 
 Test: `r16_schedule_fields`.
+
+Addendum (22 Nov 2026): the service refuses a weekday outside 0 (Monday) to 6 (Sunday), a one-time block longer than one year, an intention over 80 characters (R53), and a schedule id that is empty or over 64 characters. The window never sends these; the service checks them for any caller. Test: `add_schedule_bounds_and_protection`.
+
+Addendum (22 Nov 2026): every schedule id is unique — the start, the list, and a counter when both repeat. Two schedules that share one start save both (R17). The Schedules form's own list pick reaches the view-model at once, so the 2-second poll writes the same list back and Save blocks the picked list; a stale pick clamps to the last list like the Lists and Start picks. Tests: `ux_two_schedules_of_one_start_save_both`, `ux_the_schedules_list_pick_stays_over_polls`.
 
 ### R17 Overlap
 
@@ -141,11 +149,17 @@ Test: `r18_saved_schedule_is_fixed`.
 
 Addendum (21 Nov 2026, owner's choice: stricter edits only): a one-time block with an end time may still be made stricter, while it runs or before it starts. It may end later, and a block that has not started may start now. The Status page offers "+15 min" and "+1 hour" on the running block, "+15 min" on the other active blocks, and "Start now" and "+15 min" on each scheduled block, each after the R19 confirm. A repeating block, a test block and a block until restart cannot be changed. A block lasts at most one year. Tests: `r18_running_block_can_end_later`, `r18_scheduled_block_can_start_now_and_end_later`, `r18_tighten_refuses_what_it_cannot_do`.
 
+Addendum (22 Nov 2026): the Status caption under the Scheduled rows shows only when a listed row carries its Start now and +15 min buttons (a one-time block with an end time), and its words name those rows. Repeating and until-restart rows sit in the same list with no buttons and get no promise. Test: `scheduled_caption_shows_only_when_a_row_can_change`.
+
+Addendum (22 Nov 2026): the service drops a schedule from the saved state one day after it has ended (a cancelled one, one day after its start). An ended schedule can never enforce again, so this changes no block. It keeps the saved state and each status reply small. Nothing is dropped while trusted time is unknown or the state is tampered (R35). Tests: `r18_prunable_only_a_day_after_the_end`, `ended_schedules_leave_the_state_after_a_day`.
+
 ### R19 Confirm
 
 Before a save that cannot be undone, the UI shows the words "this cannot be undone" and waits for a second confirm.
 
 Test: `r19_confirm_before_save`.
+
+Addendum (22 Nov 2026): the confirm never opens over a save the core would refuse. When the end is not after the start (new block: an "Ends at" in the past; Schedules: an end before its start), the UI shows "The end is not after the start. Pick a later end time." at once and sends nothing. Test: `ux_a_past_end_never_opens_the_confirm`.
 
 ### R20 Stricter only
 
@@ -174,7 +188,11 @@ While any block is active or scheduled, these actions fail:
 
 Test: `r22_locked_actions_fail`.
 
+Addendum (22 Nov 2026): the Settings page banner says a change that makes Lockdown weaker is refused until every block ends. Nothing waits and nothing is applied later.
+
 ## Time
+
+Addendum (22 Nov 2026): saving a real block (a schedule or Start now, not a test) turns protection on. A block with protection off would lock the machine and close nothing. Test: `add_schedule_bounds_and_protection`.
 
 ### R23 Trusted time
 
@@ -229,6 +247,8 @@ Chrome is blocked in every list until the user adds that exact install from the 
 
 Test: `r28_chrome_blocked_by_default`.
 
+Addendum (22 Nov 2026): the window disables the Chrome path, Browse and Allow controls while any block may enforce, test blocks included — the service refuses AllowChrome then with the same words — and the Settings banner says so. With no trusted time the answer fails closed. Test: `r28_chrome_allow_is_refused_while_a_test_runs`.
+
 ### R29 Chrome copies
 
 These are blocked even when Chrome is not on a list: `chrome.exe`, a renamed copy, a portable copy, and Chrome started by another app to open a link.
@@ -241,11 +261,15 @@ Lockdown treats helper processes as the same app as the parent when they share t
 
 Test: `r30_multiprocess_and_no_window`.
 
+Addendum (22 Nov 2026): on Windows, a windowless process that an allowed app started (the R1 allow-list rule for children) is still blocked when it runs from the install folder of an app the block closes, or below it. Test: `freed_child_in_a_blocked_apps_folder_still_closes`.
+
 ### R31 Test mode
 
 Test mode lasts 5 to 10 minutes. The user can cancel it at any time. It ends by itself at the deadline. Cancel is refused for a normal block.
 
 Test: `r31_test_mode_cancel`.
+
+Addendum (22 Nov 2026): the End test button is on the Status hero and on every running test row under "Also active", and each ends exactly that test, so a test can always be cancelled while a real block leads Status. Tests: `r31_end_test_reads_its_row_beside_a_real_block`, `ux_end_test_cancels_running_tests_only`.
 
 ### R32 Frozen allowed app
 
@@ -318,6 +342,8 @@ These lines come from the owner's prompt and were missing from the first freeze.
 The window has the tabs Settings, Lists, Duration, Breaks, and Start, in that order, as in Micromanager. A Status tab shows what is active now and what is scheduled. A Schedules tab lists saved schedules. Duration, Breaks and Start show together on one New block page, as Micromanager shows them on one screen (owner, 20 Nov 2026); the window opens there. Add apps lists the apps installed on the computer, with a search and a tick per app.
 
 Test: `r42_ui_tabs`.
+
+Addendum (22 Nov 2026): the Add apps picker shows one row per program file. Two programs that share a display name — a desktop install and its Store package, say — both stay, told apart by the path each row shows; no row hides behind another's name. Tests: `the_picker_keeps_same_name_apps_of_different_files`, `tidy_keeps_one_row_per_file_two_rows_for_two_files_of_one_name`.
 
 ### R43 App matching
 
@@ -448,6 +474,10 @@ Test: `focus_again_repeats_the_last_block_after_the_confirm`.
 Before Start, the page shows the end time big, the list, what else a block blocks (Chrome, Task Manager, the Settings app, from the settings), and for an allow list "Every other app closes" with the names of the open apps that will close. The confirm shows the same lines. A quick end time (12 PM, 5 PM, 9 PM, Tomorrow 9 AM) and a date and a time picker replace the typed date and time fields.
 
 Tests: `focus_start_summary_names_what_else_closes`, `focus_quick_end_times_and_pickers`.
+
+Addendum (22 Nov 2026): the confirm's also-blocked and will-close lines describe the schedule the pending change touches, never the New block page's picked list: "Start now" on a scheduled block names what THAT block's own list would close, and "+15 min" or "+1 hour" on a running block names nothing, because nothing new closes. Test: `r55_confirm_quotes_the_changed_schedule_not_the_pick_list`.
+
+Addendum (22 Nov 2026): the open apps come from the ApplicationFrameHost-aware desktop window pids (`desktop_window_pids`, the set the service's own window rule uses), so an open Store (UWP) app is named too: its window belongs to ApplicationFrameHost, and the app inside the frame counts. Tests: `running_names_store_apps_the_frame_host_holds`, `running_rows` over `desktop_window_pids` (`ci-windows`).
 
 ### R56 Focus numbers
 

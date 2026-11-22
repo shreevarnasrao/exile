@@ -199,6 +199,47 @@ Red-team findings: any local program could send the service an empty window repo
 - Decision: a 30 s start grace. In it, a session with no report yet counts only its protected-folder processes as windowless. Trade-off: for at most 30 s after a service start (boot, install, update, crash restart), a windowed app in a protected folder that the allow list does not name can stay open. The watchdog now starts the desktop part at once, so the first report normally comes in 1 to 3 s and ends the grace early. A user cannot restart the service during a block (R22, R36). What changes if we choose otherwise: without the grace, every start closes Defender helpers, WebView2 and similar helpers until the first report.
 - Decision: process paths are expanded with `GetLongPathNameW` (only a path with a `~` needs it). `GetFinalPathNameByHandleW` is not used: it opens the file by path at snapshot time, and a user can point a junction somewhere else after the program started, so a blocked program could look like an allowed one. A short name always names the same entry in the same folder.
 - With both: the minimize queue keeps each pid's session, and a report hands over only the pids of its own session. A minimize goes to the desktop part only while the pid's own session has a fresh report; otherwise the app closes.
+## 22 Nov 2026: the Status and Settings words say what the buttons really do
+
+A red-team review of the Status, Schedules and Settings pages found five places where a button was missing or the text promised something else (findings 1, 2, 3, 6, 7 of the hunt).
+
+- Decision: every running test row under "Also active" carries its own End test, and each End test ends exactly that test (R31). A test can now always be cancelled while a real block leads Status.
+- The confirm of "+15 min", "+1 hour" and "Start now" reads the list of the schedule being changed, not the New block page's picked list, and a stretch of a running block names no app that would close (R55).
+- The Chrome path, Browse and Allow controls stay disabled while any block may enforce, test blocks included, with a banner that says why (R28). With no trusted time the answer fails closed.
+- The caption under the Scheduled rows shows only when a listed row can truly be changed (R18).
+- The Settings banner says weaker changes are refused until every block ends; nothing waits and nothing is applied later (R22).
+
+What changes if we choose otherwise: the old words told the user a queued change would come (it never would), the test cancel path vanished whenever a real block held, and the service had to answer each click that the window offered.
+## 22 Nov 2026: red-team fixes in the core rules
+
+A read-only red team of the lock rules found no change that ends a block early. It found these gaps, now closed:
+
+- A weekday 7 was saved. It never matches a day, so the repeat never enforced and counted as ended at once. Weekdays are now 0 to 6.
+- AddSchedule had no one-year cap; Start now and the tighten change did. A longer block then refused even "+15 min". All three now share the cap.
+- The 80-character intention (R53) and the schedule id had no length check in the service.
+- With protection off (allowed while nothing is locked), a new block locked the machine and closed nothing. Decision: saving a real block turns protection on. The other choice, refusing the block, would leave the owner with an error and no block; turning it on is the stricter result the owner asked for.
+- The allow-list rule for the windowless children of an allowed app ran before the R30 folder tie, so a game's windowless helper started from cmd stayed open while the game closed. The folder tie now also applies to those children.
+## 22 Nov 2026: ended schedules leave the saved state (R18 addendum)
+
+The owner's laptop held 17 schedules that had ended, some pointing at lists already deleted. Nothing ever removed them, so the saved state and every status reply grew with each block and each self-check.
+
+- Decision: the service drops a schedule one day after it ended. A cancelled schedule goes one day after its start.
+- Why a day: the window's notices and the Status page read only blocks that are running or still to come, so a day keeps a margin and no user-facing state changes.
+- An ended schedule cannot enforce again (R18), so dropping it cannot loosen a block.
+- Not while trusted time is unknown, and not while the state is tampered (R35): there the lock depends on the schedules that are present.
+## 22 Nov 2026: the ui-lists review fixes (findings 1, 2, 3, 4, 5, 7, 8)
+
+The red-team review of the New block page, the Lists page and the Add apps picker found seven real flaws. All are fixed on their own rules' addenda in `docs/SPEC.md`.
+
+- The Schedules form's list picker now reaches the view-model, so the 2-second poll does not reset it and Save schedules the picked list (R16 addendum).
+- Schedule ids hold the start, the list and a counter, so two schedules at one start save both (R16, R17).
+- One file joins a list once: add by path, add from recent apps and the picker all dedupe with the same case-insensitive compare, and Remove takes every same-path copy (R3 addendum).
+- The "will close" line of Start and the confirm counts open Store (UWP) apps, through the ApplicationFrameHost-aware `desktop_window_pids` the service itself uses (R55 addendum).
+- The Delete button of one list waits only while that list is used by a running or scheduled block, exactly the service rule; other lists stay deletable (R15 addendum).
+- The Add apps picker keeps a second program file that shares a display name (one row per file), told apart by the path on the row (R42 addendum).
+- An end not after the start shows its message at once and never opens the "This cannot be undone." confirm (R19 addendum).
+
+Finding 6 (Squirrel `--processStart` shortcuts missing from the scan) was not part of this task and stays open.
 
 ## 22 Nov 2026: the Windows service keeps running and keeps quiet (R14, R33, R35, R36 addenda)
 
