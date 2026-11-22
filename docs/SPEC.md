@@ -349,6 +349,8 @@ Test: `r42_ui_tabs`.
 
 Addendum (22 Nov 2026): the Add apps picker shows one row per program file. Two programs that share a display name — a desktop install and its Store package, say — both stay, told apart by the path each row shows; no row hides behind another's name. Tests: `the_picker_keeps_same_name_apps_of_different_files`, `tidy_keeps_one_row_per_file_two_rows_for_two_files_of_one_name`.
 
+Addendum (22 Nov 2026, Squirrel apps): apps that the Squirrel installer puts in the user's AppData (Discord, Slack, GitHub Desktop) show in the picker as their real program. Their Start menu shortcut starts `Update.exe --processStart <app>.exe`, and their Uninstall key names `Update.exe --uninstall`. The picker lists `<app>.exe` from the newest `app-<version>` folder next to `Update.exe` (newest by version numbers). `Update.exe` itself never shows. When Squirrel updates the app, it moves to a new folder: the list entry then no longer matches, as for any user-writable app (R43), and the user adds the app again. Tests: `lnk_arguments_read_after_the_link_info`, `squirrel_start_names`, `squirrel_app_is_the_newest_copy`.
+
 Addendum (22 Nov 2026, later): one program found under one name and one file name in a folder and a folder inside it (Edge's versioned `msedge.exe` copy) gives one row, the shorter path. A second install elsewhere (a Store copy and a desktop copy) keeps its own row. Copies under `C:\Windows\Installer` are never shown. Test: `tidy_keeps_one_row_for_one_program_in_two_folders`.
 
 ### R43 App matching
