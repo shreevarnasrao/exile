@@ -548,9 +548,15 @@ impl AppVM {
     /// What else the block stops, from the settings: `Also blocked: Chrome, Settings, Task
     /// Manager.` for a block list, `Every other app closes.` for an allow list.
     pub fn also_blocked_line(&self) -> String {
-        let Some(l) = self.state.lists.get(self.start_index) else {
-            return String::new();
-        };
+        match self.state.lists.get(self.start_index) {
+            Some(l) => self.also_blocked_of(l),
+            None => String::new(),
+        }
+    }
+
+    /// [`also_blocked_line`] for a given list: the confirm of a change on another
+    /// schedule quotes the changed schedule's list (R19, R55).
+    pub(crate) fn also_blocked_of(&self, l: &AppList) -> String {
         let set = &self.state.settings;
         let chrome_free = !set.chrome_allowed.is_empty();
         if l.kind == ListKind::Allow {
@@ -582,6 +588,15 @@ impl AppVM {
     /// on an allow list, or the open apps on a block list. Lockdown and the desktop shell
     /// are never named.
     pub fn will_close(&self) -> Vec<String> {
+        match self.state.lists.get(self.start_index) {
+            Some(l) => self.will_close_of(l),
+            None => Vec::new(),
+        }
+    }
+
+    /// [`will_close`] on a given list: the confirm of a change on another schedule quotes
+    /// the changed schedule's list (R19, R55).
+    pub(crate) fn will_close_of(&self, l: &AppList) -> Vec<String> {
         #[cfg(windows)]
         let (os, windows_dir) = (
             Os::Windows,
@@ -589,16 +604,22 @@ impl AppVM {
         );
         #[cfg(not(windows))]
         let (os, windows_dir) = (Os::Linux, DEFAULT_WINDOWS_DIR.to_string());
-        self.will_close_on(os, &windows_dir)
+        self.will_close_of_os(l, os, &windows_dir)
     }
 
-    /// [`will_close`] for `os`. Under an allow list an app that is not on it closes only when
-    /// the service's own rules close it too, so the essential Windows tools, the system
-    /// processes, and Task Manager and Settings with their switches off are not named.
+    /// [`will_close`] for `os`, for the tests to freeze the OS an allow list is judged on.
+    /// Under an allow list an app that is not on it closes only when the service's own rules
+    /// close it too, so the essential Windows tools, the system processes, and Task Manager
+    /// and Settings with their switches off are not named.
+    #[cfg(test)]
     fn will_close_on(&self, os: Os, windows_dir: &str) -> Vec<String> {
-        let Some(l) = self.state.lists.get(self.start_index) else {
-            return Vec::new();
-        };
+        match self.state.lists.get(self.start_index) {
+            Some(l) => self.will_close_of_os(l, os, windows_dir),
+            None => Vec::new(),
+        }
+    }
+
+    fn will_close_of_os(&self, l: &AppList, os: Os, windows_dir: &str) -> Vec<String> {
         // The block as the service would judge it: this list alone, enforcing now.
         let mut judged = self.state.clone();
         judged.lists = vec![l.clone()];
@@ -682,7 +703,12 @@ impl AppVM {
 
     /// `Open now and will close: Spotify, Discord. Save your work first.`, or nothing.
     pub fn will_close_line(&self) -> String {
-        let apps = self.will_close();
+        Self::close_line_of(self.will_close())
+    }
+
+    /// The same line from the closed app names: the confirm of a change on another
+    /// schedule builds it from that schedule's list (R19, R55).
+    pub(crate) fn close_line_of(apps: Vec<String>) -> String {
         if apps.is_empty() {
             return String::new();
         }

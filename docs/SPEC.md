@@ -141,6 +141,8 @@ Test: `r18_saved_schedule_is_fixed`.
 
 Addendum (21 Nov 2026, owner's choice: stricter edits only): a one-time block with an end time may still be made stricter, while it runs or before it starts. It may end later, and a block that has not started may start now. The Status page offers "+15 min" and "+1 hour" on the running block, "+15 min" on the other active blocks, and "Start now" and "+15 min" on each scheduled block, each after the R19 confirm. A repeating block, a test block and a block until restart cannot be changed. A block lasts at most one year. Tests: `r18_running_block_can_end_later`, `r18_scheduled_block_can_start_now_and_end_later`, `r18_tighten_refuses_what_it_cannot_do`.
 
+Addendum (22 Nov 2026): the Status caption under the Scheduled rows shows only when a listed row carries its Start now and +15 min buttons (a one-time block with an end time), and its words name those rows. Repeating and until-restart rows sit in the same list with no buttons and get no promise. Test: `scheduled_caption_shows_only_when_a_row_can_change`.
+
 ### R19 Confirm
 
 Before a save that cannot be undone, the UI shows the words "this cannot be undone" and waits for a second confirm.
@@ -173,6 +175,8 @@ While any block is active or scheduled, these actions fail:
 - loosen a setting
 
 Test: `r22_locked_actions_fail`.
+
+Addendum (22 Nov 2026): the Settings page banner says a change that makes Lockdown weaker is refused until every block ends. Nothing waits and nothing is applied later.
 
 ## Time
 
@@ -229,6 +233,8 @@ Chrome is blocked in every list until the user adds that exact install from the 
 
 Test: `r28_chrome_blocked_by_default`.
 
+Addendum (22 Nov 2026): the window disables the Chrome path, Browse and Allow controls while any block may enforce, test blocks included — the service refuses AllowChrome then with the same words — and the Settings banner says so. With no trusted time the answer fails closed. Test: `r28_chrome_allow_is_refused_while_a_test_runs`.
+
 ### R29 Chrome copies
 
 These are blocked even when Chrome is not on a list: `chrome.exe`, a renamed copy, a portable copy, and Chrome started by another app to open a link.
@@ -246,6 +252,8 @@ Test: `r30_multiprocess_and_no_window`.
 Test mode lasts 5 to 10 minutes. The user can cancel it at any time. It ends by itself at the deadline. Cancel is refused for a normal block.
 
 Test: `r31_test_mode_cancel`.
+
+Addendum (22 Nov 2026): the End test button is on the Status hero and on every running test row under "Also active", and each ends exactly that test, so a test can always be cancelled while a real block leads Status. Tests: `r31_end_test_reads_its_row_beside_a_real_block`, `ux_end_test_cancels_running_tests_only`.
 
 ### R32 Frozen allowed app
 
@@ -448,6 +456,8 @@ Test: `focus_again_repeats_the_last_block_after_the_confirm`.
 Before Start, the page shows the end time big, the list, what else a block blocks (Chrome, Task Manager, the Settings app, from the settings), and for an allow list "Every other app closes" with the names of the open apps that will close. The confirm shows the same lines. A quick end time (12 PM, 5 PM, 9 PM, Tomorrow 9 AM) and a date and a time picker replace the typed date and time fields.
 
 Tests: `focus_start_summary_names_what_else_closes`, `focus_quick_end_times_and_pickers`.
+
+Addendum (22 Nov 2026): the confirm's also-blocked and will-close lines describe the schedule the pending change touches, never the New block page's picked list: "Start now" on a scheduled block names what THAT block's own list would close, and "+15 min" or "+1 hour" on a running block names nothing, because nothing new closes. Test: `r55_confirm_quotes_the_changed_schedule_not_the_pick_list`.
 
 ### R56 Focus numbers
 
