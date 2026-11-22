@@ -103,6 +103,8 @@ Addendum (22 Nov 2026): on Windows the service runs in session 0 and cannot see 
 
 On Linux the service still uses the platform minimize call. Tests: `r12_minimize_goes_through_the_desktop_part_on_windows`, `r12_window_report_answers_the_pids_to_minimize`.
 
+Addendum (22 Nov 2026, new-app grace): with the Minimize action on Windows, a blocked app that has just started is not closed only because its window is not in the window report yet. An app shows its window a moment after its process starts, and the desktop part reports about every second. So a blocked process with no window that the service first saw less than 3 seconds ago is left alone for that tick. When a report shows its window, it is minimized as above. When it still has no window after 3 seconds, Lockdown closes it (fail closed). The Close action and Linux close at once, as before. The policy does not change. Test: `r12_new_app_waits_for_its_window_before_close`.
+
 ### R13 24-hour clock
 
 The user can show times as 24-hour times. The stored instant does not change.
@@ -344,6 +346,8 @@ The window has the tabs Settings, Lists, Duration, Breaks, and Start, in that or
 Test: `r42_ui_tabs`.
 
 Addendum (22 Nov 2026): the Add apps picker shows one row per program file. Two programs that share a display name — a desktop install and its Store package, say — both stay, told apart by the path each row shows; no row hides behind another's name. Tests: `the_picker_keeps_same_name_apps_of_different_files`, `tidy_keeps_one_row_per_file_two_rows_for_two_files_of_one_name`.
+
+Addendum (22 Nov 2026, later): one program found under one name and one file name in a folder and a folder inside it (Edge's versioned `msedge.exe` copy) gives one row, the shorter path. A second install elsewhere (a Store copy and a desktop copy) keeps its own row. Copies under `C:\Windows\Installer` are never shown. Test: `tidy_keeps_one_row_for_one_program_in_two_folders`.
 
 ### R43 App matching
 

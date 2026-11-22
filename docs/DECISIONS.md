@@ -270,3 +270,17 @@ A live check on the owner's laptop ran `lockdownctl settings action=minimize`. T
 
 - Decision: the tool reads the saved settings first and changes only the keys given. The old test asserted the default reset; it now asserts that untouched keys keep their saved values.
 - The tool can now also set `notify_app_blocked`, which it could not before.
+## 22 Nov 2026: the picker's same-name rule, narrowed
+
+After the earlier fix (one row per program file), the laptop's picker showed "Microsoft Edge" and "Freedom" twice: a versioned copy of `msedge.exe`, and a copy of `FreedomBlocker.exe` that Windows Installer keeps for a shortcut icon. The owner has asked before for no duplicate rows.
+
+- Decision: one display name plus one file name, where one copy sits in a folder inside the other's folder, is one row, and the shorter path wins. A Store copy and a desktop copy of one app are two installs and keep two rows. Two different programs under one name ("Photos" as `Photos.exe` and as OneDrive's `OneDrive.App.exe`) still show twice, each with its folder.
+- `C:\Windows\Installer` paths are junk.
+## 22 Nov 2026: a new app gets 3 seconds to show its window under Minimize (R12 addendum)
+
+- Live bug at 06:23 IST on the laptop: with the Minimize action, an app opened during a block was closed in the same second instead of minimized.
+- Cause: the process starts before its window, and the desktop part reports windows about every second. The engine saw a blocked process with no window and applied R12's "no window: close".
+- Decision: with the Minimize action and window reports on, a blocked process with no window that the engine first saw less than 3 seconds ago waits. It is minimized when its window shows in a report, and closed when it still has none after 3 seconds.
+- Why 3 seconds: two to three reports pass, which covers a normal app start. It is under the 5-second report age, so a stopped reporter still fails closed.
+- Cost: a blocked app with no window can run up to 3 seconds before it closes, once per new process. The Close action and Linux are unchanged.
+- What changes if we choose otherwise: without the grace, Minimize closes every app the user opens during the block.

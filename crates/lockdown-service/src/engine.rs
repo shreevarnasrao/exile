@@ -14,7 +14,8 @@ use lockdown_core::ipc;
 use lockdown_core::lock;
 use lockdown_core::matching::path_eq;
 use lockdown_core::model::{
-    AppEntry, EndRule, ListKind, Millis, Os, ProcessInfo, Schedule, State, SESSION_UNKNOWN,
+    AppEntry, BlockAction, EndRule, ListKind, Millis, Os, ProcessInfo, Schedule, State,
+    SESSION_UNKNOWN,
 };
 use lockdown_core::policy::{enforcing_lists, PolicyInput};
 use lockdown_core::schedule;
@@ -58,6 +59,17 @@ pub const MINIMIZE_HANDOFF_MS: i64 = 3_000;
 const _: () = assert!(
     MINIMIZE_HANDOFF_MS < WINDOW_REPORT_MAX_AGE_MS,
     "a minimize nobody picks up must close before the window report goes stale"
+);
+/// R12 addendum (22 Nov 2026, new-app grace): with the Minimize setting and window reports on,
+/// a blocked process the engine first saw less than this long ago and that has no window in
+/// the report yet is left alone for now. A just-started app shows its window a moment after
+/// its process starts, and the desktop part reports about every second; without the grace
+/// every app opened during a Minimize block was closed at once. After the grace a process
+/// that still has no window closes (fail closed).
+pub const NEW_APP_WINDOW_GRACE_MS: i64 = 3_000;
+const _: () = assert!(
+    NEW_APP_WINDOW_GRACE_MS < WINDOW_REPORT_MAX_AGE_MS,
+    "a new app with no window must close before a report could go stale"
 );
 /// R38: a schedule that starts within this horizon keeps the snapshot on every tick, so a block
 /// that starts is enforced on the first tick after it (R12: kill within 1 s). RT7L-04: the
@@ -198,6 +210,10 @@ pub struct Engine<P: Platform> {
     minimize_queue: BTreeMap<u32, (i64, u32)>,
     /// The pids the desktop part could not minimize (no window it could find). They close.
     minimize_refused: BTreeSet<u32>,
+    /// R12 addendum (22 Nov 2026, new-app grace): the monotonic time each pid of the
+    /// snapshots was first seen, while window reports are on. A pid that leaves the snapshot
+    /// leaves the map, so it holds at most one entry per running process.
+    first_seen: BTreeMap<u32, i64>,
     /// R47: the dev-only fixture scope. From `dev_scope_from_env`, settable by tests.
     #[cfg(feature = "dev-escape")]
     scope: Option<String>,
@@ -249,6 +265,7 @@ impl<P: Platform> Engine<P> {
             window_reports: BTreeMap::new(),
             minimize_queue: BTreeMap::new(),
             minimize_refused: BTreeSet::new(),
+            first_seen: BTreeMap::new(),
             scope: dev_scope_from_env(),
         };
         #[cfg(not(feature = "dev-escape"))]
@@ -278,6 +295,7 @@ impl<P: Platform> Engine<P> {
             window_reports: BTreeMap::new(),
             minimize_queue: BTreeMap::new(),
             minimize_refused: BTreeSet::new(),
+            first_seen: BTreeMap::new(),
         };
         engine
     }
@@ -528,6 +546,35 @@ impl<P: Platform> Engine<P> {
         self.platform.kill(pid)
     }
 
+    /// Keep the first-seen time of each pid in `procs` (window reports on only); pids that
+    /// are gone are dropped, so a reused pid starts over.
+    fn note_first_seen(&mut self, procs: &[ProcessInfo], mono: i64) {
+        if !self.window_reports_on {
+            return;
+        }
+        let live: BTreeSet<u32> = procs.iter().map(|p| p.pid).collect();
+        self.first_seen.retain(|pid, _| live.contains(pid));
+        for pid in live {
+            self.first_seen.entry(pid).or_insert(mono);
+        }
+    }
+
+    /// R12 addendum (22 Nov 2026, new-app grace): true when the close of `pid` waits this
+    /// tick: the setting is Minimize, window reports are on, the report shows no window for
+    /// it yet, and the engine first saw it less than [`NEW_APP_WINDOW_GRACE_MS`] ago. The
+    /// Close setting and Linux (no reports) close at once as before.
+    fn window_may_still_come(&self, pid: u32, procs: &[ProcessInfo], mono: i64) -> bool {
+        if !self.window_reports_on || self.state.settings.action != BlockAction::Minimize {
+            return false;
+        }
+        let windowless = procs.iter().any(|p| p.pid == pid && !p.has_window);
+        let new = self
+            .first_seen
+            .get(&pid)
+            .is_some_and(|at| mono >= *at && mono - *at < NEW_APP_WINDOW_GRACE_MS);
+        windowless && new
+    }
+
     /// The first half of a tick: `Some` when this tick needs a process snapshot, with the
     /// arg-file settings it must be taken with; `None` while idle inside the 5 s idle cadence
     /// (R38). The caller takes the snapshot with no engine lock held, so a pipe request never
@@ -595,6 +642,7 @@ impl<P: Platform> Engine<P> {
             Some(mut procs) => {
                 self.apply_scope(&mut procs);
                 self.apply_window_report(&mut procs, mono);
+                self.note_first_seen(&procs, mono);
                 self.last_snapshot_mono = mono;
                 procs
             }
@@ -618,6 +666,9 @@ impl<P: Platform> Engine<P> {
                             .find(|p| p.pid == *pid)
                             .map_or(SESSION_UNKNOWN, |p| p.session);
                         self.minimize_or_close(*pid, session, mono)
+                    }
+                    Action::Kill(pid) if self.window_may_still_come(*pid, &procs, mono) => {
+                        continue;
                     }
                     Action::Kill(pid) => self.platform.kill(*pid),
                 };
@@ -1357,7 +1408,6 @@ pub(crate) mod testutil {
 mod tests {
     use super::*;
     use crate::engine::testutil::*;
-    use lockdown_core::model::BlockAction;
 
     fn engine_with(
         dir: &std::path::Path,
@@ -1833,6 +1883,74 @@ mod tests {
         e.tick();
         assert_eq!(e.platform.killed, vec![9]);
         assert!(e.platform.minimized.is_empty());
+    }
+
+    /// R12 addendum (22 Nov 2026, new-app grace): live on the laptop, an app opened during a
+    /// Minimize block was closed in the same second, because its window was not in the
+    /// desktop part's report yet. A new blocked process without a window now waits up to
+    /// [`NEW_APP_WINDOW_GRACE_MS`]: it is minimized once a report shows its window, and
+    /// closed when it still has none after the grace. The Close setting closes at once.
+    #[test]
+    fn r12_new_app_waits_for_its_window_before_close() {
+        let game = r"C:\Games\game.exe";
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        save_seed(&dir, |st| {
+            st.lists.push(block_list("l1", &[game]));
+            st.schedules
+                .push(at_schedule("s1", "l1", T0, T0 + 30 * MIN));
+            st.settings.action = BlockAction::Minimize;
+            st.last_trusted = Some(T0);
+        });
+        let mut plat = FakePlatform::new(Os::Windows, BOOT1);
+        plat.procs = vec![proc(7, game)];
+        let (store, load) = open_store(&dir);
+        let mut e = Engine::new(plat, store, load, WIN_INSTALL);
+        e.use_window_reports();
+        anchor_now(&mut e, T0);
+        // The desktop part runs (a fresh report), but the app's window is not in it yet.
+        let other = 100;
+        report(&mut e, vec![other], Vec::new());
+
+        // Just started, no window yet: not closed this tick, and not handed over either.
+        e.tick();
+        assert!(
+            e.platform.killed.is_empty(),
+            "a new app must not close at once"
+        );
+        assert!(report(&mut e, vec![other], Vec::new()).is_empty());
+
+        // Its window shows in the next report: the tick hands the minimize to the desktop part.
+        e.platform.mono += 1_000;
+        report(&mut e, vec![other, 7], Vec::new());
+        e.tick();
+        assert!(e.platform.killed.is_empty());
+        assert_eq!(report(&mut e, vec![other, 7], Vec::new()), vec![7]);
+
+        // A new process that never shows a window closes after the grace (fail closed); the
+        // windowed one is never closed.
+        e.platform.procs.push(proc(8, game));
+        e.platform.mono += 1_000;
+        report(&mut e, vec![other, 7], Vec::new());
+        e.tick();
+        let seen_8 = e.platform.mono;
+        assert!(e.platform.killed.is_empty());
+        while e.platform.mono - seen_8 < NEW_APP_WINDOW_GRACE_MS {
+            assert!(e.platform.killed.is_empty(), "closed inside the grace");
+            e.platform.mono += 1_000;
+            report(&mut e, vec![other, 7], Vec::new());
+            e.tick();
+        }
+        assert_eq!(e.platform.killed, vec![8]);
+        e.platform.killed.clear();
+
+        // The Close setting is unchanged: a new windowless app closes at once.
+        e.state.settings.action = BlockAction::Close;
+        e.platform.procs = vec![proc(9, game)];
+        e.platform.mono += 1_000;
+        report(&mut e, vec![other], Vec::new());
+        e.tick();
+        assert_eq!(e.platform.killed, vec![9]);
     }
 
     /// R24: between checks the trusted time moves with the monotonic clock, never the PC clock.
