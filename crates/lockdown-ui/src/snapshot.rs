@@ -723,7 +723,11 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
         g.set_list_names(strings(&new.list_names));
     }
     val!(get_list_index, set_list_index, new.list_index);
-    val!(get_chosen_list_in_use, set_chosen_list_in_use, new.chosen_list_in_use);
+    val!(
+        get_chosen_list_in_use,
+        set_chosen_list_in_use,
+        new.chosen_list_in_use
+    );
     // The rename field holds the list's name; it fills again only when the chosen list
     // changes, so the poll never wipes what the user types.
     if g.get_chosen_name().as_str() != new.chosen_name {

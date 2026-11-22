@@ -1308,7 +1308,9 @@ mod tests {
         // finding 7): a name alone never hides a different program file.
         let dir = tempfile::tempdir().unwrap();
         let desktop = dir.path().join(r"Programs\Spotify.exe");
-        let store = dir.path().join(r"WindowsApps\SpotifyAB.SpotifyMusic_1.2.0_x64__8wekyb\Spotify.exe");
+        let store = dir
+            .path()
+            .join(r"WindowsApps\SpotifyAB.SpotifyMusic_1.2.0_x64__8wekyb\Spotify.exe");
         std::fs::create_dir_all(desktop.parent().unwrap()).unwrap();
         std::fs::create_dir_all(store.parent().unwrap()).unwrap();
         std::fs::write(&desktop, b"x").unwrap();

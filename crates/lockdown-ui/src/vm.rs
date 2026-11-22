@@ -31,8 +31,7 @@ pub const CONFIRM_TEXT: &str = "This cannot be undone.";
 /// The refusal of an end at or before the start (issue 8 of the ui-lists review): it shows
 /// at once, before the confirm (R19), in the words of the core's own rule
 /// (schedule.rs: "the end is not after the start").
-pub const END_NOT_AFTER_START: &str =
-    "The end is not after the start. Pick a later end time.";
+pub const END_NOT_AFTER_START: &str = "The end is not after the start. Pick a later end time.";
 
 /// The standing text while the pipe is down (R37): the window shows it until a retry answers.
 pub const SERVICE_DOWN_TEXT: &str = "The Lockdown service is not running.";
@@ -3666,7 +3665,10 @@ mod tests {
             1,
             "a recent app already on the list adds no second entry"
         );
-        assert_eq!(vm.message.as_deref(), Some("That app is already on the list"));
+        assert_eq!(
+            vm.message.as_deref(),
+            Some("That app is already on the list")
+        );
         // Remove takes every same-path copy of a list that somehow holds two.
         let mut state = state_one_list();
         let dup = AppEntry {
@@ -3737,9 +3739,7 @@ mod tests {
             id: "old".into(),
             list_id: "l1".into(),
             start: now2 - 2 * 3_600_000,
-            end: EndRule::At {
-                end: now2 - 60_000,
-            },
+            end: EndRule::At { end: now2 - 60_000 },
             repeat: None,
             breaks: None,
             test_mode: false,
