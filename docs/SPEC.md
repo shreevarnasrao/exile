@@ -345,6 +345,8 @@ Test: `r42_ui_tabs`.
 
 Addendum (22 Nov 2026): the Add apps picker shows one row per program file. Two programs that share a display name — a desktop install and its Store package, say — both stay, told apart by the path each row shows; no row hides behind another's name. Tests: `the_picker_keeps_same_name_apps_of_different_files`, `tidy_keeps_one_row_per_file_two_rows_for_two_files_of_one_name`.
 
+Addendum (22 Nov 2026, later): one program found in two folders under one name and one file name (Edge's versioned `msedge.exe` copy) gives one row, the shorter path. Copies under `C:\Windows\Installer` are never shown. Test: `tidy_keeps_one_row_for_one_program_in_two_folders`.
+
 ### R43 App matching
 
 An app entry stores the exe path, the file name, and on Windows the PE `OriginalFilename` and `ProductName`, and a SHA-256 of the file.

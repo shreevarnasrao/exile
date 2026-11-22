@@ -108,7 +108,12 @@ pub fn running_rows(procs: &[(u32, String)], shown: &[u32], windows_dir: &str) -
 /// row shows; dropping one would hide an app the user runs.
 pub fn tidy(found: Vec<FoundApp>) -> Vec<FoundApp> {
     let mut seen: HashMap<String, ()> = HashMap::new();
-    let mut out = Vec::new();
+    // One row per display name and file name (22 Nov 2026): Edge's versioned copy
+    // (`Application\158.0...\msedge.exe`) is the same program as `Application\msedge.exe`.
+    // The shorter path wins. Two different programs that share a display name (a Store
+    // app and a desktop app) keep a row each.
+    let mut by_name_file: HashMap<(String, String), usize> = HashMap::new();
+    let mut out: Vec<FoundApp> = Vec::new();
     for app in found {
         let key = if cfg!(windows) {
             app.path.to_lowercase()
@@ -123,7 +128,23 @@ pub fn tidy(found: Vec<FoundApp>) -> Vec<FoundApp> {
             continue;
         }
         seen.insert(key, ());
-        out.push(app);
+        let file = app
+            .path
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("")
+            .to_lowercase();
+        match by_name_file.get(&(name_key.clone(), file.clone())) {
+            Some(&i) => {
+                if app.path.len() < out[i].path.len() {
+                    out[i] = app;
+                }
+            }
+            None => {
+                by_name_file.insert((name_key, file), out.len());
+                out.push(app);
+            }
+        }
     }
     out.sort_by_key(|a| a.name.to_lowercase());
     out
@@ -157,6 +178,10 @@ pub fn is_junk(name: &str, path: &str) -> bool {
         .iter()
         .any(|w| n.contains(w) || file.contains(w.trim()))
     {
+        return true;
+    }
+    // Windows Installer keeps copies of setup files and shortcut icons there; never the app.
+    if path.to_lowercase().contains("\\windows\\installer\\") {
         return true;
     }
     // A Windows path: only programs, and not the Squirrel updater that starts another one.
@@ -1251,6 +1276,34 @@ mod tests {
         ));
         assert!(!is_junk("T3 Code", r"C:\x\T3 Code.exe"));
         assert!(!is_junk("Firefox", "/usr/lib/firefox/firefox"));
+    }
+
+    #[test]
+    fn tidy_keeps_one_row_for_one_program_in_two_folders() {
+        // 22 Nov 2026, the laptop's picker: "Microsoft Edge" showed twice (Application\msedge.exe
+        // and its versioned copy), and "Freedom" twice (a copy under Windows\Installer).
+        let dir = tempfile::tempdir().unwrap();
+        let ver = dir.path().join("158.0");
+        std::fs::create_dir(&ver).unwrap();
+        let main = dir.path().join("msedge.exe");
+        let copy = ver.join("msedge.exe");
+        std::fs::write(&main, b"x").unwrap();
+        std::fs::write(&copy, b"x").unwrap();
+        let row = |path: &std::path::Path| FoundApp {
+            name: "Microsoft Edge".into(),
+            path: path.to_string_lossy().into_owned(),
+            icon: None,
+        };
+        // The longer path first: the shorter one still wins.
+        assert_eq!(tidy(vec![row(&copy), row(&main)]), vec![row(&main)]);
+        assert!(is_junk(
+            "Freedom",
+            r"C:\Windows\Installer\{67C6E08C-8F1A-4FD6-87A8-11AFDB68E56C}\FreedomBlocker.exe"
+        ));
+        assert!(!is_junk(
+            "Freedom",
+            r"C:\Program Files (x86)\Freedom\FreedomBlocker.exe"
+        ));
     }
 
     #[test]

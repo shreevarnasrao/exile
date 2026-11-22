@@ -263,3 +263,10 @@ A review of the Windows service found five defects. Each fix has a test.
 - The store key is written to a temp file and renamed into place, like the state copies. Before, a power cut mid-write made the next start read the saved state as tampered and drop every list.
 - The watchdog starts the UI with the user's own environment, not SYSTEM's.
 - The pipe's stop watcher thread ends on every path. Before, a client that went away before the connect left one thread that woke every 15 ms for ever.
+
+## 22 Nov 2026: the picker's same-name rule, narrowed
+
+After the earlier fix (one row per program file), the laptop's picker showed "Microsoft Edge" and "Freedom" twice: a versioned copy of `msedge.exe`, and a copy of `FreedomBlocker.exe` that Windows Installer keeps for a shortcut icon. The owner has asked before for no duplicate rows.
+
+- Decision: one display name plus one file name is one row, and the shorter path wins. Two different programs under one name ("Photos" as `Photos.exe` and as OneDrive's `OneDrive.App.exe`) still show twice, each with its folder.
+- `C:\Windows\Installer` paths are junk.
