@@ -40,9 +40,10 @@ pub fn scan() -> Vec<FoundApp> {
     apps
 }
 
-/// The apps that show a window now (Windows: a visible, titled, unowned window, outside the
-/// Windows folder), one row per program file. Elsewhere none are named: the Start summary
-/// then says only that other apps close.
+/// The apps that show a window now (Windows: the apps of the pids that own a visible
+/// desktop window — a Store app's window belongs to ApplicationFrameHost, so the app
+/// inside its frame counts too — outside the Windows folder), one row per program file.
+/// Elsewhere none are named: the Start summary then says only that other apps close.
 pub fn running_now() -> Vec<FoundApp> {
     #[allow(unused_mut)]
     let mut found: Vec<FoundApp> = Vec::new();
@@ -61,12 +62,58 @@ pub fn running_now() -> Vec<FoundApp> {
     found
 }
 
-/// Drop junk rows and repeats: one row per file and one per name (the first wins, so a scan
-/// adds its best sources first), only files that exist, sorted by name.
+/// The pids that own a visible window on this desktop (Windows), for the service's
+/// allow-list background rule. Elsewhere none: Linux has no window data in v1.
+pub fn desktop_window_pids() -> Vec<u32> {
+    #[cfg(windows)]
+    {
+        windows::desktop_window_pids()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// The running-app rows of a process list (pid and program file): the pids that own a
+/// visible desktop window keep their program file, and the Windows folder is left out. On
+/// Windows `shown` comes from `desktop_window_pids`, the ApplicationFrameHost-aware set the
+/// service's own window rule uses, so an open Store (UWP) app is named too (R55): its
+/// window belongs to ApplicationFrameHost, whose own program file sits in the Windows
+/// folder and does not show; the app inside the frame does.
+pub fn running_rows(procs: &[(u32, String)], shown: &[u32], windows_dir: &str) -> Vec<FoundApp> {
+    let windir = windows_dir.to_lowercase();
+    procs
+        .iter()
+        .filter(|(pid, _)| shown.contains(pid))
+        .filter(|(_, p)| !p.to_lowercase().starts_with(&windir))
+        .map(|(_, p)| {
+            // The last path part both systems write, split the same way on every platform.
+            let file = p.rsplit(['\\', '/']).next().unwrap_or(p.as_str());
+            FoundApp {
+                name: Path::new(file)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path: p.clone(),
+                icon: None,
+            }
+        })
+        .collect()
+}
+
+/// Drop junk rows and repeats: one row per program file, only files that exist, sorted by
+/// name (a scan adds its best sources first). Two programs may share one display name — a
+/// desktop install and its Store package, say — and both stay, told apart by the path each
+/// row shows; dropping one would hide an app the user runs.
 pub fn tidy(found: Vec<FoundApp>) -> Vec<FoundApp> {
     let mut seen: HashMap<String, ()> = HashMap::new();
-    let mut names: HashMap<String, ()> = HashMap::new();
-    let mut out = Vec::new();
+    // One row per display name and file name when one copy sits inside the other's folder
+    // (22 Nov 2026): Edge's versioned copy (`Application\158.0...\msedge.exe`) is the same
+    // install as `Application\msedge.exe`, and the shorter path wins. A second install of
+    // the same name elsewhere (a Store copy and a desktop copy) keeps a row each.
+    let mut by_name_file: HashMap<(String, String), usize> = HashMap::new();
+    let mut out: Vec<FoundApp> = Vec::new();
     for app in found {
         let key = if cfg!(windows) {
             app.path.to_lowercase()
@@ -74,22 +121,53 @@ pub fn tidy(found: Vec<FoundApp>) -> Vec<FoundApp> {
             app.path.clone()
         };
         let name_key = app.name.trim().to_lowercase();
-        if name_key.is_empty()
-            || is_junk(&app.name, &app.path)
-            || seen.contains_key(&key)
-            || names.contains_key(&name_key)
-        {
+        if name_key.is_empty() || is_junk(&app.name, &app.path) || seen.contains_key(&key) {
             continue;
         }
         if !Path::new(&app.path).is_file() {
             continue;
         }
         seen.insert(key, ());
-        names.insert(name_key, ());
-        out.push(app);
+        let file = app
+            .path
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("")
+            .to_lowercase();
+        let k = (name_key, file);
+        match by_name_file.get(&k) {
+            Some(&i) if nested_copy(&out[i].path, &app.path) => {
+                if app.path.len() < out[i].path.len() {
+                    out[i] = app;
+                }
+            }
+            Some(_) => out.push(app),
+            None => {
+                by_name_file.insert(k, out.len());
+                out.push(app);
+            }
+        }
     }
     out.sort_by_key(|a| a.name.to_lowercase());
     out
+}
+
+/// True when one of the two files sits in a folder inside the other's folder (or the same
+/// folder): a versioned copy of one install, not a second install.
+fn nested_copy(a: &str, b: &str) -> bool {
+    let dir = |p: &str| -> String {
+        let p = if cfg!(windows) {
+            p.to_lowercase()
+        } else {
+            p.to_string()
+        };
+        match p.rfind(['\\', '/']) {
+            Some(i) => p[..=i].replace('\\', "/"),
+            None => String::new(),
+        }
+    };
+    let (da, db) = (dir(a), dir(b));
+    !da.is_empty() && !db.is_empty() && (da.starts_with(&db) || db.starts_with(&da))
 }
 
 /// Uninstallers, setup and update helpers, and files that are not programs.
@@ -120,6 +198,10 @@ pub fn is_junk(name: &str, path: &str) -> bool {
         .iter()
         .any(|w| n.contains(w) || file.contains(w.trim()))
     {
+        return true;
+    }
+    // Windows Installer keeps copies of setup files and shortcut icons there; never the app.
+    if path.to_lowercase().contains("\\windows\\installer\\") {
         return true;
     }
     // A Windows path: only programs, and not the Squirrel updater that starts another one.
@@ -253,6 +335,134 @@ pub fn lnk_target(b: &[u8], env: &dyn Fn(&str) -> Option<String>) -> Option<Stri
     }
 }
 
+/// The command-line arguments a shortcut passes to its target (its COMMAND_LINE_ARGUMENTS
+/// string), or `None` when it has none.
+pub fn lnk_args(b: &[u8]) -> Option<String> {
+    if u32_at(b, 0)? != 0x4C {
+        return None;
+    }
+    let flags = u32_at(b, 0x14)?;
+    let unicode = flags & 0x80 != 0;
+    let mut at = 0x4Cusize;
+    if flags & 0x1 != 0 {
+        at += 2 + u16_at(b, at)? as usize;
+    }
+    if flags & 0x2 != 0 {
+        at += u32_at(b, at)? as usize;
+    }
+    for bit in [0x4, 0x8, 0x10, 0x20] {
+        if flags & bit == 0 {
+            continue;
+        }
+        let n = u16_at(b, at)? as usize;
+        let len = if unicode { n * 2 } else { n };
+        if bit == 0x20 {
+            let raw = b.get(at + 2..at + 2 + len)?;
+            let text = if unicode {
+                let units: Vec<u16> = (0..raw.len() / 2)
+                    .map(|i| u16::from_le_bytes([raw[2 * i], raw[2 * i + 1]]))
+                    .collect();
+                String::from_utf16_lossy(&units)
+            } else {
+                raw.iter().map(|&c| c as char).collect()
+            };
+            return (!text.trim().is_empty()).then_some(text);
+        }
+        at += 2 + len;
+    }
+    None
+}
+
+/// Squirrel apps (Discord, Slack, GitHub Desktop): the Start menu shortcut starts
+/// `Update.exe --processStart "Discord.exe"`. This gives the file name it starts, or `None`.
+/// A name with a folder part is refused, so the result stays inside the app's own folder.
+pub fn squirrel_start_name(args: &str) -> Option<String> {
+    let mut words = args.split_whitespace();
+    while let Some(w) = words.next() {
+        let (flag, inline) = match w.split_once('=') {
+            Some((f, v)) => (f, Some(v.to_string())),
+            None => (w, None),
+        };
+        if !flag.eq_ignore_ascii_case("--processStart")
+            && !flag.eq_ignore_ascii_case("--processStartAndWait")
+        {
+            continue;
+        }
+        let raw = match inline {
+            Some(v) => v,
+            None => {
+                let first = words.next()?.to_string();
+                if first.starts_with('"') && !(first.len() > 1 && first.ends_with('"')) {
+                    // A quoted name with spaces: join words up to the closing quote.
+                    let mut joined = first;
+                    for more in words.by_ref() {
+                        joined.push(' ');
+                        joined.push_str(more);
+                        if more.ends_with('"') {
+                            break;
+                        }
+                    }
+                    joined
+                } else {
+                    first
+                }
+            }
+        };
+        let name = raw.trim_matches('"').trim().to_string();
+        let ok = name.to_lowercase().ends_with(".exe")
+            && !name.contains(['\\', '/'])
+            && name != ".."
+            && name.len() > 4;
+        return ok.then_some(name);
+    }
+    None
+}
+
+/// The version numbers of a Squirrel `app-1.0.9` folder name, for sorting; `None` when the
+/// name is not `app-` and numbers.
+fn squirrel_version(dir_name: &str) -> Option<Vec<u64>> {
+    let v = dir_name.strip_prefix("app-")?;
+    v.split(['.', '-'])
+        .map(|part| part.parse::<u64>().ok())
+        .collect()
+}
+
+/// The real program of a Squirrel app: `exe` (or, when `None`, the file named after the app's
+/// folder, such as `Discord\...\Discord.exe`) in the newest `app-<version>` folder next to
+/// `update_exe`. `None` when no such file exists. Squirrel moves the app to a new folder on
+/// each update, so the picker shows the current one.
+pub fn squirrel_app(update_exe: &Path, exe: Option<&str>) -> Option<PathBuf> {
+    let root = update_exe.parent()?;
+    let exe = match exe {
+        Some(e) => e.to_string(),
+        None => format!("{}.exe", root.file_name()?.to_str()?),
+    };
+    let mut versions: Vec<(Vec<u64>, PathBuf)> = std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| {
+            let v = squirrel_version(e.file_name().to_str()?)?;
+            Some((v, e.path()))
+        })
+        .collect();
+    versions.sort_by(|a, b| b.0.cmp(&a.0));
+    versions.into_iter().find_map(|(_, dir)| {
+        std::fs::read_dir(&dir).ok()?.flatten().find_map(|f| {
+            let name = f.file_name();
+            let name = name.to_str()?;
+            (name.eq_ignore_ascii_case(&exe) && f.path().is_file()).then(|| f.path())
+        })
+    })
+}
+
+/// True when `path` names a Squirrel `Update.exe` (any case).
+pub fn is_squirrel_update(path: &str) -> bool {
+    path.rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|f| f.eq_ignore_ascii_case("update.exe"))
+}
+
 /// `%NAME%` replaced by the value `env` gives (left as it is when unknown).
 pub fn expand_env(s: &str, env: &dyn Fn(&str) -> Option<String>) -> String {
     let mut out = String::new();
@@ -351,6 +561,16 @@ pub struct StoreApp {
 /// Names that point at a resource (`ms-resource:`) fall back to `fallback`. Programs the Start
 /// menu does not list (`AppListEntry="none"`: helpers, updaters, background parts) are left out.
 pub fn manifest_apps(xml: &str, fallback: &str) -> Vec<StoreApp> {
+    manifest_apps_named(xml, fallback, &|_| None)
+}
+
+/// [`manifest_apps`], with `resolve` turning an `ms-resource:` display name into the name the
+/// Start menu shows (Windows: `SHLoadIndirectString`). A name it cannot resolve uses `fallback`.
+pub fn manifest_apps_named(
+    xml: &str,
+    fallback: &str,
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> Vec<StoreApp> {
     let mut out = Vec::new();
     let mut rest = xml;
     while let Some(i) = rest.find("<Application ") {
@@ -366,7 +586,14 @@ pub fn manifest_apps(xml: &str, fallback: &str) -> Vec<StoreApp> {
             if listed && exe.to_lowercase().ends_with(".exe") && !exe.contains('$') {
                 let name = visual
                     .and_then(|v| attr(v, "DisplayName"))
-                    .filter(|n| !n.starts_with("ms-resource:") && !n.is_empty())
+                    .and_then(|n| {
+                        if n.starts_with("ms-resource:") {
+                            resolve(&n)
+                        } else {
+                            Some(n)
+                        }
+                    })
+                    .filter(|n| !n.trim().is_empty())
                     .unwrap_or_else(|| fallback.to_string());
                 let logo = visual
                     .and_then(|v| attr(v, "Square44x44Logo"))
@@ -441,6 +668,90 @@ pub fn package_name(pkg: &str) -> String {
         out.push(c);
     }
     out
+}
+
+/// The folder of a Store package. Windows leaves `PackageRootFolder` out (or empty) for some
+/// main packages, Notepad among them; such a package sits in `<Program Files>\WindowsApps\<name>`.
+pub fn package_root(
+    stored: Option<String>,
+    program_files: Option<&str>,
+    pkg: &str,
+) -> Option<String> {
+    match stored.filter(|s| !s.trim().is_empty()) {
+        Some(root) => Some(root),
+        None => program_files
+            .filter(|p| !p.is_empty())
+            .map(|p| format!("{}\\WindowsApps\\{pkg}", p.trim_end_matches('\\'))),
+    }
+}
+
+/// The `SHLoadIndirectString` sources to try, in order, for a manifest's `ms-resource:` name,
+/// for the package `pkg_full` (its full name, the registry key). `ms-resource:AppName` and
+/// `ms-resource:Resources/AppName` both live in the package's `Resources` map.
+pub fn resource_sources(pkg_full: &str, res: &str) -> Vec<String> {
+    let Some(rest) = res.strip_prefix("ms-resource:") else {
+        return Vec::new();
+    };
+    let Some(name) = pkg_full.split('_').next().filter(|n| !n.is_empty()) else {
+        return Vec::new();
+    };
+    let uris = if let Some(full) = rest.strip_prefix("//") {
+        vec![format!("ms-resource://{full}")]
+    } else {
+        let rest = rest.trim_start_matches('/');
+        if rest.contains('/') {
+            // `Map/Name` names its own map (`ActionFX/Resources/AppDisplayName`), or is a
+            // nested name in `Resources` (`AppName/Text`): try both, in that order.
+            vec![
+                format!("ms-resource://{name}/{rest}"),
+                format!("ms-resource://{name}/Resources/{rest}"),
+            ]
+        } else {
+            vec![format!("ms-resource://{name}/Resources/{rest}")]
+        }
+    };
+    uris.into_iter()
+        .map(|uri| format!("@{{{pkg_full}?{uri}}}"))
+        .collect()
+}
+
+/// The text of a `desktop.ini` (UTF-16 with a byte order mark, or UTF-8).
+pub fn ini_text(bytes: &[u8]) -> String {
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(bytes)
+            .trim_start_matches('\u{feff}')
+            .to_string()
+    }
+}
+
+/// The name a Start menu folder's `desktop.ini` gives `file` under `[LocalizedFileNames]`
+/// (often `@%SystemRoot%\system32\shell32.dll,-22067`, for `SHLoadIndirectString`).
+pub fn localized_name(ini: &str, file: &str) -> Option<String> {
+    let mut in_names = false;
+    for line in ini.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_names = line.eq_ignore_ascii_case("[LocalizedFileNames]");
+            continue;
+        }
+        if !in_names {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim().eq_ignore_ascii_case(file) && !v.trim().is_empty() {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
 }
 
 // ---- Linux app menu files (.desktop) ----
@@ -590,8 +901,8 @@ mod windows {
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible,
-        GW_OWNER,
+        EnumChildWindows, EnumWindows, GetClassNameW, GetWindow, GetWindowThreadProcessId,
+        IsWindowVisible, GW_OWNER,
     };
 
     fn wide(s: &str) -> Vec<u16> {
@@ -600,6 +911,27 @@ mod windows {
 
     fn env(name: &str) -> Option<String> {
         std::env::var(name).ok()
+    }
+
+    /// An indirect string (`@file,-id` or `@{package?ms-resource://...}`) as text.
+    fn indirect(src: &str) -> Option<String> {
+        let s = wide(src);
+        let mut buf = vec![0u16; 1024];
+        // SAFETY: s is NUL-terminated; buf holds buf.len() units; the reserved pointer is null.
+        let hr = unsafe {
+            windows_sys::Win32::UI::Shell::SHLoadIndirectString(
+                s.as_ptr(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if hr < 0 {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let out = String::from_utf16_lossy(&buf[..len]);
+        (!out.trim().is_empty()).then_some(out)
     }
 
     pub fn scan(found: &mut Vec<FoundApp>) {
@@ -623,6 +955,32 @@ mod windows {
                     continue;
                 };
                 if let Some(target) = lnk_target(&bytes, &env) {
+                    // A Squirrel shortcut starts Update.exe, which starts the app: list the
+                    // app itself (its current `app-<version>` copy), or skip the shortcut.
+                    let target = if is_squirrel_update(&target) {
+                        let start = lnk_args(&bytes).and_then(|a| squirrel_start_name(&a));
+                        match squirrel_app(Path::new(&target), start.as_deref()) {
+                            Some(app) => app.to_string_lossy().into_owned(),
+                            None => continue,
+                        }
+                    } else {
+                        target
+                    };
+                    // The Start menu shows the folder's localized name when desktop.ini has one.
+                    let name = lnk
+                        .parent()
+                        .and_then(|d| std::fs::read(d.join("desktop.ini")).ok())
+                        .zip(lnk.file_name().and_then(|f| f.to_str()))
+                        .and_then(|(ini, file)| localized_name(&ini_text(&ini), file))
+                        .and_then(|v| {
+                            if v.starts_with('@') {
+                                indirect(&expand_env(&v, &env))
+                            } else {
+                                Some(v)
+                            }
+                        })
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or(name);
                     found.push(FoundApp {
                         name,
                         path: target,
@@ -729,7 +1087,19 @@ mod windows {
                 let Some(name) = value(&k, &sub, Some("DisplayName")) else {
                     continue;
                 };
-                if let Some(exe) = value(&k, &sub, Some("DisplayIcon")).and_then(|v| exe_of(&v)) {
+                let icon_exe = value(&k, &sub, Some("DisplayIcon"))
+                    .and_then(|v| exe_of(&v))
+                    .filter(|e| !is_squirrel_update(e));
+                // A Squirrel app's key names `app.ico` and `Update.exe --uninstall`: the
+                // program is in the newest `app-<version>` folder next to Update.exe.
+                let exe = icon_exe.or_else(|| {
+                    value(&k, &sub, Some("UninstallString"))
+                        .and_then(|v| exe_of(&v))
+                        .filter(|e| is_squirrel_update(e))
+                        .and_then(|u| squirrel_app(Path::new(&u), None))
+                        .map(|p| p.to_string_lossy().into_owned())
+                });
+                if let Some(exe) = exe {
                     found.push(FoundApp {
                         name,
                         path: exe,
@@ -748,12 +1118,17 @@ mod windows {
             return;
         };
         for pkg in subkeys(&k) {
-            let Some(root) = value(&k, &pkg, Some("PackageRootFolder")) else {
+            let program_files = std::env::var("ProgramFiles").ok();
+            let Some(root) = package_root(
+                value(&k, &pkg, Some("PackageRootFolder")),
+                program_files.as_deref(),
+                &pkg,
+            ) else {
                 continue;
             };
-            // Windows parts, frameworks and system apps are not apps a user blocks.
-            let lower = root.to_lowercase();
-            if lower.contains(r"\systemapps\") || lower.contains(r"\windows\") {
+            // Resource packs hold no app. System apps stay: Settings or Snipping Tool may be
+            // needed on an allow list. Hidden parts carry AppListEntry="none" and drop out below.
+            if pkg.contains("_neutral_split.") {
                 continue;
             }
             let Ok(xml) = std::fs::read_to_string(Path::new(&root).join("AppxManifest.xml")) else {
@@ -762,7 +1137,12 @@ mod windows {
             if xml.contains("<Framework>true</Framework>") {
                 continue;
             }
-            for app in manifest_apps(&xml, &package_name(&pkg)) {
+            let resolve = |res: &str| {
+                resource_sources(&pkg, res)
+                    .iter()
+                    .find_map(|src| indirect(src))
+            };
+            for app in manifest_apps_named(&xml, &package_name(&pkg), &resolve) {
                 // A Store program file holds a plain icon; the tile logo is the one the user knows.
                 let icon = app
                     .logo
@@ -782,38 +1162,58 @@ mod windows {
         }
     }
 
-    /// The processes that show a window on the taskbar now: a visible, titled window that
-    /// no other window owns. Background services and helpers show none.
-    fn window_pids() -> std::collections::HashSet<u32> {
-        unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> i32 {
-            // SAFETY: lp is the set passed to EnumWindows below, alive for the whole call.
-            let set = unsafe { &mut *(lp as *mut std::collections::HashSet<u32>) };
-            // SAFETY: hwnd comes from EnumWindows.
-            let shown = unsafe {
-                IsWindowVisible(hwnd) != 0
-                    && GetWindowTextLengthW(hwnd) > 0
-                    && GetWindow(hwnd, GW_OWNER).is_null()
-            };
-            if shown {
-                let mut pid = 0u32;
-                // SAFETY: pid receives the window's process id.
-                unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    /// Every process that owns a visible top-level window that no other window owns, titled
+    /// or not. A Store app's window belongs to ApplicationFrameHost (class
+    /// `ApplicationFrameWindow`), so the app inside it counts too. Other child windows do not
+    /// count: a WebView2 helper drawing inside an allowed app is no app of its own.
+    pub fn desktop_window_pids() -> Vec<u32> {
+        unsafe extern "system" fn child(hwnd: HWND, lp: LPARAM) -> i32 {
+            // SAFETY: lp is the set passed through EnumChildWindows below, alive for the call.
+            let set = unsafe { &mut *(lp as *mut std::collections::BTreeSet<u32>) };
+            let mut pid = 0u32;
+            // SAFETY: hwnd comes from EnumChildWindows.
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            if pid != 0 {
                 set.insert(pid);
             }
             1
         }
-        let mut set = std::collections::HashSet::new();
+        unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> i32 {
+            // SAFETY: lp is the set passed to EnumWindows below, alive for the whole call.
+            let set = unsafe { &mut *(lp as *mut std::collections::BTreeSet<u32>) };
+            // SAFETY: hwnd comes from EnumWindows.
+            let shown =
+                unsafe { IsWindowVisible(hwnd) != 0 && GetWindow(hwnd, GW_OWNER).is_null() };
+            if !shown {
+                return 1;
+            }
+            let mut pid = 0u32;
+            // SAFETY: pid receives the window's process id.
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            if pid != 0 {
+                set.insert(pid);
+            }
+            let mut class = [0u16; 64];
+            // SAFETY: class holds 64 units.
+            let n = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+            if n > 0 && String::from_utf16_lossy(&class[..n as usize]) == "ApplicationFrameWindow" {
+                // SAFETY: the callback only uses the set, which outlives this call.
+                unsafe { EnumChildWindows(hwnd, Some(child), lp) };
+            }
+            1
+        }
+        let mut set = std::collections::BTreeSet::new();
         // SAFETY: the callback only uses the set, which outlives this call.
         unsafe { EnumWindows(Some(each), &mut set as *mut _ as LPARAM) };
-        set
+        set.into_iter().collect()
     }
 
-    /// The apps that show a window now, outside the Windows folder.
+    /// The apps that show a window now, outside the Windows folder. The pid set is the
+    /// ApplicationFrameHost-aware `desktop_window_pids` (a Store app's window belongs to
+    /// ApplicationFrameHost, so the app inside the frame counts), not the titled-window
+    /// set alone: the will-close line must name open Store apps (R55).
     pub fn running(found: &mut Vec<FoundApp>) {
-        let shown = window_pids();
-        let windir = std::env::var("SystemRoot")
-            .unwrap_or_else(|_| r"C:\Windows".into())
-            .to_lowercase();
+        let shown = desktop_window_pids();
         // SAFETY: a snapshot handle, closed below.
         let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snap == INVALID_HANDLE_VALUE {
@@ -824,12 +1224,8 @@ mod windows {
         e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         // SAFETY: snap is valid and e is sized.
         let mut ok = unsafe { Process32FirstW(snap, &mut e) } != 0;
+        let mut procs: Vec<(u32, String)> = Vec::new();
         while ok {
-            if !shown.contains(&e.th32ProcessID) {
-                // SAFETY: as below.
-                ok = unsafe { Process32NextW(snap, &mut e) } != 0;
-                continue;
-            }
             // SAFETY: a query-only handle, closed below.
             let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, e.th32ProcessID) };
             if !h.is_null() {
@@ -837,18 +1233,10 @@ mod windows {
                 let mut len = buf.len() as u32;
                 // SAFETY: buf holds len units.
                 if unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) } != 0 {
-                    let p = String::from_utf16_lossy(&buf[..len as usize]);
-                    if !p.to_lowercase().starts_with(&windir) {
-                        let name = Path::new(&p)
-                            .file_stem()
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        found.push(FoundApp {
-                            name,
-                            path: p,
-                            icon: None,
-                        });
-                    }
+                    procs.push((
+                        e.th32ProcessID,
+                        String::from_utf16_lossy(&buf[..len as usize]),
+                    ));
                 }
                 // SAFETY: h came from OpenProcess.
                 unsafe { CloseHandle(h) };
@@ -858,6 +1246,8 @@ mod windows {
         }
         // SAFETY: snap came from CreateToolhelp32Snapshot.
         unsafe { CloseHandle(snap) };
+        let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        found.extend(running_rows(&procs, &shown, &windir));
     }
 }
 
@@ -905,6 +1295,181 @@ mod tests {
         b.extend(info);
         b.extend([0u8; 4]);
         b
+    }
+
+    /// A shortcut's string data: the arguments (flag 0x20) in UTF-16 or single bytes.
+    fn with_args(mut b: Vec<u8>, args: &str, unicode: bool) -> Vec<u8> {
+        // Drop the 4-byte terminal block, add the arguments, put the block back.
+        b.truncate(b.len() - 4);
+        let mut flags = u32::from_le_bytes(b[0x14..0x18].try_into().unwrap()) | 0x20;
+        if !unicode {
+            flags &= !0x80;
+        }
+        b[0x14..0x18].copy_from_slice(&flags.to_le_bytes());
+        if unicode {
+            let units: Vec<u16> = args.encode_utf16().collect();
+            b.extend((units.len() as u16).to_le_bytes());
+            for u in units {
+                b.extend(u.to_le_bytes());
+            }
+        } else {
+            b.extend((args.len() as u16).to_le_bytes());
+            b.extend(args.bytes());
+        }
+        b.extend([0u8; 4]);
+        b
+    }
+
+    /// Squirrel apps (22 Nov 2026): the shortcut's arguments come back, with or without a
+    /// LinkInfo before them, and the target path still reads.
+    #[test]
+    fn lnk_arguments_read_after_the_link_info() {
+        let target = r"C:\Users\u\AppData\Local\Discord\Update.exe";
+        let args = r#"--processStart "Discord.exe""#;
+        let b = with_args(lnk_with_linkinfo(target, true), args, true);
+        assert_eq!(lnk_args(&b).as_deref(), Some(args));
+        assert_eq!(lnk_target(&b, &no_env).as_deref(), Some(target));
+        let b = with_args(lnk_with_linkinfo(target, false), args, false);
+        assert_eq!(lnk_args(&b).as_deref(), Some(args));
+        assert_eq!(lnk_args(&lnk_with_linkinfo(target, true)), None);
+        assert_eq!(lnk_args(b"not a shortcut"), None);
+    }
+
+    #[test]
+    fn squirrel_start_names() {
+        let n = |a: &str| squirrel_start_name(a);
+        assert_eq!(
+            n(r#"--processStart "Discord.exe""#).as_deref(),
+            Some("Discord.exe")
+        );
+        assert_eq!(n("--processStart slack.exe").as_deref(), Some("slack.exe"));
+        assert_eq!(
+            n(r#"--processStartAndWait "GitHub Desktop.exe" --process-start-args "x""#).as_deref(),
+            Some("GitHub Desktop.exe")
+        );
+        assert_eq!(n("--processStart=Teams.exe").as_deref(), Some("Teams.exe"));
+        // A folder part, no .exe, or no flag: refused.
+        assert_eq!(n(r#"--processStart "..\..\evil.exe""#), None);
+        assert_eq!(n("--processStart notes.txt"), None);
+        assert_eq!(n("--squirrel-firstrun"), None);
+        assert_eq!(n("--processStart"), None);
+    }
+
+    /// The newest `app-<version>` folder that holds the program wins (numbers, not text:
+    /// 1.0.10 is newer than 1.0.9); a newer folder without it, and other folders, are skipped.
+    #[test]
+    fn squirrel_app_is_the_newest_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Discord");
+        let mk = |dir: &str, file: &str| {
+            let d = root.join(dir);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(file), b"MZ").unwrap();
+        };
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("Update.exe"), b"MZ").unwrap();
+        mk("app-1.0.9", "Discord.exe");
+        mk("app-1.0.10", "Discord.exe");
+        mk("app-1.0.11", "Squirrel.exe");
+        mk("app-2.0.0-beta", "Discord.exe");
+        mk("packages", "Discord.exe");
+        let update = root.join("Update.exe");
+        let want = root.join("app-1.0.10").join("Discord.exe");
+        assert_eq!(
+            squirrel_app(&update, Some("Discord.exe")),
+            Some(want.clone())
+        );
+        assert_eq!(
+            squirrel_app(&update, Some("discord.EXE")),
+            Some(want.clone())
+        );
+        // No name: the file named after the app's folder.
+        assert_eq!(squirrel_app(&update, None), Some(want));
+        assert_eq!(squirrel_app(&update, Some("Other.exe")), None);
+        assert!(is_squirrel_update(r"C:\x\Discord\Update.exe"));
+        assert!(!is_squirrel_update(r"C:\x\Discord\Updater.exe"));
+    }
+
+    #[test]
+    fn store_resource_names_point_into_the_package() {
+        let pkg = "Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe";
+        let at = |uri: &str| format!("@{{{pkg}?{uri}}}");
+        assert_eq!(
+            resource_sources(pkg, "ms-resource:AppName"),
+            vec![at(
+                "ms-resource://Microsoft.WindowsNotepad/Resources/AppName"
+            )]
+        );
+        // Snipping Tool and Clock: `AppName/Text` sits in Resources, so it is the second try.
+        assert_eq!(
+            resource_sources(pkg, "ms-resource:AppName/Text"),
+            vec![
+                at("ms-resource://Microsoft.WindowsNotepad/AppName/Text"),
+                at("ms-resource://Microsoft.WindowsNotepad/Resources/AppName/Text"),
+            ]
+        );
+        assert_eq!(
+            resource_sources(pkg, "ms-resource:Resources/AppDisplayName_Notepad")[0],
+            at("ms-resource://Microsoft.WindowsNotepad/Resources/AppDisplayName_Notepad")
+        );
+        assert_eq!(
+            resource_sources(pkg, "ms-resource://Other/Strings/X"),
+            vec![at("ms-resource://Other/Strings/X")]
+        );
+        assert!(resource_sources(pkg, "Notepad").is_empty());
+        let xml = r#"<Application Id="App" Executable="Notepad\Notepad.exe">
+            <uap:VisualElements DisplayName="ms-resource:Resources/AppDisplayName_Notepad"/>
+            </Application>"#;
+        let named = manifest_apps_named(xml, "Windows Notepad", &|_| Some("Notepad".into()));
+        assert_eq!(named[0].name, "Notepad");
+        let unnamed = manifest_apps_named(xml, "Windows Notepad", &|_| None);
+        assert_eq!(unnamed[0].name, "Windows Notepad");
+    }
+
+    #[test]
+    fn start_menu_folders_give_localized_names() {
+        let text = "[.ShellClassInfo]\r\n[LocalizedFileNames]\r\n\
+                    Magnify.lnk=@%SystemRoot%\\system32\\shell32.dll,-22067\r\n";
+        let mut bytes = vec![0xFF, 0xFE];
+        for u in text.encode_utf16() {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        let ini = ini_text(&bytes);
+        assert_eq!(
+            localized_name(&ini, "magnify.lnk").as_deref(),
+            Some(r"@%SystemRoot%\system32\shell32.dll,-22067")
+        );
+        assert_eq!(localized_name(&ini, "Narrator.lnk"), None);
+        assert_eq!(localized_name("[Other]\nA.lnk=B", "A.lnk"), None);
+        assert_eq!(
+            ini_text(b"[LocalizedFileNames]\nA.lnk=Bee"),
+            "[LocalizedFileNames]\nA.lnk=Bee"
+        );
+    }
+
+    #[test]
+    fn store_package_without_a_stored_folder_uses_windowsapps() {
+        let pkg = "Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe";
+        const WANT: &str = r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe";
+        assert_eq!(
+            package_root(None, Some(r"C:\Program Files"), pkg).as_deref(),
+            Some(WANT)
+        );
+        assert_eq!(
+            package_root(Some(String::new()), Some(r"C:\Program Files\"), pkg).as_deref(),
+            Some(WANT)
+        );
+        assert_eq!(
+            package_root(
+                Some(r"D:\Apps\x".to_string()),
+                Some(r"C:\Program Files"),
+                pkg
+            )
+            .as_deref(),
+            Some(r"D:\Apps\x")
+        );
+        assert_eq!(package_root(None, None, pkg), None);
+        assert_eq!(package_name(pkg), "Windows Notepad");
     }
 
     #[test]
@@ -978,7 +1543,35 @@ mod tests {
     }
 
     #[test]
-    fn tidy_keeps_one_row_per_file_with_the_first_name() {
+    fn tidy_keeps_one_row_for_one_program_in_two_folders() {
+        // 22 Nov 2026, the laptop's picker: "Microsoft Edge" showed twice (Application\msedge.exe
+        // and its versioned copy), and "Freedom" twice (a copy under Windows\Installer).
+        let dir = tempfile::tempdir().unwrap();
+        let ver = dir.path().join("158.0");
+        std::fs::create_dir(&ver).unwrap();
+        let main = dir.path().join("msedge.exe");
+        let copy = ver.join("msedge.exe");
+        std::fs::write(&main, b"x").unwrap();
+        std::fs::write(&copy, b"x").unwrap();
+        let row = |path: &std::path::Path| FoundApp {
+            name: "Microsoft Edge".into(),
+            path: path.to_string_lossy().into_owned(),
+            icon: None,
+        };
+        // The longer path first: the shorter one still wins.
+        assert_eq!(tidy(vec![row(&copy), row(&main)]), vec![row(&main)]);
+        assert!(is_junk(
+            "Freedom",
+            r"C:\Windows\Installer\{67C6E08C-8F1A-4FD6-87A8-11AFDB68E56C}\FreedomBlocker.exe"
+        ));
+        assert!(!is_junk(
+            "Freedom",
+            r"C:\Program Files (x86)\Freedom\FreedomBlocker.exe"
+        ));
+    }
+
+    #[test]
+    fn tidy_keeps_one_row_per_file_two_rows_for_two_files_of_one_name() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("game.exe");
         std::fs::write(&exe, b"x").unwrap();
@@ -1006,12 +1599,83 @@ mod tests {
                 icon: None,
             },
         ]);
+        // One row per file (the first name of a file wins); a second file that shares the
+        // display name stays, so the Store and desktop copies of one app both show, told
+        // apart by the path on the row.
+        assert_eq!(
+            rows,
+            vec![
+                FoundApp {
+                    name: "Space Game".into(),
+                    path: p,
+                    icon: None
+                },
+                FoundApp {
+                    name: "SPACE GAME".into(),
+                    path: dir.path().join("other.exe").to_string_lossy().into(),
+                    icon: None
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_picker_keeps_same_name_apps_of_different_files() {
+        // The desktop install and the Store package of one app both show (ui-lists
+        // finding 7): a name alone never hides a different program file.
+        let dir = tempfile::tempdir().unwrap();
+        let desktop = dir.path().join(r"Programs\Spotify.exe");
+        let store = dir
+            .path()
+            .join(r"WindowsApps\SpotifyAB.SpotifyMusic_1.2.0_x64__8wekyb\Spotify.exe");
+        std::fs::create_dir_all(desktop.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        std::fs::write(&desktop, b"x").unwrap();
+        std::fs::write(&store, b"x").unwrap();
+        let rows = tidy(vec![
+            FoundApp {
+                name: "Spotify".into(),
+                path: desktop.to_string_lossy().into_owned(),
+                icon: None,
+            },
+            FoundApp {
+                name: "Spotify".into(),
+                path: store.to_string_lossy().into_owned(),
+                icon: None,
+            },
+        ]);
+        assert_eq!(rows.len(), 2, "both rows stay, one file each");
+        let paths: Vec<String> = rows.iter().map(|a| a.path.clone()).collect();
+        assert!(paths.contains(&desktop.to_string_lossy().into_owned()));
+        assert!(paths.contains(&store.to_string_lossy().into_owned()));
+    }
+
+    #[test]
+    fn running_names_store_apps_the_frame_host_holds() {
+        // The will-close line counts an open Store (UWP) app (R55): its window belongs to
+        // ApplicationFrameHost, so the running apps come from the frame-aware pid set the
+        // service's own window rule uses (desktop_window_pids), not titled windows alone.
+        let uwp = r"C:\Program Files\WindowsApps\Microsoft.Photos_2026.1.10.0_x64__8wekyb3d8bbwe\Photos.exe";
+        let rows = running_rows(
+            &[
+                (
+                    7,
+                    r"C:\Windows\System32\ApplicationFrameHost.exe".to_string(),
+                ),
+                (8, uwp.to_string()),
+                (9, r"C:\apps\Spotify.exe".to_string()),
+                (10, r"C:\apps\Idled.exe".to_string()),
+            ],
+            &[7, 8], // the pids the desktop rule owns: the frame host and the app inside it
+            r"C:\Windows",
+        );
+        // Photos is named; the frame host itself and pids that own no window are not.
         assert_eq!(
             rows,
             vec![FoundApp {
-                name: "Space Game".into(),
-                path: p,
-                icon: None
+                name: "Photos".to_string(),
+                path: uwp.to_string(),
+                icon: None,
             }]
         );
     }

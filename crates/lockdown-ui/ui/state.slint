@@ -31,6 +31,14 @@ export struct SchedRow {
     state: string,
 }
 
+// One scheduled block of Status that has not started: its words, and whether it can start
+// now or end later (a one-time block with an end time).
+export struct NextRow {
+    id: string,
+    text: string,
+    can-tighten: bool,
+}
+
 export struct DayRow {
     label: string,
     checked: bool,
@@ -38,6 +46,8 @@ export struct DayRow {
 
 // One more active block of Status, under the one Status shows big.
 export struct BlockRow {
+    id: string,
+    can-extend: bool,
     name: string,
     ends: string,
     left: string,
@@ -60,6 +70,12 @@ export struct BlockedRow {
     reason: string,
     path: string,
     at: string,
+}
+
+// One line of the Health section: good or not, and its words.
+export struct HealthRow {
+    ok: bool,
+    text: string,
 }
 
 // One line with a time: a notice of Status.
@@ -89,6 +105,9 @@ export struct TimeValue {
 // The block Status shows big.
 export struct HeroRow {
     shown: bool,
+    // The schedule id, and whether it can end later (a one-time block with an end time).
+    id: string,
+    can-extend: bool,
     list: string,
     kind: string,
     is-test: bool,
@@ -131,6 +150,9 @@ export global AppState {
     // True where the native file dialogs work (Windows, a Linux desktop session).
     in property <bool> has-dialogs;
     in property <bool> service-locked;
+    // The Chrome "Allow" of Settings is refused: a real lock counts, and a test block
+    // counts too (R28, R31), with the words that say so.
+    in property <bool> chrome-locked;
     in property <StatusRow> status-row;
 
     // ---- Settings (R10 to R14) ----
@@ -153,6 +175,8 @@ export global AppState {
     in-out property <int> list-index;
     in property <string> chosen-name;
     in property <string> chosen-kind;
+    // The chosen list is used by a running or scheduled block: its Delete button waits.
+    in property <bool> chosen-list-in-use;
     in property <[AppRow]> app-model;
     in property <[string]> recent-apps;
     in-out property <int> recent-index;
@@ -217,11 +241,20 @@ export global AppState {
     in property <HeroRow> hero;
     in property <StatsRow> stats;
     in property <[BlockRow]> block-rows;
-    in property <[string]> scheduled-next;
+    in property <[NextRow]> scheduled-next;
+    // The caption under the Scheduled rows shows only when a listed row carries its
+    // change buttons (finding 6 of the Status hunt, 22 Nov 2026).
+    in property <bool> scheduled-can-change;
     in property <[TimedRow]> notice-rows;
     in property <[string]> enforcing-apps;
     in property <[AllowRow]> allow-rows;
     in property <[BlockedRow]> blocked-rows;
+    // The Health section: the live lines, the last check's words ("" before the first),
+    // whether it passed, and whether a check runs now.
+    in property <[HealthRow]> health-rows;
+    in property <string> check-text;
+    in property <bool> check-ok;
+    in-out property <bool> check-running;
 
     // ---- the confirm (R19) ----
     in property <bool> confirm-shown;
@@ -280,11 +313,16 @@ export global AppState {
     callback sched-lasts-m-changed(string);
     callback repeat-kind-changed(int);
     callback day-toggled(int, bool);
+    callback schedule-list-picked(int);
     callback do-new-schedule();
     callback restart-app(int);
     callback start-allowance(int);
     callback stop-allowance(int);
-    callback end-test();
+    // R31: end one running test (the hero's or a row's); the id tells which.
+    callback end-test(string);
+    // Make a block stricter (R18 addendum): start it now, and/or end it `minutes` later.
+    callback tighten-block(string, bool, int);
+    callback run-check();
     callback confirm();
     callback cancel();
     callback picker-close();

@@ -39,6 +39,16 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
 };
+use windows_sys::Win32::Security::Cryptography::{
+    CertVerifyCertificateChainPolicy, CERT_CHAIN_POLICY_MICROSOFT_ROOT, CERT_CHAIN_POLICY_PARA,
+    CERT_CHAIN_POLICY_STATUS, MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG,
+};
+use windows_sys::Win32::Security::WinTrust::{
+    WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
+    WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
+    WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
+    WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+};
 use windows_sys::Win32::Security::{
     AccessCheck, DuplicateToken, GetTokenInformation, SecurityImpersonation, TokenUser,
     DACL_SECURITY_INFORMATION, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION,
@@ -46,8 +56,8 @@ use windows_sys::Win32::Security::{
     TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, DELETE, FILE_ADD_FILE,
-    FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE,
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, GetLongPathNameW, VerQueryValueW, DELETE,
+    FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE,
     FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_WRITE_DATA,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
@@ -136,6 +146,9 @@ struct FileNames {
     product_name: Option<String>,
     sha256: Option<String>,
     user_writable: bool,
+    /// R1 addendum (22 Nov 2026): see [`microsoft_signed`]; checked only when
+    /// [`needs_signature`] holds.
+    microsoft_signed: bool,
 }
 
 /// Cache key of a `FileNames` entry: (path, size, last write time, salt). The salt is the
@@ -263,6 +276,7 @@ impl WinPlatform {
             product_name: pe_string(path, "ProductName"),
             sha256: file_sha256(path),
             user_writable,
+            microsoft_signed: needs_signature(path) && microsoft_signed(path),
         };
         // Guard the cache so a long session with moving files cannot grow it forever.
         if self.name_cache.len() >= 20_000 {
@@ -659,6 +673,7 @@ impl Platform for WinPlatform {
                     session,
                     has_window: false,
                     file_user_writable: false,
+                    microsoft_signed: false,
                     cmdline: Vec::new(),
                     arg_files: Vec::new(),
                     arg_overflow: false,
@@ -680,6 +695,7 @@ impl Platform for WinPlatform {
             p.product_name = n.product_name;
             p.sha256 = n.sha256;
             p.file_user_writable = n.user_writable;
+            p.microsoft_signed = n.microsoft_signed;
             p.cmdline = self.cached_cmdline(p.pid);
             // RTF5, RTF9 (RT6W-02): arg files only while a block can act, and a scan
             // bound hit flags the process, so a cut-off scan cannot hide a blocked
@@ -858,8 +874,9 @@ fn is_frame_host_name(name: &str) -> bool {
     name.eq_ignore_ascii_case("applicationframehost.exe")
 }
 
-/// Full image path of `pid`, from `QueryFullProcessImageNameW`.
-fn process_path(pid: u32) -> Option<String> {
+/// Full image path of `pid`, from `QueryFullProcessImageNameW`, in the long form
+/// ([`long_path`], R43 addendum, 22 Nov 2026).
+pub(crate) fn process_path(pid: u32) -> Option<String> {
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return None;
@@ -876,7 +893,7 @@ fn process_path(pid: u32) -> Option<String> {
         } != FALSE;
         if ok {
             buf.truncate(len as usize);
-            break Some(u16_to_string(&buf));
+            break Some(long_path(&u16_to_string(&buf)));
         }
         // Windows asked for room (the path is long); grow and read again.
         if unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
@@ -892,12 +909,61 @@ fn process_path(pid: u32) -> Option<String> {
 /// The policy does not enforce such a process (R45 addendum, 21 Nov 2026): the lookup fails
 /// only for a process the service cannot open (it has SeDebugPrivilege), and then the kill
 /// cannot open it either, so blocking it only logged closes that never happened.
-fn process_session(pid: u32) -> u32 {
+pub(crate) fn process_session(pid: u32) -> u32 {
     let mut session: u32 = SESSION_UNKNOWN;
     if unsafe { ProcessIdToSessionId(pid, &mut session) } == FALSE {
         return SESSION_UNKNOWN;
     }
     session
+}
+
+/// R43 addendum (22 Nov 2026): the long spelling of `path`, so an app started through an 8.3
+/// short name (`C:\PROGRA~1\MyApp\app.exe`) still matches its allow entry
+/// (`C:\Program Files\MyApp\app.exe`). A `\\?\` prefix is dropped first. Only a path with a
+/// `~` can hold a short name, so other paths cost no file-system call. On any failure the
+/// path comes back as it was (without the prefix). Links, junctions and subst drives are
+/// not resolved here on purpose: a link read by path at snapshot time can be pointed
+/// somewhere else after the program started, and a blocked program would then look like an
+/// allowed one; a short name always names the same entry in the same folder.
+pub(crate) fn long_path(path: &str) -> String {
+    let plain = strip_verbatim(path);
+    if !plain.contains('~') {
+        return plain;
+    }
+    let wide = wide_string(&plain);
+    let mut size = 512usize;
+    loop {
+        let mut buf = vec![0u16; size];
+        let room = buf.len() as u32;
+        let len = unsafe { GetLongPathNameW(wide.as_ptr(), buf.as_mut_ptr(), room) } as usize;
+        if len == 0 {
+            return plain;
+        }
+        if len < buf.len() {
+            buf.truncate(len);
+            return strip_verbatim(&u16_to_string(&buf));
+        }
+        // `len` is the room it needs (with the terminating zero); grow once and read again.
+        if size > 32_768 {
+            return plain;
+        }
+        size = len + 1;
+    }
+}
+
+/// Drop a Win32 verbatim prefix: `\\?\C:\x` -> `C:\x`, `\\?\UNC\srv\share` ->
+/// `\\srv\share`. Any other path comes back unchanged.
+pub(crate) fn strip_verbatim(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return rest.to_string();
+        }
+    }
+    path.to_string()
 }
 
 /// The real Windows folder, read once (fix 4, 21 Nov 2026): `GetSystemWindowsDirectoryW` (the
@@ -1213,6 +1279,96 @@ fn pe_string(path: &str, field: &str) -> Option<String> {
 }
 
 /// The file's last write time in nanoseconds since the epoch; 0 when it cannot be read.
+/// R1 addendum (22 Nov 2026): only OneDrive's FileCoAuth.exe needs its signature read
+/// (`lockdown_core::exempt::is_onedrive_coauth`), so no other file pays for the check.
+fn needs_signature(path: &str) -> bool {
+    path.rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("FileCoAuth.exe"))
+}
+
+/// R1 addendum (22 Nov 2026): true when the file `path` has a valid embedded Authenticode
+/// signature (WinVerifyTrust) and the signer's chain ends in a Microsoft product root
+/// (`CERT_CHAIN_POLICY_MICROSOFT_ROOT`, product or application root, which checks the
+/// root's key, so a root that a user added does not pass). No revocation check and no network fetch, so a snapshot never
+/// waits on the network; a file without a signature or with a bad one is false.
+fn microsoft_signed(path: &str) -> bool {
+    let wide = wide_string(path);
+    let mut file = WINTRUST_FILE_INFO {
+        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: wide.as_ptr(),
+        ..Default::default()
+    };
+    let mut data = WINTRUST_DATA {
+        cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        Anonymous: WINTRUST_DATA_0 { pFile: &mut file },
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
+        ..Default::default()
+    };
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let status = unsafe {
+        WinVerifyTrust(
+            INVALID_HANDLE_VALUE as HWND,
+            &mut action,
+            &mut data as *mut WINTRUST_DATA as *mut core::ffi::c_void,
+        )
+    };
+    let mut ok = false;
+    if status == 0 {
+        let prov = unsafe { WTHelperProvDataFromStateData(data.hWVTStateData) };
+        if !prov.is_null() {
+            let signer = unsafe { WTHelperGetProvSignerFromChain(prov, 0, FALSE, 0) };
+            if !signer.is_null() {
+                let chain = unsafe { (*signer).pChainContext };
+                if !chain.is_null() {
+                    // Microsoft signs with product roots (Root Certificate Authority
+                    // 2010, for OneDrive) and with its application root (2011, for Edge),
+                    // and the policy checks the second only with the flag: either passes.
+                    ok = [
+                        0,
+                        MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG,
+                    ]
+                    .into_iter()
+                    .any(|flags| {
+                        let para = CERT_CHAIN_POLICY_PARA {
+                            cbSize: std::mem::size_of::<CERT_CHAIN_POLICY_PARA>() as u32,
+                            dwFlags: flags,
+                            ..Default::default()
+                        };
+                        let mut policy = CERT_CHAIN_POLICY_STATUS {
+                            cbSize: std::mem::size_of::<CERT_CHAIN_POLICY_STATUS>() as u32,
+                            ..Default::default()
+                        };
+                        let called = unsafe {
+                            CertVerifyCertificateChainPolicy(
+                                CERT_CHAIN_POLICY_MICROSOFT_ROOT,
+                                chain,
+                                &para,
+                                &mut policy,
+                            )
+                        };
+                        called != FALSE && policy.dwError == 0
+                    });
+                }
+            }
+        }
+    }
+    // Free the state WinVerifyTrust kept for the helper calls above.
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    unsafe {
+        WinVerifyTrust(
+            INVALID_HANDLE_VALUE as HWND,
+            &mut action,
+            &mut data as *mut WINTRUST_DATA as *mut core::ffi::c_void,
+        )
+    };
+    ok
+}
+
 fn meta_mtime_ns(meta: &fs::Metadata) -> u64 {
     meta.modified()
         .ok()
@@ -1667,6 +1823,129 @@ mod tests {
             "the test process and its parent share a session"
         );
         println!("own session id: {} (0 is normal over ssh)", me.session);
+    }
+
+    /// R1 addendum (22 Nov 2026): a file with an embedded Microsoft signature passes, the
+    /// unsigned test binary does not, and only FileCoAuth.exe is checked at all.
+    #[test]
+    fn r1_microsoft_signature_check() {
+        let me = std::env::current_exe().expect("current_exe works in tests");
+        assert!(
+            !microsoft_signed(&me.to_string_lossy()),
+            "the test binary is unsigned"
+        );
+        assert!(!microsoft_signed(r"C:\no\such\file.exe"));
+        assert!(needs_signature(
+            r"C:\Users\u\AppData\Local\Microsoft\OneDrive\1\FileCoAuth.exe"
+        ));
+        assert!(!needs_signature(r"C:\Windows\System32\cmd.exe"));
+        // Files Microsoft signs inside the file itself (not through a catalog).
+        let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+        let mut candidates = vec![
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".to_string(),
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe".to_string(),
+        ];
+        if let Ok(dirs) = fs::read_dir(format!(r"{local}\Microsoft\OneDrive")) {
+            for d in dirs.flatten() {
+                candidates.push(format!(r"{}\FileCoAuth.exe", d.path().display()));
+            }
+        }
+        let found: Vec<&String> = candidates
+            .iter()
+            .filter(|c| Path::new(c.as_str()).is_file())
+            .collect();
+        for file in &found {
+            assert!(microsoft_signed(file), "{file} is signed by Microsoft");
+            println!("signed by Microsoft: {file}");
+        }
+        if found.is_empty() {
+            println!("no Edge or OneDrive here: the positive check is skipped");
+        }
+    }
+
+    /// R43 addendum (22 Nov 2026): the `\\?\` prefix is dropped, plain paths stay as they are.
+    #[test]
+    fn r43_strip_verbatim_prefix() {
+        assert_eq!(
+            strip_verbatim(r"\\?\C:\Program Files\a.exe"),
+            r"C:\Program Files\a.exe"
+        );
+        assert_eq!(
+            strip_verbatim(r"\\?\UNC\srv\share\a.exe"),
+            r"\\srv\share\a.exe"
+        );
+        assert_eq!(
+            strip_verbatim(r"C:\Program Files\a.exe"),
+            r"C:\Program Files\a.exe"
+        );
+        assert_eq!(strip_verbatim(r"\\srv\share\a.exe"), r"\\srv\share\a.exe");
+        // A device path is no drive path: it stays as it was.
+        assert_eq!(
+            strip_verbatim(r"\\?\Volume{1234}\a.exe"),
+            r"\\?\Volume{1234}\a.exe"
+        );
+        assert_eq!(long_path(r"\\?\C:\Windows"), r"C:\Windows");
+    }
+
+    /// The 8.3 short form of `path`, or `None` when the volume makes no short names.
+    fn short_path(path: &str) -> Option<String> {
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let wide = wide_string(path);
+        let mut buf = vec![0u16; 1024];
+        let size = buf.len() as u32;
+        let len = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), size) } as usize;
+        if len == 0 || len >= buf.len() {
+            return None;
+        }
+        buf.truncate(len);
+        let short = u16_to_string(&buf);
+        (!short.eq_ignore_ascii_case(path)).then_some(short)
+    }
+
+    /// R43 addendum (22 Nov 2026): a program started through an 8.3 short path is reported
+    /// with its long path, so it matches an allow entry saved with the long path.
+    #[test]
+    fn r43_short_path_launch_reports_long_path() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().join("lockdown long folder name");
+        std::fs::create_dir(&dir).expect("make the long folder");
+        let exe = dir.join("long program name.exe");
+        std::fs::copy(r"C:\Windows\System32\cmd.exe", &exe).expect("copy cmd.exe");
+        let long = long_path(&exe.to_string_lossy());
+        let Some(short) = short_path(&long) else {
+            println!("this volume makes no 8.3 names; nothing to check");
+            return;
+        };
+        assert!(short.contains('~'), "a short form: {short}");
+        assert!(
+            long_path(&short).eq_ignore_ascii_case(&long),
+            "{short} expands to {long}"
+        );
+
+        let mut child = std::process::Command::new(&short)
+            .args(["/c", "ping -n 4 127.0.0.1 > nul"])
+            .spawn()
+            .expect("start the copy through its short path");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let pid = child.id();
+        let seen = process_path(pid);
+        let snap = WinPlatform::new().snapshot();
+        let _ = child.kill();
+        let _ = child.wait();
+        let seen = seen.expect("the image path of the child");
+        assert!(
+            seen.eq_ignore_ascii_case(&long),
+            "started as {short}, reported as {seen}, want {long}"
+        );
+        let row = snap
+            .iter()
+            .find(|p| p.pid == pid)
+            .expect("the child is in the snapshot");
+        assert!(
+            row.path.eq_ignore_ascii_case(&long),
+            "snapshot path {}",
+            row.path
+        );
     }
 
     #[test]

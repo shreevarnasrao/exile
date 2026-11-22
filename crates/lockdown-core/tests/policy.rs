@@ -7,7 +7,7 @@ use lockdown_core::model::{
     AppEntry, AppList, ArgFile, BlockAction, EndRule, ListKind, Millis, Os, ProcessInfo, Schedule,
     Settings, State,
 };
-use lockdown_core::policy::{any_enforcing, decide, PolicyInput, Verdict};
+use lockdown_core::policy::{any_enforcing, decide, decide_all, PolicyInput, Verdict};
 
 const WIN: Os = Os::Windows;
 const LIN: Os = Os::Linux;
@@ -36,6 +36,7 @@ fn proc(path: &str) -> ProcessInfo {
         session: 1,
         has_window: true,
         file_user_writable: false,
+        microsoft_signed: false,
         cmdline: Vec::new(),
         arg_files: Vec::new(),
         arg_overflow: false,
@@ -452,6 +453,193 @@ fn r28_chrome_blocked_by_default() {
     assert_eq!(decide(&ip3, &chrome), Verdict::Allow);
 }
 
+/// The Health check's test block blocks only its test app: Chrome, Task Manager and Settings
+/// stay open (21 Nov 2026: the check closed Chrome). A real block, or a test block of the
+/// owner's, still closes them.
+#[test]
+fn self_check_block_starts_no_global_rule() {
+    let chrome = with_pe(
+        with_sha(
+            proc(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            CHROME_SHA,
+        ),
+        "chrome.exe",
+        "Google Chrome",
+    );
+    let taskmgr = with_pe(
+        proc(r"C:\Windows\System32\taskmgr.exe"),
+        "taskmgr.exe",
+        "Microsoft® Windows® Operating System",
+    );
+    let probe = proc(r"C:\Users\u\AppData\Local\Temp\lockdown-check-1\lockdown-check.exe");
+    let decide_at = |st: &State, p: &ProcessInfo| {
+        let mut ip = input(st);
+        ip.now = Some(at(10, 0));
+        decide(&ip, p)
+    };
+    let mut st = state();
+    st.settings.block_task_manager = true;
+    st.lists.push(block_list(
+        "check-1",
+        &[r"C:\Users\u\AppData\Local\Temp\lockdown-check-1\lockdown-check.exe"],
+    ));
+    let mut check = sched("check-1-test", "check-1", at(9, 0), at(12, 0));
+    check.test_mode = true;
+    st.schedules.push(check);
+    assert_eq!(decide_at(&st, &probe), Verdict::Block);
+    assert_eq!(decide_at(&st, &chrome), Verdict::Allow);
+    assert_eq!(decide_at(&st, &taskmgr), Verdict::Allow);
+
+    // The same id on a real block counts as a real block.
+    let mut real = st.clone();
+    real.schedules[0].test_mode = false;
+    assert_eq!(decide_at(&real, &chrome), Verdict::Block);
+    assert_eq!(decide_at(&real, &taskmgr), Verdict::Block);
+
+    // Another test block next to the check: the global rules hold.
+    let mut both = st.clone();
+    let mut other = sched("t2", "check-1", at(9, 0), at(12, 0));
+    other.test_mode = true;
+    both.schedules.push(other);
+    assert_eq!(decide_at(&both, &chrome), Verdict::Block);
+}
+
+/// R10, R11 (21 Nov 2026): an allow list that does not name Task Manager or Settings does
+/// not close them; only their switches do.
+#[test]
+fn allow_list_leaves_task_manager_and_settings_to_their_switches() {
+    let taskmgr = with_pe(
+        proc(r"C:\Windows\System32\taskmgr.exe"),
+        "taskmgr.exe",
+        "Task Manager",
+    );
+    let settings_app = with_pe(
+        proc(r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe"),
+        "SystemSettings.exe",
+        "Settings",
+    );
+    let mut st = state();
+    // Both switches are on by default; turn them off to see what the allow list alone does.
+    st.settings.block_task_manager = false;
+    st.settings.block_settings = false;
+    st.lists.push(allow_list(
+        "work",
+        &[r"C:\Users\u\AppData\Local\Programs\t3code\T3 Code (Beta).exe"],
+    ));
+    st.schedules.push(sched("s1", "work", at(9, 0), at(12, 0)));
+    let ip = input(&st);
+    assert_eq!(decide(&ip, &taskmgr), Verdict::Allow);
+    assert_eq!(decide(&ip, &settings_app), Verdict::Allow);
+    let game = proc(r"C:\Games\game.exe");
+    assert_eq!(decide(&ip, &game), Verdict::Block);
+
+    st.settings.block_task_manager = true;
+    st.settings.block_settings = true;
+    let ip = input(&st);
+    assert_eq!(decide(&ip, &taskmgr), Verdict::Block);
+    assert_eq!(decide(&ip, &settings_app), Verdict::Block);
+}
+
+/// Allow lists on Windows (21 Nov 2026): the windowless children of an allowed app (the
+/// shells and tools an allowed editor runs) stay open, through a chain; a child with a
+/// window, and a child a block list names, still close.
+#[test]
+fn allowed_app_keeps_its_windowless_children() {
+    let ide_path = r"C:\Users\u\AppData\Local\Programs\t3code\T3 Code (Beta).exe";
+    let mut st = state();
+    st.lists.push(allow_list("work", &[ide_path]));
+    st.lists.push(block_list("games", &[r"C:\Games\game.exe"]));
+    st.schedules.push(sched("s1", "work", at(9, 0), at(12, 0)));
+    st.schedules.push(sched("s2", "games", at(9, 0), at(12, 0)));
+    let ip = input(&st);
+    let with = |path: &str, pid: u32, ppid: u32, window: bool| {
+        let mut p = proc(path);
+        p.pid = pid;
+        p.ppid = ppid;
+        p.has_window = window;
+        p
+    };
+    let procs = vec![
+        with(ide_path, 10, 1, true),
+        with(r"C:\Windows\System32\cmd.exe", 11, 10, false),
+        with(r"C:\Program Files\Git\cmd\git.exe", 12, 11, false),
+        with(r"C:\Users\u\AppData\Local\node\node.exe", 13, 12, false),
+        // A window from the allowed app's shell: an app of its own.
+        with(r"C:\Users\u\Apps\other.exe", 14, 11, true),
+        // Named by a block list: closes even as a child.
+        with(r"C:\Games\game.exe", 15, 11, false),
+        // Not a child of the allowed app.
+        with(r"C:\Users\u\Apps\tool.exe", 16, 1, false),
+    ];
+    assert_eq!(
+        decide_all(&ip, &procs),
+        vec![
+            Verdict::Allow,
+            Verdict::Allow,
+            Verdict::Allow,
+            Verdict::Allow,
+            Verdict::Block,
+            Verdict::Block,
+            Verdict::Block,
+        ]
+    );
+
+    // Linux has no window data in v1: a child stays enforced there.
+    let lin_procs = vec![
+        with("/home/u/apps/ide", 10, 1, false),
+        with("/usr/bin/bash", 11, 10, false),
+    ];
+    let mut st_l = state();
+    st_l.lists.push(allow_list("work", &["/home/u/apps/ide"]));
+    st_l.schedules
+        .push(sched("s1", "work", at(9, 0), at(12, 0)));
+    let mut ip_l = input(&st_l);
+    ip_l.os = Os::Linux;
+    assert_eq!(
+        decide_all(&ip_l, &lin_procs),
+        vec![Verdict::Allow, Verdict::Block]
+    );
+}
+
+/// R30 under the R45 addendum (22 Nov 2026): a windowless child of an allowed shell is still
+/// blocked when it runs from the install folder of an app the block closes. Without this, a
+/// game's windowless server started from cmd stayed open while the game itself closed.
+#[test]
+fn freed_child_in_a_blocked_apps_folder_still_closes() {
+    let ide_path = r"C:\Users\u\AppData\Local\Programs\t3code\T3 Code (Beta).exe";
+    let mut st = state();
+    st.lists.push(allow_list("work", &[ide_path]));
+    st.schedules.push(sched("s1", "work", at(9, 0), at(12, 0)));
+    let ip = input(&st);
+    let mut ide = proc(ide_path);
+    ide.pid = 10;
+    ide.ppid = 1;
+    let mut game = proc(r"C:\Program Files\Steam\steamapps\common\Game\game.exe");
+    game.pid = 20;
+    game.ppid = 1;
+    let procs = vec![
+        ide,
+        background(r"C:\Windows\System32\cmd.exe", 11, 10),
+        game,
+        background(
+            r"C:\Program Files\Steam\steamapps\common\Game\server.exe",
+            21,
+            11,
+        ),
+        background(r"C:\Program Files\Git\usr\bin\bash.exe", 22, 11),
+    ];
+    assert_eq!(
+        decide_all(&ip, &procs),
+        vec![
+            Verdict::Allow,
+            Verdict::Allow,
+            Verdict::Block,
+            Verdict::Block,
+            Verdict::Allow,
+        ]
+    );
+}
+
 /// R29: copies of Chrome are blocked even when Chrome itself is allowed elsewhere.
 #[test]
 fn r29_chrome_copies_blocked() {
@@ -708,7 +896,7 @@ fn r45_addendum_allowlist_keeps_windowless_system_processes() {
 /// Fix 1 counter-cases (R52): what the addendum does NOT exempt. A windowless exe in a
 /// user-writable folder (%LOCALAPPDATA%, Downloads, Desktop, Windows\Temp), the same exe from
 /// a protected folder once it shows a window, a path that climbs out with `..`, script hosts
-/// and admin tools, and every block-list match stay blocked.
+/// (except the R1 essential tools) and admin tools, and every block-list match stay blocked.
 #[test]
 fn r45_addendum_counter_cases_stay_blocked() {
     let st = vscode_allow_state();
@@ -723,8 +911,8 @@ fn r45_addendum_counter_cases_stay_blocked() {
         r"C:\Windows\System32\Tasks\x.exe",
         r"C:\Program Files\..\Users\bob\agent.exe",
         r"D:\Program Files\Agent\agent.exe",
-        r"C:\Windows\System32\cmd.exe",
-        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        // cmd.exe and PowerShell are essential tools (R1 addendum, 21 Nov 2026): see
+        // `allow_list_keeps_essential_windows_tools`.
         r"C:\Program Files\Python312\python.exe",
         r"C:\Windows\System32\taskkill.exe",
         r"C:\Windows\System32\sc.exe",
@@ -890,5 +1078,197 @@ fn r45_addendum_windows_folder_comes_from_the_platform() {
     assert_eq!(
         decide(&c, &proc(r"C:\Windows\explorer.exe")),
         Verdict::Allow
+    );
+}
+
+/// R1 addendum (21 Nov 2026): under an allow list, Windows' essential tools stay open in their
+/// real folders, with their windowless children. A renamed copy elsewhere, and a tool a block
+/// list names, still close.
+#[test]
+fn allow_list_keeps_essential_windows_tools() {
+    let mut st = state();
+    st.lists.push(allow_list(
+        "work",
+        &[r"C:\Users\u\AppData\Local\Programs\t3code\T3 Code (Beta).exe"],
+    ));
+    st.schedules.push(sched("s1", "work", at(9, 0), at(12, 0)));
+    let ip = input(&st);
+    let open_paths = [
+        r"C:\Windows\System32\cmd.exe",
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell_ise.exe",
+        r"C:\Program Files\PowerShell\7\pwsh.exe",
+        r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.25.3131.0_x64__8wekyb3d8bbwe\WindowsTerminal.exe",
+        r"C:\Program Files\WindowsApps\Microsoft.SecHealthUI_1000.29429.1000.0_x64__8wekyb3d8bbwe\SecHealthUI.exe",
+        r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch_11.2609.15.0_x64__8wekyb3d8bbwe\SnippingTool\SnippingTool.exe",
+        r"C:\Windows\System32\MdSched.exe",
+    ];
+    for path in open_paths {
+        let mut p = proc(path);
+        p.has_window = true;
+        assert_eq!(decide(&ip, &p), Verdict::Allow, "{path}");
+    }
+    let closed_paths = [
+        // Renamed copies outside Windows' folders.
+        r"C:\Users\u\Downloads\cmd.exe",
+        r"C:\Games\PowerShell\7\pwsh.exe",
+        r"C:\Program Files\PowerShell\7\sub\pwsh.exe",
+        r"C:\Windows\Temp\..\System32\cmd.exe",
+        // Other Microsoft store apps and Windows programs.
+        r"C:\Program Files\WindowsApps\Microsoft.MicrosoftSolitaireCollection_4.20.0_x64__8wekyb3d8bbwe\Solitaire.exe",
+        r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.25.3131.0_x64__8wekyb3d8bbwe\game.exe",
+        r"C:\Program Files (x86)\Windows Media Player\wmplayer.exe",
+        r"C:\Windows\System32\notepad.exe",
+    ];
+    for path in closed_paths {
+        let mut p = proc(path);
+        p.has_window = true;
+        assert_eq!(decide(&ip, &p), Verdict::Block, "{path}");
+    }
+
+    // A windowless program a shell runs stays open; one with a window closes.
+    let with = |path: &str, pid: u32, ppid: u32, window: bool| {
+        let mut p = proc(path);
+        p.pid = pid;
+        p.ppid = ppid;
+        p.has_window = window;
+        p
+    };
+    let procs = vec![
+        with(r"C:\Windows\System32\cmd.exe", 20, 1, true),
+        with(
+            r"C:\Users\u\AppData\Local\Programs\Python\Python311\python.exe",
+            21,
+            20,
+            false,
+        ),
+        with(r"C:\Users\u\Apps\other.exe", 22, 20, true),
+    ];
+    assert_eq!(
+        decide_all(&ip, &procs),
+        vec![Verdict::Allow, Verdict::Allow, Verdict::Block]
+    );
+
+    // A block list that names one still closes it.
+    st.lists
+        .push(block_list("shells", &[r"C:\Windows\System32\cmd.exe"]));
+    st.schedules
+        .push(sched("s2", "shells", at(9, 0), at(12, 0)));
+    let ip = input(&st);
+    let mut cmd = proc(r"C:\Windows\System32\cmd.exe");
+    cmd.has_window = true;
+    assert_eq!(decide(&ip, &cmd), Verdict::Block);
+}
+
+/// R1 addendum (22 Nov 2026, owner's choice): under an allow list, OneDrive's FileCoAuth.exe
+/// stays open only when it is in OneDrive's own folder, its version resource names it, the
+/// platform found a Microsoft signature, and it has no window. A block list still closes it,
+/// and so does R30 when its parent is blocked.
+#[test]
+fn allow_list_keeps_signed_onedrive_coauth() {
+    let mut st = state();
+    st.lists.push(allow_list(
+        "work",
+        &[r"C:\Users\u\AppData\Local\Programs\t3code\T3 Code (Beta).exe"],
+    ));
+    st.schedules.push(sched("s1", "work", at(9, 0), at(12, 0)));
+    let ip = input(&st);
+    let coauth = |path: &str, signed: bool, pe: &str, window: bool| {
+        let mut p = with_pe(proc(path), pe, "Microsoft OneDrive");
+        p.microsoft_signed = signed;
+        p.has_window = window;
+        p.file_user_writable = true;
+        p
+    };
+    let user = r"C:\Users\u\AppData\Local\Microsoft\OneDrive\26.204.1019.0007\FileCoAuth.exe";
+    for path in [
+        user,
+        r"C:\Program Files\Microsoft OneDrive\26.204.1019.0007\FileCoAuth.exe",
+        r"c:/program files (x86)/microsoft onedrive/26.1/filecoauth.exe",
+    ] {
+        assert_eq!(
+            decide(&ip, &coauth(path, true, "FileCoAuth.exe", false)),
+            Verdict::Allow,
+            "{path}"
+        );
+    }
+    let closed = [
+        // Not signed by Microsoft: a renamed program.
+        coauth(user, false, "FileCoAuth.exe", false),
+        // A renamed Microsoft program: its version resource names another file.
+        coauth(user, true, "msedge.exe", false),
+        // A window: FileCoAuth.exe has none.
+        coauth(user, true, "FileCoAuth.exe", true),
+        // Another folder or another depth.
+        coauth(
+            r"C:\Users\u\Downloads\26.1\FileCoAuth.exe",
+            true,
+            "FileCoAuth.exe",
+            false,
+        ),
+        coauth(
+            r"C:\Users\u\AppData\Local\Microsoft\OneDrive\FileCoAuth.exe",
+            true,
+            "FileCoAuth.exe",
+            false,
+        ),
+        coauth(
+            r"C:\Users\u\AppData\Local\Microsoft\OneDrive\26.1\x\FileCoAuth.exe",
+            true,
+            "FileCoAuth.exe",
+            false,
+        ),
+        coauth(
+            r"C:\Users\u\AppData\Local\Microsoft\OneDrive\..\OneDrive\26.1\FileCoAuth.exe",
+            true,
+            "FileCoAuth.exe",
+            false,
+        ),
+        // Another file in OneDrive's folder.
+        coauth(
+            r"C:\Users\u\AppData\Local\Microsoft\OneDrive\26.1\OneDrive.exe",
+            true,
+            "FileCoAuth.exe",
+            false,
+        ),
+    ];
+    for p in &closed {
+        assert_eq!(decide(&ip, p), Verdict::Block, "{}", p.path);
+    }
+
+    // R30: it goes with a blocked parent.
+    let mut parent = proc(r"C:\Users\u\Games\game.exe");
+    parent.pid = 30;
+    let mut child = coauth(user, true, "FileCoAuth.exe", false);
+    child.pid = 31;
+    child.ppid = 30;
+    assert_eq!(
+        decide_all(&ip, &[parent, child]),
+        vec![Verdict::Block, Verdict::Block]
+    );
+
+    // Live bug (22 Nov 2026): OneDrive's sync service in the same version folder is not
+    // listed and closes; FileCoAuth.exe stays open all the same (no R30 folder tie).
+    let mut sync = proc(
+        r"C:\Users\u\AppData\Local\Microsoft\OneDrive\26.204.1019.0007\OneDrive.Sync.Service.exe",
+    );
+    sync.pid = 40;
+    sync.has_window = false;
+    sync.file_user_writable = true;
+    let mut helper = coauth(user, true, "FileCoAuth.exe", false);
+    helper.pid = 41;
+    helper.ppid = 1234;
+    assert_eq!(
+        decide_all(&ip, &[sync, helper]),
+        vec![Verdict::Block, Verdict::Allow]
+    );
+
+    // A block list that names it still closes it.
+    st.lists.push(block_list("sync", &[user]));
+    st.schedules.push(sched("s2", "sync", at(9, 0), at(12, 0)));
+    let ip = input(&st);
+    assert_eq!(
+        decide(&ip, &coauth(user, true, "FileCoAuth.exe", false)),
+        Verdict::Block
     );
 }

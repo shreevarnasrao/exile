@@ -34,6 +34,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use lockdown_core::ipc::{self, Request, Response};
+use lockdown_core::model::SESSION_UNKNOWN;
+
+use crate::engine::Caller;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, LocalFree, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED,
@@ -54,8 +57,9 @@ use windows_sys::Win32::System::Pipes::{
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
-/// One request answered by the engine.
-pub type Handler = Arc<dyn Fn(Request) -> Response + Send + Sync>;
+/// One request answered by the engine, with who sent it (read from the OS at connect time,
+/// R45 addendum, 22 Nov 2026).
+pub type Handler = Arc<dyn Fn(Request, &Caller) -> Response + Send + Sync>;
 
 /// At most this many client connections are served at once; extra clients are closed.
 const MAX_CLIENTS: usize = 16;
@@ -96,6 +100,24 @@ pub fn serve(
     handler: Handler,
     stop: Arc<AtomicBool>,
 ) -> io::Result<()> {
+    serve_counted(
+        pipe_name,
+        token,
+        handler,
+        stop,
+        Arc::new(AtomicUsize::new(0)),
+    )
+}
+
+/// [`serve`], with `watchers` counting the live stop-watcher threads, so a test can check
+/// that every listening instance releases its watcher on every path.
+fn serve_counted(
+    pipe_name: &str,
+    token: String,
+    handler: Handler,
+    stop: Arc<AtomicBool>,
+    watchers: Arc<AtomicUsize>,
+) -> io::Result<()> {
     let sd = make_security_descriptor()?;
     let _sd = LocalFreeOnDrop(sd);
     let name: Vec<u16> = pipe_name.encode_utf16().chain([0]).collect();
@@ -113,14 +135,10 @@ pub fn serve(
         let handle = make_instance(&name, &sec, first)?;
         first = false;
         // When `stop` fires while we block in ConnectNamedPipe, the watcher opens one dummy
-        // client connection, which ends the block.
-        let served = Arc::new(AtomicBool::new(false));
-        {
-            let stop = Arc::clone(&stop);
-            let served = Arc::clone(&served);
-            let name = pipe_name.to_string();
-            thread::spawn(move || stop_watcher(stop, served, name));
-        }
+        // client connection, which ends the block. The guard releases the watcher when this
+        // instance is served and on every early exit (`continue`, `return`), so no watcher
+        // outlives its instance.
+        let watcher = spawn_stop_watcher(&stop, pipe_name, &watchers);
         let connect_ev = match create_event() {
             Ok(ev) => ev,
             Err(e) => {
@@ -168,7 +186,7 @@ pub fn serve(
             }
         }
         unsafe { CloseHandle(connect_ev) };
-        served.store(true, Ordering::Relaxed);
+        drop(watcher);
         if stop.load(Ordering::Relaxed) {
             close_instance(handle);
             return Ok(());
@@ -194,6 +212,9 @@ pub fn serve(
                 return Err(e);
             }
         };
+        // Who connected, read once from the OS now (R45 addendum, 22 Nov 2026): the engine
+        // takes window reports only from the desktop app in the install folder.
+        let caller = caller_of(handle);
         clients.fetch_add(1, Ordering::Relaxed);
         let clients = Arc::clone(&clients);
         let token = token.clone();
@@ -204,17 +225,30 @@ pub fn serve(
             write_ev,
         };
         thread::spawn(move || {
-            client_session(session, &token, &handler);
+            client_session(session, &token, &handler, &caller);
             clients.fetch_sub(1, Ordering::Relaxed);
         });
     }
 }
 
-/// The pid of the process at the other end of the pipe, for the log.
+/// The pid of the process at the other end of the pipe.
 pub fn client_pid(handle: HANDLE) -> Option<u32> {
     let mut pid: u32 = 0;
     let ok = unsafe { GetNamedPipeClientProcessId(handle, &mut pid) };
     (ok != 0).then_some(pid)
+}
+
+/// The client process's image path (long form) and session, from its pid (R45 addendum,
+/// 22 Nov 2026). Unknown parts stay `None`, and such a caller may not report windows.
+fn caller_of(handle: HANDLE) -> Caller {
+    let Some(pid) = client_pid(handle) else {
+        return Caller::default();
+    };
+    let session = super::procs::process_session(pid);
+    Caller {
+        path: super::procs::process_path(pid),
+        session: (session != SESSION_UNKNOWN).then_some(session),
+    }
 }
 
 /// 32 random bytes as lower-case hex: the per-boot token (R34).
@@ -316,6 +350,35 @@ fn close_instance(handle: HANDLE) {
     }
 }
 
+/// Sets the watcher's `served` flag when dropped, so the watcher of one listening instance
+/// exits on every path that leaves the instance.
+struct WatcherRelease(Arc<AtomicBool>);
+
+impl Drop for WatcherRelease {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Start the stop watcher for one listening instance; `watchers` counts it while it lives.
+fn spawn_stop_watcher(
+    stop: &Arc<AtomicBool>,
+    pipe_name: &str,
+    watchers: &Arc<AtomicUsize>,
+) -> WatcherRelease {
+    let served = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(stop);
+    let flag = Arc::clone(&served);
+    let name = pipe_name.to_string();
+    let watchers = Arc::clone(watchers);
+    watchers.fetch_add(1, Ordering::Relaxed);
+    thread::spawn(move || {
+        stop_watcher(stop, flag, name);
+        watchers.fetch_sub(1, Ordering::Relaxed);
+    });
+    WatcherRelease(served)
+}
+
 /// Wait for `stop`; then open one dummy client connection so the blocked
 /// `ConnectNamedPipe` in the server returns. Exits at once when the instance is served.
 fn stop_watcher(stop: Arc<AtomicBool>, served: Arc<AtomicBool>, name: String) {
@@ -332,8 +395,8 @@ fn stop_watcher(stop: Arc<AtomicBool>, served: Arc<AtomicBool>, name: String) {
 }
 
 /// Talk to one client until it goes away or misbehaves, then close the pipe.
-fn client_session(session: ClientIo, token: &str, handler: &Handler) {
-    client_talk(&session, token, handler, HELLO_WINDOW, IDLE_WINDOW);
+fn client_session(session: ClientIo, token: &str, handler: &Handler, caller: &Caller) {
+    client_talk(&session, token, handler, caller, HELLO_WINDOW, IDLE_WINDOW);
     // No FlushFileBuffers here (RT9L-01): the flush waits until a client has read every
     // buffered byte, and a client that never reads would hold this thread for ever. The
     // writes already carry the idle window in client_talk; what is still buffered when the
@@ -351,6 +414,7 @@ pub(crate) fn client_talk(
     io: &ClientIo,
     token: &str,
     handler: &Handler,
+    caller: &Caller,
     hello_window: Duration,
     idle_window: Duration,
 ) {
@@ -374,7 +438,7 @@ pub(crate) fn client_talk(
             NextLine::Gone => return,
         };
         let response = match decode_request(&line) {
-            Ok(request) => handler(request),
+            Ok(request) => handler(request, caller),
             Err(()) => Response::Error {
                 message: "bad request".to_string(),
             },
@@ -589,7 +653,7 @@ mod tests {
     const TOKEN: &str = "boot-token-0123456789abcdef";
 
     fn handled() -> Handler {
-        Arc::new(|request| match request {
+        Arc::new(|request, _caller| match request {
             Request::GetStatus => Response::Error {
                 message: "handled".to_string(),
             },
@@ -790,6 +854,66 @@ mod tests {
         });
     }
 
+    /// Wait up to 3 s for `count` to drop to `at_most`; answer the last value seen.
+    fn settle(count: &AtomicUsize, at_most: usize) -> usize {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let now = count.load(Ordering::Relaxed);
+            if now <= at_most || Instant::now() >= deadline {
+                return now;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn r34_stop_watcher_released_on_drop() {
+        // Service finding 3 (22 Nov 2026): dropping the release guard ends the watcher,
+        // so an early exit from a listening instance frees its thread.
+        let stop = Arc::new(AtomicBool::new(false));
+        let watchers = Arc::new(AtomicUsize::new(0));
+        let guards: Vec<WatcherRelease> = (0..8)
+            .map(|_| spawn_stop_watcher(&stop, &unique_pipe(), &watchers))
+            .collect();
+        assert_eq!(watchers.load(Ordering::Relaxed), 8);
+        drop(guards);
+        assert_eq!(
+            settle(&watchers, 0),
+            0,
+            "every watcher ended after its release"
+        );
+    }
+
+    #[test]
+    fn r34_clients_that_hang_up_leave_no_watchers() {
+        // Service finding 3 (22 Nov 2026): clients that open the pipe and close it at once
+        // (some of them before the connect completes, the ERROR_NO_DATA path) leave only
+        // the watcher of the one instance that is listening now.
+        with_deadline(|| {
+            let name = unique_pipe();
+            let stop = Arc::new(AtomicBool::new(false));
+            let watchers = Arc::new(AtomicUsize::new(0));
+            {
+                let (name, stop, watchers) =
+                    (name.clone(), Arc::clone(&stop), Arc::clone(&watchers));
+                thread::spawn(move || {
+                    serve_counted(&name, TOKEN.to_string(), handled(), stop, watchers)
+                        .expect("serve runs")
+                });
+            }
+            for _ in 0..300 {
+                drop(connect(&name));
+            }
+            assert!(
+                settle(&watchers, 1) <= 1,
+                "stop watchers leaked: {}",
+                watchers.load(Ordering::Relaxed)
+            );
+            stop.store(true, Ordering::Relaxed);
+            assert_eq!(settle(&watchers, 0), 0, "the last watcher ends on stop");
+        });
+    }
+
     fn hello(token: &str) -> String {
         ipc::encode(&Request::Hello {
             protocol: ipc::PROTOCOL,
@@ -888,7 +1012,14 @@ mod tests {
             // The server thread mirrors client_session: when the talk ends, it closes
             // the handles, which is what the client sees as the disconnect (R34).
             let session = thread::spawn(move || {
-                client_talk(&io, &token, &handler, hello_window, idle);
+                client_talk(
+                    &io,
+                    &token,
+                    &handler,
+                    &Caller::default(),
+                    hello_window,
+                    idle,
+                );
                 unsafe {
                     let _ = CloseHandle(io.read_ev);
                     let _ = CloseHandle(io.write_ev);

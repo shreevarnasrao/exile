@@ -19,8 +19,9 @@ use crate::focus;
 use crate::icons::Icon;
 use crate::vm::{friendly, friendly_date, AppVM, CONFIRM_TEXT};
 use crate::{
-    AllowRow, AppRow, AppState, BlockRow, BlockedRow, ChipRow, DateValue, DayRow, HeroRow, ListRow,
-    LockdownUI, PickRow, SchedRow, StatsRow, StatusRow, TimeValue, TimedRow,
+    AllowRow, AppRow, AppState, BlockRow, BlockedRow, ChipRow, DateValue, DayRow, HealthRow,
+    HeroRow, ListRow, LockdownUI, NextRow, PickRow, SchedRow, StatsRow, StatusRow, TimeValue,
+    TimedRow,
 };
 
 fn now_millis() -> Millis {
@@ -48,6 +49,8 @@ pub struct PickSnap {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeroSnap {
     pub shown: bool,
+    pub id: String,
+    pub can_extend: bool,
     pub list: String,
     pub kind: String,
     pub is_test: bool,
@@ -84,6 +87,9 @@ pub struct Snapshot {
     pub message: String,
     pub has_dialogs: bool,
     pub service_locked: bool,
+    /// The Chrome "Allow" is refused: a real block counts (service_locked) and a test
+    /// counts too (finding 3 of the Status hunt, 22 Nov 2026).
+    pub chrome_locked: bool,
     pub status: StatusSnap,
     // Settings
     pub use_24h: bool,
@@ -99,6 +105,8 @@ pub struct Snapshot {
     pub list_index: i32,
     pub chosen_name: String,
     pub chosen_kind: String,
+    /// True when a running or scheduled block uses the chosen list (the Delete rule).
+    pub chosen_list_in_use: bool,
     pub apps: Vec<AppSnap>,
     pub recent_apps: Vec<String>,
     pub recent_index: i32,
@@ -150,12 +158,22 @@ pub struct Snapshot {
     // Status
     pub hero: HeroSnap,
     pub stats: [String; 3],
-    pub block_rows: Vec<(String, String, String, bool, bool)>,
-    pub scheduled_next: Vec<String>,
+    /// id, can end later, name, ends, left, in break, is test.
+    pub block_rows: Vec<(String, bool, String, String, String, bool, bool)>,
+    /// id, words, can start now or end later.
+    pub scheduled_next: Vec<(String, String, bool)>,
+    /// True when at least one row under "Scheduled" carries its Start now and +15 min
+    /// buttons, so the caption under them promises only what those rows can do (finding 6
+    /// of the Status hunt, 22 Nov 2026).
+    pub sched_can_change: bool,
     pub notice_rows: Vec<(String, String)>,
     pub enforcing_apps: Vec<String>,
     pub allow_rows: Vec<(String, String, bool, bool)>,
     pub blocked_rows: Vec<(String, String, String, String)>,
+    pub health_rows: Vec<(bool, String)>,
+    pub check_text: String,
+    pub check_ok: bool,
+    pub check_count: u32,
     // The confirm (R19)
     pub confirm_shown: bool,
     pub confirm_text: String,
@@ -247,6 +265,7 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
             || (cfg!(target_os = "linux")
                 && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| !d.is_empty())),
         service_locked: vm.locked(),
+        chrome_locked: vm.chrome_locked(),
         use_24h,
         block_task_manager: s.settings.block_task_manager,
         block_settings: s.settings.block_settings,
@@ -300,6 +319,7 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
         None => "",
     }
     .to_string();
+    out.chosen_list_in_use = vm.chosen_list_in_use();
     out.apps = vm
         .selected_list()
         .map(|l| l.apps.clone())
@@ -437,6 +457,13 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
     out.hero = match &hero {
         Some(h) => HeroSnap {
             shown: true,
+            id: h.id.clone(),
+            can_extend: vm.status.as_ref().is_some_and(|st| {
+                st.state
+                    .schedules
+                    .iter()
+                    .any(|sc| sc.id == h.id && lockdown_core::lock::can_tighten(sc))
+            }),
             list: h.list.clone(),
             kind: if h.allow { "Allow list" } else { "Block list" }.to_string(),
             is_test: h.is_test,
@@ -475,6 +502,8 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
                 EndRule::UntilRestart { .. } => ("restart".to_string(), String::new()),
             };
             out.block_rows.push((
+                id.to_string(),
+                lockdown_core::lock::can_tighten(sc),
                 crate::notices::label(&st.state, id),
                 ends,
                 left,
@@ -490,18 +519,31 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
                 continue;
             }
             if let Some(ns) = next_start(sc, now) {
-                out.scheduled_next.push(format!(
-                    "{}, starts {}",
-                    crate::notices::label(&st.state, &sc.id),
-                    friendly(ns, now, use_24h)
+                out.scheduled_next.push((
+                    sc.id.clone(),
+                    format!(
+                        "{}, starts {}",
+                        crate::notices::label(&st.state, &sc.id),
+                        friendly(ns, now, use_24h)
+                    ),
+                    lockdown_core::lock::can_tighten(sc),
                 ));
             }
         }
     }
+    // The caption under the Scheduled rows promises changes only when a listed row can
+    // truly change (finding 6 of the Status hunt, 22 Nov 2026).
+    out.sched_can_change = out.scheduled_next.iter().any(|(_, _, can)| *can);
     out.notice_rows = vm.notice_rows();
     out.enforcing_apps = vm.enforcing_apps.iter().map(|(l, _)| l.clone()).collect();
     out.allow_rows = vm.allowance_rows();
     out.blocked_rows = vm.blocked_rows();
+    out.health_rows = vm.health_rows();
+    if let Some(c) = &vm.check {
+        out.check_text = c.text.clone();
+        out.check_ok = c.ok;
+    }
+    out.check_count = vm.check_count;
 
     // ---- the confirm (R19) ----
     out.confirm_shown = vm.confirm_needed();
@@ -511,8 +553,8 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
         out.confirm_title = title;
         out.confirm_words = words;
         out.confirm_intention = intention;
-        out.confirm_also = vm.also_blocked_line();
-        out.confirm_close = vm.will_close_line();
+        out.confirm_also = vm.confirm_also_line();
+        out.confirm_close = vm.confirm_will_close_line();
     }
 
     // ---- the Add apps picker ----
@@ -589,6 +631,8 @@ fn time(v: (i32, i32)) -> TimeValue {
 pub fn hero_row(h: &HeroSnap, left_ms: Option<Millis>) -> HeroRow {
     HeroRow {
         shown: h.shown,
+        id: h.id.clone().into(),
+        can_extend: h.can_extend,
         list: h.list.clone().into(),
         kind: h.kind.clone().into(),
         is_test: h.is_test,
@@ -627,6 +671,7 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
     text!(get_message, set_message, new.message);
     val!(get_has_dialogs, set_has_dialogs, new.has_dialogs);
     val!(get_service_locked, set_service_locked, new.service_locked);
+    val!(get_chrome_locked, set_chrome_locked, new.chrome_locked);
     if changed(&|o| o.status == new.status) {
         let s = &new.status;
         g.set_status_row(StatusRow {
@@ -690,6 +735,11 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
         g.set_list_names(strings(&new.list_names));
     }
     val!(get_list_index, set_list_index, new.list_index);
+    val!(
+        get_chosen_list_in_use,
+        set_chosen_list_in_use,
+        new.chosen_list_in_use
+    );
     // The rename field holds the list's name; it fills again only when the chosen list
     // changes, so the poll never wipes what the user types.
     if g.get_chosen_name().as_str() != new.chosen_name {
@@ -861,19 +911,37 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
         g.set_block_rows(model(
             new.block_rows
                 .iter()
-                .map(|(name, ends, left, in_break, is_test)| BlockRow {
-                    name: name.into(),
-                    ends: ends.into(),
-                    left: left.into(),
-                    in_break: *in_break,
-                    is_test: *is_test,
-                })
+                .map(
+                    |(id, can_extend, name, ends, left, in_break, is_test)| BlockRow {
+                        id: id.into(),
+                        can_extend: *can_extend,
+                        name: name.into(),
+                        ends: ends.into(),
+                        left: left.into(),
+                        in_break: *in_break,
+                        is_test: *is_test,
+                    },
+                )
                 .collect(),
         ));
     }
     if changed(&|o| o.scheduled_next == new.scheduled_next) {
-        g.set_scheduled_next(strings(&new.scheduled_next));
+        g.set_scheduled_next(model(
+            new.scheduled_next
+                .iter()
+                .map(|(id, text, can_tighten)| NextRow {
+                    id: id.into(),
+                    text: text.into(),
+                    can_tighten: *can_tighten,
+                })
+                .collect(),
+        ));
     }
+    val!(
+        get_scheduled_can_change,
+        set_scheduled_can_change,
+        new.sched_can_change
+    );
     if changed(&|o| o.notice_rows == new.notice_rows) {
         g.set_notice_rows(model(
             new.notice_rows
@@ -900,6 +968,22 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
                 })
                 .collect(),
         ));
+    }
+    if changed(&|o| o.health_rows == new.health_rows) {
+        g.set_health_rows(model(
+            new.health_rows
+                .iter()
+                .map(|(ok, text)| HealthRow {
+                    ok: *ok,
+                    text: text.into(),
+                })
+                .collect(),
+        ));
+    }
+    text!(get_check_text, set_check_text, new.check_text);
+    val!(get_check_ok, set_check_ok, new.check_ok);
+    if changed(&|o| o.check_count == new.check_count) {
+        g.set_check_running(false);
     }
     if changed(&|o| o.blocked_rows == new.blocked_rows) {
         g.set_blocked_rows(model(
@@ -963,5 +1047,124 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
         } else {
             g.set_picker_rows(model(fresh));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The Status scenes of `build`, for the words that promise what a button does.
+
+    use super::*;
+    use crate::backend::FakeBackend;
+    use lockdown_core::{
+        ist,
+        model::{AppList, Repeat, Schedule, State},
+    };
+
+    const DAY_MS: Millis = 86_400_000;
+
+    /// A state with one block list, for the Status scenes.
+    fn state_with(now: Millis, schedules: Vec<Schedule>) -> State {
+        State {
+            lists: vec![AppList {
+                id: "l1".into(),
+                name: "Coding".into(),
+                kind: ListKind::Block,
+                apps: Vec::new(),
+            }],
+            last_trusted: Some(now),
+            schedules,
+            ..State::default()
+        }
+    }
+
+    fn snap_of(state: State, now: Millis) -> Snapshot {
+        let mut vm = AppVM::new(
+            Box::new(FakeBackend {
+                now: Some(now),
+                time_ok: true,
+                ..Default::default()
+            }),
+            state,
+        );
+        vm.refresh();
+        build(&vm, &mut IconCache::default(), 1)
+    }
+
+    #[test]
+    fn scheduled_caption_shows_only_when_a_row_can_change() {
+        // Finding 6 of the Status hunt (22 Nov 2026): the caption under the Scheduled
+        // rows promises only rows that carry their change buttons (R18 addendum), so
+        // repeating and until-restart blocks alone show none.
+        let now = ist::from_ist(2026, 11, 21, 15, 0);
+        let rep = Schedule {
+            id: "rep".into(),
+            list_id: "l1".into(),
+            start: now + DAY_MS,
+            end: EndRule::At {
+                end: now + DAY_MS + 3_600_000,
+            },
+            repeat: Some(Repeat::Daily {
+                until: now + 7 * DAY_MS,
+            }),
+            breaks: None,
+            test_mode: false,
+            cancelled: false,
+            allowance_min: None,
+            intention: None,
+        };
+        let restart = Schedule {
+            id: "boot".into(),
+            list_id: "l1".into(),
+            start: now + 2 * DAY_MS,
+            end: EndRule::UntilRestart {
+                boot_id: "b".into(),
+            },
+            repeat: None,
+            breaks: None,
+            test_mode: false,
+            cancelled: false,
+            allowance_min: None,
+            intention: None,
+        };
+        let once = Schedule {
+            id: "once".into(),
+            list_id: "l1".into(),
+            start: now + 3 * DAY_MS,
+            end: EndRule::At {
+                end: now + 3 * DAY_MS + 3_600_000,
+            },
+            repeat: None,
+            breaks: None,
+            test_mode: false,
+            cancelled: false,
+            allowance_min: None,
+            intention: None,
+        };
+        // Both rows are listed; neither can be changed, so the caption promises nothing.
+        let snap = snap_of(state_with(now, vec![rep.clone(), restart.clone()]), now);
+        assert_eq!(snap.scheduled_next.len(), 2, "both rows are listed");
+        assert!(
+            snap.scheduled_next.iter().all(|(_, _, can)| !can),
+            "a repeat and an until-restart block cannot be changed"
+        );
+        assert!(!snap.sched_can_change);
+        // A one-time block joins the list: the caption may come, for its own row.
+        let snap = snap_of(state_with(now, vec![rep, restart, once]), now);
+        assert_eq!(snap.scheduled_next.len(), 3);
+        assert!(snap.sched_can_change);
+        assert!(
+            snap.scheduled_next
+                .iter()
+                .any(|(id, _, can)| id == "once" && *can),
+            "the one-time block is the row the caption may promise for"
+        );
+        assert!(
+            snap.scheduled_next
+                .iter()
+                .filter(|(id, _, _)| id != "once")
+                .all(|(_, _, can)| !can),
+            "the other rows still cannot change"
+        );
     }
 }

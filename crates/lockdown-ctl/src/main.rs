@@ -84,6 +84,17 @@ fn ask(cmd: Command, client: &mut Client) -> Result<Response, String> {
         Command::CancelTest { id } => Request::Change {
             change: Change::CancelTest { id },
         },
+        Command::Tighten {
+            id,
+            add_minutes,
+            start_now,
+        } => Request::Change {
+            change: Change::TightenSchedule {
+                id,
+                start_now,
+                add_minutes,
+            },
+        },
         Command::StartAllowance { schedule_id } => Request::Change {
             change: Change::StartAllowance { schedule_id },
         },
@@ -151,11 +162,16 @@ fn ask(cmd: Command, client: &mut Client) -> Result<Response, String> {
         Command::DeleteList { id } => Request::Change {
             change: Change::DeleteList { id },
         },
-        Command::Settings(pairs) => Request::Change {
-            change: Change::UpdateSettings {
-                settings: saved_settings(pairs)?,
-            },
-        },
+        // The pairs change the SAVED settings; every other key keeps its saved value (22 Nov
+        // 2026: starting from the defaults reset the owner's other settings).
+        Command::Settings(pairs) => {
+            let saved = fetch_status(client)?.state.settings;
+            Request::Change {
+                change: Change::UpdateSettings {
+                    settings: saved_settings(saved, pairs)?,
+                },
+            }
+        }
         Command::AddApp { list_id, path } => {
             let status = fetch_status(client)?;
             let Some(mut list) = status.state.lists.into_iter().find(|l| l.id == *list_id) else {
@@ -257,6 +273,12 @@ enum Command {
     CancelTest {
         id: String,
     },
+    /// `tighten <schedule id> <minutes later> [start-now]` (R18 addendum).
+    Tighten {
+        id: String,
+        add_minutes: u32,
+        start_now: bool,
+    },
     Schedule {
         list_id: String,
         start: i64,
@@ -340,6 +362,19 @@ fn parse(args: &[String]) -> Result<Command, String> {
             } else {
                 Ok(Command::RemoveApp { list_id, path })
             }
+        }
+        "tighten" => {
+            let start_now = match rest.len() {
+                2 => false,
+                3 if rest[2] == "start-now" => true,
+                _ => return Err(bad(rest)),
+            };
+            let add_minutes: u32 = rest[1].parse().map_err(|_| bad(rest))?;
+            Ok(Command::Tighten {
+                id: rest[0].clone(),
+                add_minutes,
+                start_now,
+            })
         }
         "start-now" | "start-test" => {
             if rest.len() != 2 {
@@ -566,7 +601,7 @@ fn uninstall_check(mut client: Client) -> i32 {
 }
 
 /// Turn `key=value` pairs into one full `Settings`: every key of docs/SPEC.md, or bad usage.
-fn saved_settings(pairs: Vec<(String, String)>) -> Result<Settings, String> {
+fn saved_settings(saved: Settings, pairs: Vec<(String, String)>) -> Result<Settings, String> {
     fn flag(key: &str, value: &str) -> Result<bool, String> {
         match value {
             "true" => Ok(true),
@@ -576,7 +611,7 @@ fn saved_settings(pairs: Vec<(String, String)>) -> Result<Settings, String> {
             )),
         }
     }
-    let mut settings = Settings::default();
+    let mut settings = saved;
     for (key, value) in pairs {
         match key.as_str() {
             "use_24h" => settings.use_24h = flag(&key, &value)?,
@@ -594,6 +629,7 @@ fn saved_settings(pairs: Vec<(String, String)>) -> Result<Settings, String> {
             "notify_break_end" => settings.notify_break_end = flag(&key, &value)?,
             "notify_block_end" => settings.notify_block_end = flag(&key, &value)?,
             "protection_on" => settings.protection_on = flag(&key, &value)?,
+            "notify_app_blocked" => settings.notify_app_blocked = flag(&key, &value)?,
             other => return Err(format!("unknown key {other:?}")),
         }
     }
@@ -603,7 +639,7 @@ fn saved_settings(pairs: Vec<(String, String)>) -> Result<Settings, String> {
 #[cfg(test)]
 mod tests {
     use super::{parse, saved_settings, uninstall_check_reply, Command};
-    use lockdown_core::model::{BlockAction, ListKind, Repeat};
+    use lockdown_core::model::{BlockAction, ListKind, Repeat, Settings};
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -689,6 +725,17 @@ mod tests {
         };
         assert_eq!(id, "deadbeef");
         assert!(parse(&args(&["start-now", "games", "x"])).is_err());
+        let Command::Tighten {
+            id,
+            add_minutes,
+            start_now,
+        } = parse(&args(&["tighten", "s1", "15", "start-now"])).expect("tighten")
+        else {
+            panic!("expected tighten");
+        };
+        assert_eq!((id.as_str(), add_minutes, start_now), ("s1", 15, true));
+        assert!(parse(&args(&["tighten", "s1"])).is_err());
+        assert!(parse(&args(&["tighten", "s1", "15", "later"])).is_err());
     }
 
     #[test]
@@ -808,25 +855,47 @@ mod tests {
         let Command::Settings(pairs) = cmd else {
             panic!("expected settings");
         };
-        let settings = saved_settings(pairs).expect("settings keys");
+        // The saved settings differ from the defaults in every key the pairs leave alone.
+        let saved = Settings {
+            use_24h: false,
+            block_task_manager: false,
+            block_settings: false,
+            notify_block_start: false,
+            notify_app_blocked: false,
+            ..Settings::default()
+        };
+        let settings = saved_settings(saved.clone(), pairs).expect("settings keys");
         assert!(settings.use_24h);
         assert_eq!(settings.action, BlockAction::Minimize);
         assert!(!settings.protection_on);
-        // Untouched keys keep their defaults.
-        assert!(settings.block_task_manager);
-        assert!(settings.notify_block_start);
+        // Untouched keys keep their SAVED values, not the defaults (22 Nov 2026: a one-key
+        // change reset the owner's Task Manager, Settings and notice switches).
+        assert!(!settings.block_task_manager);
+        assert!(!settings.block_settings);
+        assert!(!settings.notify_block_start);
+        assert!(!settings.notify_app_blocked);
+        assert_eq!(settings.chrome_allowed, saved.chrome_allowed);
+        let pairs = match parse(&args(&["settings", "notify_app_blocked=true"])) {
+            Ok(Command::Settings(pairs)) => pairs,
+            other => panic!("expected settings pairs, got {other:?}"),
+        };
+        assert!(
+            saved_settings(saved, pairs)
+                .expect("notify_app_blocked is a key")
+                .notify_app_blocked
+        );
         // `parse` only splits the pairs; the mapping refuses a bad action and a bad value.
         let pairs = match parse(&args(&["settings", "action=shut"])) {
             Ok(Command::Settings(pairs)) => pairs,
             other => panic!("expected settings pairs, got {other:?}"),
         };
-        let err = saved_settings(pairs).expect_err("bad action");
+        let err = saved_settings(Settings::default(), pairs).expect_err("bad action");
         assert!(err.contains("use minimize or close"));
         let pairs = match parse(&args(&["settings", "use_24h=kind"])) {
             Ok(Command::Settings(pairs)) => pairs,
             other => panic!("expected settings pairs, got {other:?}"),
         };
-        let err = saved_settings(pairs).expect_err("bad value");
+        let err = saved_settings(Settings::default(), pairs).expect_err("bad value");
         assert!(err.contains("use true or false"));
         assert!(parse(&args(&["settings"])).is_err());
     }

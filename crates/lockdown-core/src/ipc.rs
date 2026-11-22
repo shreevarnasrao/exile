@@ -25,6 +25,20 @@ pub enum Request {
     },
     /// R3: apps seen in this session.
     Recent,
+    /// Windows: the pids that own a visible top-level window on the user's desktop. The
+    /// user-session part of the app sends it every second; the service, in session 0, sees
+    /// no user windows itself (allow-list background rule, R45 addendum). Nor can it minimize
+    /// them: the answer is `Response::Minimize` with the pids to minimize when there are any
+    /// (R12 addendum, 22 Nov 2026), and `minimize_failed` in the next report names the ones
+    /// that had no window to minimize, so the service closes them.
+    ReportWindows {
+        pids: Vec<u32>,
+        #[serde(default)]
+        minimize_failed: Vec<u32>,
+    },
+    /// The Health section of Status: is the window data current. Answered by
+    /// `Response::Health`.
+    Health,
     /// R40, R47: cancel every block that started less than 5 minutes ago (dev builds only).
     #[cfg(feature = "dev-escape")]
     DevEscape,
@@ -71,9 +85,26 @@ pub enum Response {
     Ok,
     // The status is boxed: clippy's large-enum-variant gate forbids a 280-byte variant,
     // and the wire shape stays exactly as it is (Box is serde-transparent).
-    Status { status: Box<Status> },
-    Recent { apps: Vec<AppEntry> },
-    Error { message: String },
+    Status {
+        status: Box<Status>,
+    },
+    Recent {
+        apps: Vec<AppEntry>,
+    },
+    Error {
+        message: String,
+    },
+    /// `window_reports`: the service takes window data from the desktop (Windows).
+    /// `window_report_age_ms`: how old the last report is, `None` before the first.
+    Health {
+        window_reports: bool,
+        window_report_age_ms: Option<i64>,
+    },
+    /// The answer to `ReportWindows` when the desktop part must minimize some apps' windows
+    /// (R12 addendum). With none to minimize the answer stays `Ok`.
+    Minimize {
+        pids: Vec<u32>,
+    },
 }
 
 pub fn encode<T: Serialize>(v: &T) -> String {

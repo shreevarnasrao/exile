@@ -1,7 +1,7 @@
 //! Core tests for the lock: R14, R18, R20, R21, R22, R28, R31.
 //!
-//! `Change` has no operation that edits a saved schedule (only AddSchedule and RemoveSchedule),
-//! which is what R18 fixes by construction.
+//! The only edit of a saved schedule is `TightenSchedule` (R18 addendum), which can only make
+//! a one-time block start sooner or end later.
 
 use lockdown_core::lock::{self, Change, LockError};
 use lockdown_core::model::{
@@ -1016,4 +1016,189 @@ fn r52_in_use_list_edit_compares_whole_entries() {
         Err(LockError::Locked)
     );
     assert_eq!(state, before);
+}
+
+fn tighten(id: &str, start_now: bool, add_minutes: u32) -> Change {
+    Change::TightenSchedule {
+        id: id.to_string(),
+        start_now,
+        add_minutes,
+    }
+}
+
+fn end_of(state: &State, id: &str) -> Millis {
+    match state
+        .schedules
+        .iter()
+        .find(|s| s.id == id)
+        .expect("schedule")
+        .end
+    {
+        EndRule::At { end } => end,
+        EndRule::UntilRestart { .. } => panic!("expected an end time"),
+    }
+}
+
+/// R18 addendum (21 Nov 2026): a running one-time block may end later, while locked.
+#[test]
+fn r18_running_block_can_end_later() {
+    let mut state = active_locked();
+    let end = end_of(&state, "now");
+    assert_eq!(
+        lock::apply(&mut state, tighten("now", false, 15), Some(T), BOOT),
+        Ok(())
+    );
+    assert_eq!(end_of(&state, "now"), end + 15 * MIN);
+    // Starting now does nothing for a block that already runs: nothing to change.
+    assert!(matches!(
+        lock::apply(&mut state, tighten("now", true, 0), Some(T), BOOT),
+        Err(LockError::Invalid(_))
+    ));
+    // The start of a running block never moves.
+    let start = state.schedules[0].start;
+    assert_eq!(
+        lock::apply(&mut state, tighten("now", true, 60), Some(T + MIN), BOOT),
+        Ok(())
+    );
+    assert_eq!(state.schedules[0].start, start);
+    assert_eq!(end_of(&state, "now"), end + 75 * MIN);
+}
+
+/// R18 addendum: a block that has not started may start now and end later.
+#[test]
+fn r18_scheduled_block_can_start_now_and_end_later() {
+    let mut state = future_locked();
+    assert_eq!(
+        lock::apply(&mut state, tighten("later", true, 0), Some(T), BOOT),
+        Ok(())
+    );
+    let s = state.schedules.iter().find(|s| s.id == "later").unwrap();
+    assert_eq!(s.start, T);
+    assert_eq!(end_of(&state, "later"), T + 40 * MIN);
+    assert!(lock::is_locked(&state, Some(T), BOOT));
+    assert_eq!(
+        lock::apply(&mut state, tighten("later", false, 30), Some(T), BOOT),
+        Ok(())
+    );
+    assert_eq!(end_of(&state, "later"), T + 70 * MIN);
+}
+
+/// R18 addendum: nothing can make a block weaker, and the edit has its limits.
+#[test]
+fn r18_tighten_refuses_what_it_cannot_do() {
+    let mut state = base_state();
+    let mut repeat = sched("repeat", "block", T, T + 60 * MIN);
+    repeat.repeat = Some(Repeat::Daily { until: T + 2 * DAY });
+    let mut restart = sched("restart", "block", T, T + 60 * MIN);
+    restart.end = EndRule::UntilRestart {
+        boot_id: BOOT.to_string(),
+    };
+    for s in [
+        repeat,
+        restart,
+        sched("over", "block", T - 60 * MIN, T - MIN),
+    ] {
+        state.schedules.push(s);
+    }
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::StartTest {
+                list_id: "block".to_string(),
+                minutes: 5,
+                id: "test".to_string()
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    let before = state.clone();
+    for id in ["repeat", "restart", "over", "test"] {
+        assert!(
+            matches!(
+                lock::apply(&mut state, tighten(id, true, 15), Some(T), BOOT),
+                Err(LockError::Invalid(_))
+            ),
+            "{id}"
+        );
+    }
+    assert_eq!(
+        lock::apply(&mut state, tighten("missing", false, 15), Some(T), BOOT),
+        Err(LockError::NotFound)
+    );
+    // Trusted time unknown: refused.
+    assert!(matches!(
+        lock::apply(&mut state, tighten("repeat", false, 15), None, BOOT),
+        Err(LockError::Invalid(_))
+    ));
+    assert_eq!(state, before);
+
+    // At most one year long.
+    let mut state = active_locked();
+    assert!(matches!(
+        lock::apply(&mut state, tighten("now", false, 525_600), Some(T), BOOT),
+        Err(LockError::Invalid(_))
+    ));
+}
+
+/// 22 Nov 2026 red-team fixes: what AddSchedule now refuses, and what a real block switches on.
+#[test]
+fn add_schedule_bounds_and_protection() {
+    let add = |state: &mut State, s: Schedule| {
+        lock::apply(state, Change::AddSchedule { schedule: s }, Some(T), BOOT)
+    };
+    let invalid = |r: Result<(), LockError>| matches!(r, Err(LockError::Invalid(_)));
+
+    // A weekday outside 0..=6 never matches a day, so the repeat would never enforce.
+    let mut state = base_state();
+    let mut s = sched("w", "block", T + MIN, T + 31 * MIN);
+    s.repeat = Some(Repeat::Weekdays {
+        days: vec![7],
+        until: T + 30 * DAY,
+    });
+    assert!(invalid(add(&mut state, s)), "weekday 7");
+    assert!(state.schedules.is_empty());
+
+    // One block lasts at most one year (R18 addendum, R21), as for StartNow and tighten.
+    let year = 525_600 * MIN;
+    let s = sched("y", "block", T + MIN, T + MIN + year + MIN);
+    assert!(invalid(add(&mut state, s)), "over a year");
+    let s = sched("y", "block", T + MIN, T + MIN + year);
+    assert_eq!(add(&mut state, s), Ok(()), "exactly a year");
+
+    // R53: the intention holds at most 80 characters.
+    let mut s = sched("i", "block", T + MIN, T + 31 * MIN);
+    s.intention = Some("x".repeat(81));
+    assert!(invalid(add(&mut state, s)), "81 characters");
+    let mut s = sched("i", "block", T + MIN, T + 31 * MIN);
+    s.intention = Some("é".repeat(80));
+    assert_eq!(add(&mut state, s), Ok(()), "80 characters, not bytes");
+
+    // Schedule ids are 1 to 64 characters.
+    let s = sched(&"a".repeat(65), "block", T + MIN, T + 31 * MIN);
+    assert!(invalid(add(&mut state, s)), "65-character id");
+    let s = sched("", "block", T + MIN, T + 31 * MIN);
+    assert!(invalid(add(&mut state, s)), "empty id");
+
+    // A real block switches protection on; with it off the block would close nothing.
+    let mut state = base_state();
+    state.settings.protection_on = false;
+    let s = sched("p", "block", T + MIN, T + 31 * MIN);
+    assert_eq!(add(&mut state, s), Ok(()));
+    assert!(state.settings.protection_on, "AddSchedule");
+    let mut state = base_state();
+    state.settings.protection_on = false;
+    let r = lock::apply(
+        &mut state,
+        Change::StartNow {
+            list_id: "block".to_string(),
+            minutes: 30,
+            id: "now-1".to_string(),
+        },
+        Some(T),
+        BOOT,
+    );
+    assert_eq!(r, Ok(()));
+    assert!(state.settings.protection_on, "StartNow");
 }

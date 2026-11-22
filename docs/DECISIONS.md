@@ -156,3 +156,147 @@ The offline lower bound counts awake time only. The clock must never run ahead o
 
 What changes if we choose otherwise: with `GetTickCount64` or `CLOCK_BOOTTIME`, a user who sets the firmware clock forward during sleep could end a block early. With the uptime before the service start, the bound could count the same time twice.
 
+
+## 21 Nov 2026: Windows' essential tools stay open under an allow list (R1 addendum)
+
+The owner asked that Command Prompt, PowerShell, Windows Security and the other essential Windows tools never need to be on an allow list.
+
+- Decision: under an allow list, Command Prompt, PowerShell (5, 7 and the ISE), Windows Terminal, Windows Security, Snipping Tool, the Memory Diagnostic and Windows Backup stay open, with their windowless children. The code is `exempt::is_essential_tool`.
+- Change to an earlier rule: the 21 Nov R45 addendum kept script hosts enforced under an allow list. cmd.exe and PowerShell are now open there. A program they start that shows a window still closes, and the service cannot be stopped from them (R36), so the block holds.
+- Each tool counts only in the folder Windows installs it to, which a normal user cannot write. A renamed copy elsewhere still closes.
+- A block list still closes these tools, and Task Manager and Settings still follow their switches.
+- Notepad is not on the list: it is an ordinary app the owner may want to block.
+
+## 21 Nov 2026: a block can be made stricter after it is saved (R18 addendum)
+
+The owner asked to edit a block and its list during the block or once it is scheduled, and chose "stricter edits only".
+
+- Decision: `Change::TightenSchedule` moves the end of a one-time block later, or moves the start of a block that has not started to now. Nothing can move an end earlier, a start later, or remove a block.
+- Lists already followed the same rule (R20): during a block, an allow list may only lose apps and a block list may only gain them.
+- Repeating blocks are left out: their end is the last day of the repeat, not today's end, so "later" would mean more days, not more minutes. A new block covers that case.
+- The window asks the R19 confirm first, because the change cannot be undone.
+- A dev build refuses any extension (R40), so a dev block never runs past 5 minutes.
+
+## 22 Nov 2026: the desktop part minimizes blocked apps on Windows (R12 addendum)
+
+A review found that the Minimize block action closed apps on the real Windows service. The service runs in session 0, where EnumWindows sees none of the user's windows. So its minimize found no window, and the engine closed the app. Unsaved work was lost, which Minimize exists to prevent. The tests passed only because the fake platform's minimize always worked.
+
+- Decision: the desktop part (the `--background` process in the user's session) minimizes. It already sends a window report every second. The service now answers that report with the pids to minimize. The desktop part minimizes their windows with `SW_FORCEMINIMIZE`, which does not wait for a hung app. A Store app is minimized through its ApplicationFrameHost frame.
+- Fail closed, as R12 says: the app closes when there is no fresh window report, when the desktop part found no window for it, or when the desktop part did not pick the minimize up within 3 seconds. 3 seconds is shorter than the 5-second report age, so a stopped desktop part never leaves an app open longer than before.
+- Wire format: `ReportWindows` gets `minimize_failed` with `#[serde(default)]`, so an older report still decodes. The answer stays `Ok` when there is nothing to minimize, so an older desktop part keeps working until a block asks it to minimize.
+- Linux is unchanged: the service has no window reports there and uses the platform minimize call.
+
+What changes if we choose otherwise: with the session-0 minimize, Minimize means Close on Windows. With a separate request that the desktop part polls, there would be a second connection and a second cadence for the same data.
+
+## 22 Nov 2026: who may report windows, the start grace, and short paths (R45, R36, R43 addenda)
+
+Red-team findings: any local program could send the service an empty window report, so every app in Program Files counted as windowless and stayed open under an allow list. After every service start, the first report came 10 s or more later, and in that gap the service closed the protected windowless helpers the R45 addendum keeps open. An app started through an 8.3 short path did not match its allow entry and was closed.
+
+- Decision: the service takes window reports only from `lockdown.exe` in its install folder, in a user session. It reads the caller's path and session from Windows (`GetNamedPipeClientProcessId`, then the process's image path and session) when the pipe connects.
+- Known limit: a program that runs as the same user can still start `lockdown.exe` and change it in memory (a debugger or code injection). That needs real effort; the old hole needed one loop of requests.
+- Decision: reports are kept per session. Before, one report from session 1 also decided the processes of every other session, and those counted as windowless. They now count as apps until their own session reports.
+- Decision: an empty report is ignored, not trusted. A real desktop always has the taskbar window. What changes if we choose otherwise: with explorer.exe dead and no window open, a session would keep the protected helpers open; with this choice it closes them after 5 s. That case is rare and short.
+- Decision: a 30 s start grace. In it, a session with no report yet counts only its protected-folder processes as windowless. Trade-off: for at most 30 s after a service start (boot, install, update, crash restart), a windowed app in a protected folder that the allow list does not name can stay open. The watchdog now starts the desktop part at once, so the first report normally comes in 1 to 3 s and ends the grace early. A user cannot restart the service during a block (R22, R36). What changes if we choose otherwise: without the grace, every start closes Defender helpers, WebView2 and similar helpers until the first report.
+- Decision: process paths are expanded with `GetLongPathNameW` (only a path with a `~` needs it). `GetFinalPathNameByHandleW` is not used: it opens the file by path at snapshot time, and a user can point a junction somewhere else after the program started, so a blocked program could look like an allowed one. A short name always names the same entry in the same folder.
+- With both: the minimize queue keeps each pid's session, and a report hands over only the pids of its own session. A minimize goes to the desktop part only while the pid's own session has a fresh report; otherwise the app closes.
+
+## 22 Nov 2026: a Change hashes files outside the engine lock (R34 addendum)
+
+A red-team review found that adding an app to a Block list hashed its file while the pipe handler held the engine lock. A game or IDE exe of several GB took up to 30 s. In that time no blocked app closed, the window reports waited and went stale, and the fail-closed window rule then closed windowless helpers.
+
+- Decision: the pipe reads and hashes the files between two short locks. The first lock checks the change and copies the stored entries. The second lock applies the change.
+- The identity rules stay the same (RT6W-03, RT8W-02): a stored entry at the same path wins, and a new block entry whose file cannot be read refuses the change.
+- When another request changed the stored list during the read, the change is backfilled again with the new stored list, at most 3 times, then refused with "try again".
+- The tampered (R35) and dev-length (R40) checks run in both locks.
+
+What changes if we choose otherwise: with the hash under the lock, one large app on a list can freeze enforcement for up to 30 s.
+## 22 Nov 2026: the Status and Settings words say what the buttons really do
+
+A red-team review of the Status, Schedules and Settings pages found five places where a button was missing or the text promised something else (findings 1, 2, 3, 6, 7 of the hunt).
+
+- Decision: every running test row under "Also active" carries its own End test, and each End test ends exactly that test (R31). A test can now always be cancelled while a real block leads Status.
+- The confirm of "+15 min", "+1 hour" and "Start now" reads the list of the schedule being changed, not the New block page's picked list, and a stretch of a running block names no app that would close (R55).
+- The Chrome path, Browse and Allow controls stay disabled while any block may enforce, test blocks included, with a banner that says why (R28). With no trusted time the answer fails closed.
+- The caption under the Scheduled rows shows only when a listed row can truly be changed (R18).
+- The Settings banner says weaker changes are refused until every block ends; nothing waits and nothing is applied later (R22).
+
+What changes if we choose otherwise: the old words told the user a queued change would come (it never would), the test cancel path vanished whenever a real block held, and the service had to answer each click that the window offered.
+## 22 Nov 2026: red-team fixes in the core rules
+
+A read-only red team of the lock rules found no change that ends a block early. It found these gaps, now closed:
+
+- A weekday 7 was saved. It never matches a day, so the repeat never enforced and counted as ended at once. Weekdays are now 0 to 6.
+- AddSchedule had no one-year cap; Start now and the tighten change did. A longer block then refused even "+15 min". All three now share the cap.
+- The 80-character intention (R53) and the schedule id had no length check in the service.
+- With protection off (allowed while nothing is locked), a new block locked the machine and closed nothing. Decision: saving a real block turns protection on. The other choice, refusing the block, would leave the owner with an error and no block; turning it on is the stricter result the owner asked for.
+- The allow-list rule for the windowless children of an allowed app ran before the R30 folder tie, so a game's windowless helper started from cmd stayed open while the game closed. The folder tie now also applies to those children.
+## 22 Nov 2026: ended schedules leave the saved state (R18 addendum)
+
+The owner's laptop held 17 schedules that had ended, some pointing at lists already deleted. Nothing ever removed them, so the saved state and every status reply grew with each block and each self-check.
+
+- Decision: the service drops a schedule one day after it ended. A cancelled schedule goes one day after its start.
+- Why a day: the window's notices and the Status page read only blocks that are running or still to come, so a day keeps a margin and no user-facing state changes.
+- An ended schedule cannot enforce again (R18), so dropping it cannot loosen a block.
+- Not while trusted time is unknown, and not while the state is tampered (R35): there the lock depends on the schedules that are present.
+## 22 Nov 2026: the ui-lists review fixes (findings 1, 2, 3, 4, 5, 7, 8)
+
+The red-team review of the New block page, the Lists page and the Add apps picker found seven real flaws. All are fixed on their own rules' addenda in `docs/SPEC.md`.
+
+- The Schedules form's list picker now reaches the view-model, so the 2-second poll does not reset it and Save schedules the picked list (R16 addendum).
+- Schedule ids hold the start, the list and a counter, so two schedules at one start save both (R16, R17).
+- One file joins a list once: add by path, add from recent apps and the picker all dedupe with the same case-insensitive compare, and Remove takes every same-path copy (R3 addendum).
+- The "will close" line of Start and the confirm counts open Store (UWP) apps, through the ApplicationFrameHost-aware `desktop_window_pids` the service itself uses (R55 addendum).
+- The Delete button of one list waits only while that list is used by a running or scheduled block, exactly the service rule; other lists stay deletable (R15 addendum).
+- The Add apps picker keeps a second program file that shares a display name (one row per file), told apart by the path on the row (R42 addendum).
+- An end not after the start shows its message at once and never opens the "This cannot be undone." confirm (R19 addendum).
+
+Finding 6 (Squirrel `--processStart` shortcuts missing from the scan) was not part of this task; it is fixed by the entry "Squirrel apps show in the picker" below.
+
+## 22 Nov 2026: the Windows service keeps running and keeps quiet (R14, R33, R35, R36 addenda)
+
+A review of the Windows service found five defects. Each fix has a test.
+
+- An app that relaunches every second (OneDrive's FileCoAuth.exe under an allow list, before the entry "OneDrive's FileCoAuth.exe stays open" below) is closed every time; this fix does not change the policy. Its app file gets one "Recently blocked" row and one event per 60 seconds, not one per new process. Reason: one notice, card and log line per relaunch filled the day.
+- What changes if we choose otherwise: a per-pid event gives two cards a second for as long as the helper keeps coming back.
+- The service log gets an IST time stamp on each line and moves to `service.log.1` at 1 MB. Before, it only started over at a service start and grew for as long as the service ran.
+- One failed SCM status report no longer ends the tick thread. Before, the service could show Running and enforce nothing for the rest of the boot.
+- The store key is written to a temp file and renamed into place, like the state copies. Before, a power cut mid-write made the next start read the saved state as tampered and drop every list.
+- The watchdog starts the UI with the user's own environment, not SYSTEM's.
+- The pipe's stop watcher thread ends on every path. Before, a client that went away before the connect left one thread that woke every 15 ms for ever.
+
+## 22 Nov 2026: `lockdownctl settings` changes only the keys it names
+
+A live check on the owner's laptop ran `lockdownctl settings action=minimize`. The tool built the new settings from the defaults, so the owner's other switches were reset: Task Manager and Settings blocking came back on, the notices came back on, and the 24-hour clock went off. Windows Settings then closed during the next test block.
+
+- Decision: the tool reads the saved settings first and changes only the keys given. The old test asserted the default reset; it now asserts that untouched keys keep their saved values.
+- The tool can now also set `notify_app_blocked`, which it could not before.
+## 22 Nov 2026: the picker's same-name rule, narrowed
+
+After the earlier fix (one row per program file), the laptop's picker showed "Microsoft Edge" and "Freedom" twice: a versioned copy of `msedge.exe`, and a copy of `FreedomBlocker.exe` that Windows Installer keeps for a shortcut icon. The owner has asked before for no duplicate rows.
+
+- Decision: one display name plus one file name, where one copy sits in a folder inside the other's folder, is one row, and the shorter path wins. A Store copy and a desktop copy of one app are two installs and keep two rows. Two different programs under one name ("Photos" as `Photos.exe` and as OneDrive's `OneDrive.App.exe`) still show twice, each with its folder.
+- `C:\Windows\Installer` paths are junk.
+## 22 Nov 2026: a new app gets 3 seconds to show its window under Minimize (R12 addendum)
+
+- Live bug at 06:23 IST on the laptop: with the Minimize action, an app opened during a block was closed in the same second instead of minimized.
+- Cause: the process starts before its window, and the desktop part reports windows about every second. The engine saw a blocked process with no window and applied R12's "no window: close".
+- Decision: with the Minimize action and window reports on, a blocked process with no window that the engine first saw less than 3 seconds ago waits. It is minimized when its window shows in a report, and closed when it still has none after 3 seconds.
+- Why 3 seconds: two to three reports pass, which covers a normal app start. It is under the 5-second report age, so a stopped reporter still fails closed.
+- Cost: a blocked app with no window can run up to 3 seconds before it closes, once per new process. The Close action and Linux are unchanged.
+- What changes if we choose otherwise: without the grace, Minimize closes every app the user opens during the block.
+## 22 Nov 2026: OneDrive's FileCoAuth.exe stays open under an allow list (R1 addendum)
+
+The owner chose to keep FileCoAuth.exe open during allow blocks. It has no window, so it gives nothing to look at. Closing it cost CPU (OneDrive starts it again about twice a second) and can break Office AutoSave to OneDrive.
+
+- Problem: OneDrive installs it in `AppData\Local\Microsoft\OneDrive\<version>\`, which the user can write. A rule by path alone lets any program renamed to FileCoAuth.exe run in a block.
+- Decision: it stays open only when all of these hold: the OneDrive folder and depth, `FileCoAuth.exe` as file name and as version-resource name, a valid Authenticode signature whose chain ends in a Microsoft product root (`CERT_CHAIN_POLICY_MICROSOFT_ROOT`), and no window. A renamed program fails the signature. A renamed Microsoft program (Edge, say) fails the version-resource name. It counts as a background part, so its children are not freed and a blocked parent still closes it (R30).
+- Cost: the service reads one signature per FileCoAuth.exe process (the file is user-writable, so each new process is checked again). No other file is checked. No revocation and no network fetch, so a snapshot never waits on the network.
+- Known limit: a revoked Microsoft certificate is not seen, because revocation is not checked.
+- What changes if we choose otherwise: with the path alone, anyone can bypass an allow list with a renamed copy. With no exception, FileCoAuth.exe keeps closing about twice a second.
+## 22 Nov 2026: Squirrel apps show in the picker
+
+- Problem: Discord, Slack, GitHub Desktop and other Squirrel apps were missing from Add apps. Their shortcut points to `Update.exe` (dropped as an updater), and their Uninstall key names `app.ico`, not a program.
+- Decision: the picker reads the shortcut's `--processStart <name>.exe` argument (or, from the Uninstall key, the file named after the app's folder) and lists that file from the newest `app-<version>` folder next to `Update.exe`. A name with a folder part is refused, so the result stays inside the app's folder.
+- Cost: after a Squirrel update the app runs from a new folder, so its list entry stops matching until the user adds it again. This is the same rule as for every user-writable app (R43): a path plus a hash, failing closed. The service and the matching rules do not change.
+- What changes if we choose otherwise: listing `Update.exe` would add a program that never runs as the app, so the entry would never match. Leaving it as before hides these apps from the picker.
+- Live bug (22 Nov 2026, 13:49 IST, Test mode on the laptop): FileCoAuth.exe still closed. OneDrive.Sync.Service.exe in the same version folder is not listed, so it closed, and the R30 folder tie ("a background part in a blocked app's folder goes with it") closed FileCoAuth.exe too. The platform fields were right (signed, no window, read as the user and as SYSTEM). Decision: the folder tie does not apply to the signed FileCoAuth.exe; a blocked parent still closes it. OneDrive's sync service still closes under an allow list, as before.

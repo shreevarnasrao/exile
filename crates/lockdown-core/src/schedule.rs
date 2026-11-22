@@ -6,6 +6,10 @@ const MIN_MS: Millis = 60_000;
 const DAY_MS: Millis = 86_400_000;
 const TEST_MIN_MS: Millis = 5 * MIN_MS;
 const TEST_MAX_MS: Millis = 10 * MIN_MS;
+/// R18 addendum, R21: one block lasts at most one year (525600 minutes).
+const MAX_BLOCK_MS: Millis = 525_600 * MIN_MS;
+/// R53: the intention holds at most 80 characters.
+const MAX_INTENTION_CHARS: usize = 80;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ScheduleError {
@@ -29,6 +33,12 @@ pub enum ScheduleError {
     BreaksAndAllowance,
     #[error("test mode has no allowance")]
     TestAllowance,
+    #[error("weekdays are 0 (Monday) to 6 (Sunday)")]
+    BadWeekday,
+    #[error("a block lasts at most one year")]
+    TooLong,
+    #[error("the intention is at most 80 characters")]
+    IntentionTooLong,
 }
 
 /// Floor division and the least non-negative remainder. Every caller passes a positive `b`
@@ -240,6 +250,14 @@ pub fn validate(s: &Schedule, list_exists: bool) -> Result<(), ScheduleError> {
     if len.is_some_and(|l| l <= 0) {
         return Err(ScheduleError::EndBeforeStart);
     }
+    if s.repeat.is_none() && len.is_some_and(|l| l > MAX_BLOCK_MS) {
+        return Err(ScheduleError::TooLong);
+    }
+    if let Some(i) = &s.intention {
+        if i.chars().count() > MAX_INTENTION_CHARS {
+            return Err(ScheduleError::IntentionTooLong);
+        }
+    }
     if s.test_mode {
         let fits =
             len.is_some_and(|l| (TEST_MIN_MS..=TEST_MAX_MS).contains(&l)) && s.repeat.is_none();
@@ -274,6 +292,9 @@ pub fn validate(s: &Schedule, list_exists: bool) -> Result<(), ScheduleError> {
         if let Repeat::Weekdays { days, .. } = rep {
             if days.is_empty() {
                 return Err(ScheduleError::NoWeekdays);
+            }
+            if days.iter().any(|d| *d > 6) {
+                return Err(ScheduleError::BadWeekday);
             }
         }
         if len.is_some_and(|l| l > DAY_MS) {
@@ -322,6 +343,19 @@ pub fn has_ended(s: &Schedule, now: Millis, boot_id: &str) -> bool {
             },
         },
     }
+}
+
+/// True when the service may drop this schedule from the saved state: it had already ended a
+/// full day before `now` (a cancelled one: its start is over a day old). An ended schedule can
+/// never enforce again (R18), so dropping it changes no block; it keeps the state small.
+pub fn prunable(s: &Schedule, now: Millis, boot_id: &str) -> bool {
+    let Some(past) = now.checked_sub(DAY_MS) else {
+        return false;
+    };
+    if s.cancelled {
+        return past >= s.start;
+    }
+    has_ended(s, past, boot_id)
 }
 
 /// The allowance bounds: 1 minute to one day.

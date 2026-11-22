@@ -36,7 +36,24 @@ component Hero inherits Card {
         alignment: start;
         Button {
             text: "End test";
-            clicked => { AppState.end-test(); }
+            clicked => { AppState.end-test(AppState.hero.id); }
+        }
+    }
+    if !AppState.hero.is-test && AppState.hero.can-extend: HorizontalLayout {
+        padding-top: Theme.s3;
+        spacing: Theme.s2;
+        alignment: start;
+        Button {
+            text: "+15 min";
+            clicked => { AppState.tighten-block(AppState.hero.id, false, 15); }
+        }
+        Button {
+            text: "+1 hour";
+            clicked => { AppState.tighten-block(AppState.hero.id, false, 60); }
+        }
+        VerticalLayout {
+            alignment: center;
+            Caption { text: "A block can be made longer, never shorter."; }
         }
     }
     if !AppState.hero.is-test && AppState.status-row.locked-text != "": Caption {
@@ -102,6 +119,14 @@ export component StatusPage inherits PageScroll {
             if row.in-break: Caption { text: "On a break"; vertical-alignment: center; }
             Caption { text: row.ends == "" ? "" : "until " + row.ends; vertical-alignment: center; }
             Strong { text: row.left; vertical-alignment: center; }
+            if row.is-test: Button {
+                text: "End test";
+                clicked => { AppState.end-test(row.id); }
+            }
+            if row.can-extend: Button {
+                text: "+15 min";
+                clicked => { AppState.tighten-block(row.id, false, 15); }
+            }
         }
     }
 
@@ -129,7 +154,20 @@ export component StatusPage inherits PageScroll {
     Card {
         gap: Theme.s1;
         if AppState.scheduled-next.length == 0: Note { text: "Nothing is scheduled."; }
-        for line in AppState.scheduled-next: Body { text: line; }
+        for next in AppState.scheduled-next: HorizontalLayout {
+            spacing: Theme.s3;
+            min-height: Theme.control;
+            Body { text: next.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; wrap: no-wrap; }
+            if next.can-tighten: Button {
+                text: "Start now";
+                clicked => { AppState.tighten-block(next.id, true, 0); }
+            }
+            if next.can-tighten: Button {
+                text: "+15 min";
+                clicked => { AppState.tighten-block(next.id, false, 15); }
+            }
+        }
+        if AppState.scheduled-can-change: Caption { text: "A scheduled block with these buttons can start sooner or end later. It cannot be moved later, made shorter or removed."; }
     }
 
     SectionHeader { text: "Recently blocked"; }
@@ -154,6 +192,38 @@ export component StatusPage inherits PageScroll {
             min-height: Theme.control;
             Body { text: a; vertical-alignment: center; horizontal-stretch: 1; wrap: no-wrap; overflow: elide; }
             Button { text: "Restart"; clicked => { AppState.restart-app(i); } }
+        }
+    }
+
+    SectionHeader { text: "Health"; }
+    Card {
+        gap: Theme.s1;
+        for h in AppState.health-rows: HorizontalLayout {
+            spacing: Theme.s3;
+            min-height: Theme.control - Theme.s2;
+            VerticalLayout { alignment: center; Dot { tint: h.ok ? Theme.accent : Theme.danger; } }
+            Body { text: h.text; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; color: h.ok ? Theme.text : Theme.danger; }
+        }
+        HorizontalLayout {
+            padding-top: Theme.s2;
+            spacing: Theme.s3;
+            alignment: start;
+            Button {
+                text: AppState.check-running ? "Checking…" : "Run check";
+                enabled: !AppState.check-running;
+                clicked => {
+                    AppState.check-running = true;
+                    AppState.run-check();
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Caption {
+                    text: AppState.check-text != "" ? AppState.check-text : "Blocks a harmless test app for a few seconds and confirms Lockdown closes it. Nothing else is blocked.";
+                    color: AppState.check-text == "" ? Theme.text-secondary : (AppState.check-ok ? Theme.accent : Theme.danger);
+                    wrap: word-wrap;
+                }
+            }
         }
     }
 

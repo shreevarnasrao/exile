@@ -1,5 +1,7 @@
 // Settings (R10 to R14, R28): one setting per card, as Windows 11 Settings lays them out. A
-// change works at once; while a block is active or scheduled, a change that loosens waits.
+// change works at once; while a block is active or scheduled, a change that loosens is refused
+// until every block ends, and Chrome can be allowed only while no block is active and none is
+// scheduled, test blocks included.
 
 import { Theme } from "../theme.slint";
 import { AppState } from "../state.slint";
@@ -29,7 +31,11 @@ export component SettingsPage inherits PageScroll {
 
     if AppState.service-locked: InfoBar {
         kind: InfoKind.warning;
-        text: "A block is active or scheduled. A change that makes Lockdown weaker waits until every block ends.";
+        text: "A block is active or scheduled. A change that makes Lockdown weaker is refused until every block ends.";
+    }
+    if AppState.chrome-locked && !AppState.service-locked: InfoBar {
+        kind: InfoKind.warning;
+        text: "A test block is running. Chrome can be allowed only while no block is active and none is scheduled, so Allow is refused until the test ends.";
     }
 
     SectionHeader { text: "Blocking"; }
@@ -101,16 +107,16 @@ export component SettingsPage inherits PageScroll {
                 horizontal-stretch: 1;
                 text <=> AppState.chrome-path;
                 placeholder: "Path to chrome.exe";
-                enabled: !AppState.service-locked;
+                enabled: !AppState.chrome-locked;
             }
             if AppState.has-dialogs: Button {
                 text: "Browse…";
-                enabled: !AppState.service-locked;
+                enabled: !AppState.chrome-locked;
                 clicked => { AppState.browse-chrome(); }
             }
             Button {
                 text: "Allow";
-                enabled: !AppState.service-locked;
+                enabled: !AppState.chrome-locked;
                 clicked => { AppState.add-chrome(AppState.chrome-path); }
             }
         }

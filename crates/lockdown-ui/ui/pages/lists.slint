@@ -233,11 +233,14 @@ export component ListsPage inherits VerticalLayout {
                         SettingRow {
                             icon: Icons.stop;
                             title: "Delete this list";
-                            description: AppState.service-locked ? "Waits until no block uses the list." : "The apps on it stay on this computer.";
+                            // The service refuses only a list a block still uses (lock.rs
+                            // DeleteList), so only that list's button waits — not every
+                            // list while any block runs.
+                            description: AppState.chosen-list-in-use ? "A running or scheduled block uses this list." : "The apps on it stay on this computer.";
                             Button {
                                 text: "Delete list";
                                 kind: ButtonKind.danger;
-                                enabled: !AppState.service-locked;
+                                enabled: !AppState.chosen-list-in-use;
                                 clicked => { AppState.delete-list(); }
                             }
                         }

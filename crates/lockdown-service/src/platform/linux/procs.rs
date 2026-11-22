@@ -397,6 +397,7 @@ impl LinuxPlatform {
             session: u32::from(uid >= 1000),
             has_window: false, // v1 sees no windows, so minimize must fall through to kill (R12)
             file_user_writable,
+            microsoft_signed: false,
             cmdline,
             arg_files,
             arg_overflow,

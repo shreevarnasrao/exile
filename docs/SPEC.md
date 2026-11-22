@@ -19,6 +19,12 @@ The product name is Lockdown. It runs on Windows and on Linux. The two builds sh
 
 While an allowlist block is active, a checked app may run. Every other app is blocked.
 
+On Windows, a process with no window that a checked app started (also through a chain of such processes) is part of that app and may run: the shells, git and build tools an allowed editor uses. A child that shows a window is an app of its own and is blocked. A blocklist still blocks what it names (21 Nov 2026). Test: `allowed_app_keeps_its_windowless_children`.
+
+On Windows, the essential Windows tools may run without being checked: Command Prompt, PowerShell (also PowerShell 7 and the ISE), Windows Terminal, Windows Security, Snipping Tool, the Memory Diagnostic and Windows Backup. Each counts only in the folder Windows installs it to. Their windowless children may run too. A blocklist still blocks them, and Task Manager and Settings still follow their switches (21 Nov 2026, owner's request). Test: `allow_list_keeps_essential_windows_tools`.
+
+Addendum (22 Nov 2026, owner's choice): on Windows, OneDrive's FileCoAuth.exe may run without being checked. It is the windowless helper that lets Office save and co-edit OneDrive files. OneDrive installs it in the user's own AppData folder, which the user can write, so all four must hold: it sits in a version folder right below OneDrive's folder (`AppData\Local\Microsoft\OneDrive`, `Program Files\Microsoft OneDrive` or `Program Files (x86)\Microsoft OneDrive`), its version resource names it `FileCoAuth.exe`, it carries a valid signature that ends in a Microsoft root, and it has no window. Its children are not freed with it, a blocked parent still closes it (R30), and a blocklist still blocks it. OneDrive's other programs in the same folder (such as `OneDrive.Sync.Service.exe`) still close under the allow list, and that does not close FileCoAuth.exe: the R30 folder tie does not apply to it. Test: `allow_list_keeps_signed_onedrive_coauth`.
+
 Test: `r01_allowlist_blocks_other_apps`.
 
 ### R2 Blocklist
@@ -32,6 +38,8 @@ Test: `r02_blocklist_allows_other_apps`.
 The user can add an app from a list of apps opened in the last session.
 
 Test: `r03_add_recent_app`.
+
+Addendum (22 Nov 2026): one file joins a list once. Adding by path (R4) and adding a recent app skip a file the list already holds, with the same case-insensitive compare the picker uses (R43), and say "That app is already on the list" instead. Remove still takes every same-path copy an imported list may hold. Test: `ux_one_file_joins_the_list_once`.
 
 ### R4 Pick an exe
 
@@ -73,11 +81,13 @@ Test: `r09_break_pauses_enforcement`.
 
 The user can turn on a block of Task Manager on Windows and of the process-kill tools on Linux (`kill`, System Monitor when it is the same binary). The switch applies to the next save. It does not weaken an active block.
 
+Only this switch closes Task Manager. An allow list that does not name it does not close it (21 Nov 2026).
+
 Test: `r10_block_task_manager`.
 
 ### R11 Settings
 
-The user can turn on a block of the system settings app.
+The user can turn on a block of the system settings app. Only this switch closes it. An allow list that does not name it does not close it (21 Nov 2026).
 
 Test: `r11_block_settings`.
 
@@ -86,6 +96,16 @@ Test: `r11_block_settings`.
 The user chooses one action: minimize, or close. Minimize uses the platform minimize call. If the app has no window, Lockdown closes it. Close stops the process.
 
 Test: `r12_minimize_or_close`.
+
+Addendum (22 Nov 2026): on Windows the service runs in session 0 and cannot see or minimize the user's windows. So the desktop part of the app does the minimize: the service answers its window report with the pids to minimize (`Response::Minimize`), and the desktop part minimizes their top-level windows, a Store app through its ApplicationFrameHost frame. Lockdown still closes the app when nobody can minimize it:
+
+- there is no fresh window report (the desktop part does not run);
+- the desktop part found no window for the pid (`minimize_failed` in its next report);
+- the desktop part did not pick the minimize up within 3 seconds.
+
+On Linux the service still uses the platform minimize call. Tests: `r12_minimize_goes_through_the_desktop_part_on_windows`, `r12_window_report_answers_the_pids_to_minimize`.
+
+Addendum (22 Nov 2026, new-app grace): with the Minimize action on Windows, a blocked app that has just started is not closed only because its window is not in the window report yet. An app shows its window a moment after its process starts, and the desktop part reports about every second. So a blocked process with no window that the service first saw less than 3 seconds ago is left alone for that tick. When a report shows its window, it is minimized as above. When it still has no window after 3 seconds, Lockdown closes it (fail closed). The Close action and Linux close at once, as before. The policy does not change. Test: `r12_new_app_waits_for_its_window_before_close`.
 
 ### R13 24-hour clock
 
@@ -107,11 +127,17 @@ The user can save any number of lists. Each list has a name. Example names: Codi
 
 Test: `r15_named_lists`.
 
+Addendum (22 Nov 2026): the Delete button of one list waits only when that list is used by a running or scheduled block — the service's own rule (`list_in_use`) — not while any block on another list runs.
+
 ### R16 Schedule fields
 
 A schedule has a list, a start date and time, an end date and time, and an optional repeat. The length may be minutes or months. The repeat is daily, or a set of weekdays.
 
 Test: `r16_schedule_fields`.
+
+Addendum (22 Nov 2026): the service refuses a weekday outside 0 (Monday) to 6 (Sunday), a one-time block longer than one year, an intention over 80 characters (R53), and a schedule id that is empty or over 64 characters. The window never sends these; the service checks them for any caller. Test: `add_schedule_bounds_and_protection`.
+
+Addendum (22 Nov 2026): every schedule id is unique — the start, the list, and a counter when both repeat. Two schedules that share one start save both (R17). The Schedules form's own list pick reaches the view-model at once, so the 2-second poll writes the same list back and Save blocks the picked list; a stale pick clamps to the last list like the Lists and Start picks. Tests: `ux_two_schedules_of_one_start_save_both`, `ux_the_schedules_list_pick_stays_over_polls`.
 
 ### R17 Overlap
 
@@ -125,11 +151,19 @@ After the user saves a schedule, Lockdown rejects an edit, a shorter end, or a d
 
 Test: `r18_saved_schedule_is_fixed`.
 
+Addendum (21 Nov 2026, owner's choice: stricter edits only): a one-time block with an end time may still be made stricter, while it runs or before it starts. It may end later, and a block that has not started may start now. The Status page offers "+15 min" and "+1 hour" on the running block, "+15 min" on the other active blocks, and "Start now" and "+15 min" on each scheduled block, each after the R19 confirm. A repeating block, a test block and a block until restart cannot be changed. A block lasts at most one year. Tests: `r18_running_block_can_end_later`, `r18_scheduled_block_can_start_now_and_end_later`, `r18_tighten_refuses_what_it_cannot_do`.
+
+Addendum (22 Nov 2026): the Status caption under the Scheduled rows shows only when a listed row carries its Start now and +15 min buttons (a one-time block with an end time), and its words name those rows. Repeating and until-restart rows sit in the same list with no buttons and get no promise. Test: `scheduled_caption_shows_only_when_a_row_can_change`.
+
+Addendum (22 Nov 2026): the service drops a schedule from the saved state one day after it has ended (a cancelled one, one day after its start). An ended schedule can never enforce again, so this changes no block. It keeps the saved state and each status reply small. Nothing is dropped while trusted time is unknown or the state is tampered (R35). Tests: `r18_prunable_only_a_day_after_the_end`, `ended_schedules_leave_the_state_after_a_day`.
+
 ### R19 Confirm
 
 Before a save that cannot be undone, the UI shows the words "this cannot be undone" and waits for a second confirm.
 
 Test: `r19_confirm_before_save`.
+
+Addendum (22 Nov 2026): the confirm never opens over a save the core would refuse. When the end is not after the start (new block: an "Ends at" in the past; Schedules: an end before its start), the UI shows "The end is not after the start. Pick a later end time." at once and sends nothing. Test: `ux_a_past_end_never_opens_the_confirm`.
 
 ### R20 Stricter only
 
@@ -158,7 +192,11 @@ While any block is active or scheduled, these actions fail:
 
 Test: `r22_locked_actions_fail`.
 
+Addendum (22 Nov 2026): the Settings page banner says a change that makes Lockdown weaker is refused until every block ends. Nothing waits and nothing is applied later.
+
 ## Time
+
+Addendum (22 Nov 2026): saving a real block (a schedule or Start now, not a test) turns protection on. A block with protection off would lock the machine and close nothing. Test: `add_schedule_bounds_and_protection`.
 
 ### R23 Trusted time
 
@@ -213,6 +251,8 @@ Chrome is blocked in every list until the user adds that exact install from the 
 
 Test: `r28_chrome_blocked_by_default`.
 
+Addendum (22 Nov 2026): the window disables the Chrome path, Browse and Allow controls while any block may enforce, test blocks included — the service refuses AllowChrome then with the same words — and the Settings banner says so. With no trusted time the answer fails closed. Test: `r28_chrome_allow_is_refused_while_a_test_runs`.
+
 ### R29 Chrome copies
 
 These are blocked even when Chrome is not on a list: `chrome.exe`, a renamed copy, a portable copy, and Chrome started by another app to open a link.
@@ -225,11 +265,15 @@ Lockdown treats helper processes as the same app as the parent when they share t
 
 Test: `r30_multiprocess_and_no_window`.
 
+Addendum (22 Nov 2026): on Windows, a windowless process that an allowed app started (the R1 allow-list rule for children) is still blocked when it runs from the install folder of an app the block closes, or below it. Test: `freed_child_in_a_blocked_apps_folder_still_closes`.
+
 ### R31 Test mode
 
 Test mode lasts 5 to 10 minutes. The user can cancel it at any time. It ends by itself at the deadline. Cancel is refused for a normal block.
 
 Test: `r31_test_mode_cancel`.
+
+Addendum (22 Nov 2026): the End test button is on the Status hero and on every running test row under "Also active", and each ends exactly that test, so a test can always be cancelled while a real block leads Status. Tests: `r31_end_test_reads_its_row_beside_a_real_block`, `ux_end_test_cancels_running_tests_only`.
 
 ### R32 Frozen allowed app
 
@@ -303,6 +347,12 @@ The window has the tabs Settings, Lists, Duration, Breaks, and Start, in that or
 
 Test: `r42_ui_tabs`.
 
+Addendum (22 Nov 2026): the Add apps picker shows one row per program file. Two programs that share a display name — a desktop install and its Store package, say — both stay, told apart by the path each row shows; no row hides behind another's name. Tests: `the_picker_keeps_same_name_apps_of_different_files`, `tidy_keeps_one_row_per_file_two_rows_for_two_files_of_one_name`.
+
+Addendum (22 Nov 2026, Squirrel apps): apps that the Squirrel installer puts in the user's AppData (Discord, Slack, GitHub Desktop) show in the picker as their real program. Their Start menu shortcut starts `Update.exe --processStart <app>.exe`, and their Uninstall key names `Update.exe --uninstall`. The picker lists `<app>.exe` from the newest `app-<version>` folder next to `Update.exe` (newest by version numbers). `Update.exe` itself never shows. When Squirrel updates the app, it moves to a new folder: the list entry then no longer matches, as for any user-writable app (R43), and the user adds the app again. Tests: `lnk_arguments_read_after_the_link_info`, `squirrel_start_names`, `squirrel_app_is_the_newest_copy`.
+
+Addendum (22 Nov 2026, later): one program found under one name and one file name in a folder and a folder inside it (Edge's versioned `msedge.exe` copy) gives one row, the shorter path. A second install elsewhere (a Store copy and a desktop copy) keeps its own row. Copies under `C:\Windows\Installer` are never shown. Test: `tidy_keeps_one_row_for_one_program_in_two_folders`.
+
 ### R43 App matching
 
 An app entry stores the exe path, the file name, and on Windows the PE `OriginalFilename` and `ProductName`, and a SHA-256 of the file.
@@ -373,7 +423,7 @@ These lines come from defects the lead verified on the owner's laptop. They add 
 ### R45 addendum: background processes and processes Lockdown cannot act on
 
 - Under an allow list only, on Windows, a process with no visible window whose file lives in a protected folder is not blocked. The protected folders are the Windows folder, Program Files, Program Files (x86), `ProgramData\Microsoft\Windows Defender`, and WindowsApps (inside Program Files), all on the drive of the Windows folder. Example: `SECOCL64.exe`, `DefenderSessionHelper.exe`, `msedgewebview2.exe`.
-- These stay enforced: a process with a window; a process in any other folder (AppData, Downloads, Desktop, another drive, and the subfolders of the Windows folder that a normal user can write, such as `Temp` and `Tasks`); a path with a `.` or `..` part; script hosts; admin, kill and settings tools; Chrome (R28, R29); Task Manager (R10) and Settings (R11).
+- These stay enforced: a process with a window; a process in any other folder (AppData, Downloads, Desktop, another drive, and the subfolders of the Windows folder that a normal user can write, such as `Temp` and `Tasks`); a path with a `.` or `..` part; script hosts other than the R1 essential tools (Command Prompt and PowerShell); admin, kill and settings tools; Chrome (R28, R29); Task Manager (R10) and Settings (R11).
 - R30 still holds: a windowless process in a protected folder is blocked when its parent is blocked, or when it runs from the install folder of a blocked app or below it.
 - Block lists do not change. On Linux there is no window data, so this rule does not apply there.
 - On every system, a process is not enforced when Lockdown cannot act on it: pid 0 and pid 4 on Windows, a process with no file path, and a process whose session could not be read.
@@ -383,17 +433,39 @@ These lines come from defects the lead verified on the owner's laptop. They add 
 
 Tests: `r45_addendum_allowlist_keeps_windowless_system_processes`, `r45_addendum_counter_cases_stay_blocked`, `r45_addendum_r30_helpers_of_a_blocked_app_stay_blocked`, `r45_addendum_pid_0_4_and_empty_path_are_not_enforced`, `r45_addendum_windows_folder_comes_from_the_platform`, `r45_unknown_session_is_skipped`, `r14_failed_kill_is_not_recorded`, `r45_shellhost_and_searchapp_are_exempt`, `r45_exempt_set_follows_the_windows_folder`, `r30_shared_folders_follow_the_windows_folder`.
 
+### R45 addendum (22 Nov 2026): window reports and the start grace
+
+On Windows the service sees no desktop windows; the desktop part of the app (`lockdown.exe --background`) reports them every second.
+
+- Only `lockdown.exe` in Lockdown's install folder, running in a user session (not session 0), may report windows. The service reads the caller's file path and session from Windows when the pipe connects, never from the request. A report from any other program is refused with an error and changes nothing.
+- A report counts only for the processes in the caller's own session. A process in a session with no fresh report counts as an app (has a window).
+- A report with no windows at all is ignored. A real desktop always shows the taskbar, so an empty report is a broken or lying reporter. That session fails closed once its last real report is 5 s old.
+- The start grace: for 30 s after the service starts, a session that has sent no report yet does not fail closed for the protected folders. A process there counts as windowless, so the rule above keeps it open. A process in any other folder still closes. The first report of a session ends its grace. After 30 s with no report, every process of that session counts as an app again.
+- R36: the watchdog checks for the desktop part at once when the service starts, then every 10 s. It does not wait 10 s first.
+
+Tests: `window_reports_only_from_the_desktop_app`, `window_reports_are_per_session_and_empty_ones_are_ignored`, `start_grace_keeps_protected_helpers_until_the_first_report`, `first_report_ends_the_start_grace`, `window_reports_decide_the_background_rule`.
+
 ### R43 addendum: Store apps
 
 An allow-list entry under `Program Files\WindowsApps` matches by the package name, the resource id, the publisher id, and the exe path inside the package. The version and the architecture in the package folder name do not count, so a Store update keeps the entry. The PE names must still be equal. Another exe of the same package is the same app (R30). The same layout outside the real WindowsApps folder does not match.
 
 Test: `r43_store_app_update_keeps_the_allow_entry`.
 
+### R43 addendum (22 Nov 2026): short paths
+
+On Windows a process path is matched in its long form. A program started through an 8.3 short name (`C:\PROGRA~1\MyApp\app.exe`) is matched as `C:\Program Files\MyApp\app.exe`, so it still matches its allow entry. A `\\?\` prefix is dropped. Links, junctions and subst drives are not resolved by Lockdown: a link can be pointed somewhere else after the program started, so a blocked program would look like an allowed one.
+
+Tests: `r43_short_path_launch_reports_long_path`, `r43_strip_verbatim_prefix`.
+
 ### R34 addendum: no frozen window
 
 The client gives up after 3 seconds when the service does not accept the connection, take a request, or reply, and reports "The Lockdown service does not answer". The service takes the process snapshot without the engine lock, so a pipe request never waits for a snapshot.
 
 Tests: `r34_client_times_out_when_the_service_does_not_answer`, `r34_call_times_out_when_the_reply_never_comes`, `r34_pipe_client_times_out_when_the_service_does_not_answer`, `r34_snapshot_runs_outside_the_engine_lock`.
+
+Addendum (22 Nov 2026): a Change that adds or replaces entries reads and hashes their files (the RT6W-03 backfill) without the engine lock. The service takes the lock briefly to check the change and copy the stored entries, reads the files with the lock free, then takes the lock again to apply. When the stored list changed meanwhile, the change is backfilled again (at most 3 times, then refused). So a large exe never stops the tick or the window reports.
+
+Tests: `r34_backfill_hashes_outside_the_engine_lock`, `r34_backfill_revalidates_when_the_list_changed_meanwhile`, `r34_shared_backfill_refuses_an_unreadable_file`.
 
 The window's redesign adds the rules below to R42 and R50. They weaken no lock rule.
 
@@ -414,6 +486,10 @@ Test: `focus_again_repeats_the_last_block_after_the_confirm`.
 Before Start, the page shows the end time big, the list, what else a block blocks (Chrome, Task Manager, the Settings app, from the settings), and for an allow list "Every other app closes" with the names of the open apps that will close. The confirm shows the same lines. A quick end time (12 PM, 5 PM, 9 PM, Tomorrow 9 AM) and a date and a time picker replace the typed date and time fields.
 
 Tests: `focus_start_summary_names_what_else_closes`, `focus_quick_end_times_and_pickers`.
+
+Addendum (22 Nov 2026): the confirm's also-blocked and will-close lines describe the schedule the pending change touches, never the New block page's picked list: "Start now" on a scheduled block names what THAT block's own list would close, and "+15 min" or "+1 hour" on a running block names nothing, because nothing new closes. Test: `r55_confirm_quotes_the_changed_schedule_not_the_pick_list`.
+
+Addendum (22 Nov 2026): the open apps come from the ApplicationFrameHost-aware desktop window pids (`desktop_window_pids`, the set the service's own window rule uses), so an open Store (UWP) app is named too: its window belongs to ApplicationFrameHost, and the app inside the frame counts. Tests: `running_names_store_apps_the_frame_host_holds`, `running_rows` over `desktop_window_pids` (`ci-windows`).
 
 ### R56 Focus numbers
 
@@ -438,6 +514,36 @@ Test: `focus_blocked_card_and_tray_words`.
 No pipe call runs on the window's thread. The view-model lives on a worker thread; the window gets a snapshot after each action and each poll. Until the first answer the window says "Connecting"; while the service is down it says so and retries every 2 seconds.
 
 Test: the `--screenshot` run (the scenes `connecting` and `service-down`).
+
+## Added on 22 Nov 2026
+
+These lines come from a review of the Windows service. They add rules. They do not remove one.
+
+### R14 addendum: an app that keeps coming back
+
+An app file that is closed and starts again with a new process (a helper its parent relaunches every second) is still closed every time. It gets at most one "Recently blocked" row and one app-blocked event per 60 seconds, so the service log line, the notice and the blocked card (R58) come at most once a minute for that file. Another app file has its own minute.
+
+Test: `r14_relaunching_app_one_event_per_minute`.
+
+### R33 addendum: the service keeps enforcing
+
+- A failed status report to the SCM does not stop the tick. The service logs it, keeps enforcing, and reports again on the next tick. Only a stop ends the tick.
+- The service log `service.log` in the data folder has an IST time stamp on each line. When it would pass 1 MB it moves to `service.log.1` (the older one goes), so the log takes at most about 2 MB. The time stamp reads the PC clock; it is a label only and nothing enforces with it (R25).
+- A client that opens the pipe and closes it at once leaves no thread behind.
+
+Tests: `r33_tick_loop_survives_a_failed_status_report`, `svclog_rotates_at_the_cap`, `svclog_lines_carry_the_stamp`, `r34_stop_watcher_released_on_drop`, `r34_clients_that_hang_up_leave_no_watchers`.
+
+### R35 addendum: the key file
+
+The service writes a new store key to a temp file, syncs it, gives it the SYSTEM-only DACL, and renames it over the key file. A power cut while the key is written leaves the old key file whole, so the saved state is not read as tampered.
+
+Test: `r35_store_key_written_atomically`.
+
+### R36 addendum: the UI gets the user's environment
+
+The watchdog starts the UI with the logged-on user's own environment (`CreateEnvironmentBlock` for the user's token), not the service's SYSTEM environment, so `APPDATA`, `USERPROFILE` and `TEMP` are the user's. If that environment cannot be built, the UI still starts, and the failure is logged.
+
+Test: `r36_ui_environment_is_the_users`.
 
 ## Out of scope for the first code drop
 

@@ -152,6 +152,18 @@ pub struct Schedule {
     pub intention: Option<String>,
 }
 
+/// The start of the id of the Health check's test block (lockdown-ui `selfcheck`).
+pub const SELF_CHECK_ID_PREFIX: &str = "check-";
+
+impl Schedule {
+    /// The Health check's own test block: it blocks only the check's test app, so the rules
+    /// that hold during every block (Task Manager, Settings, Chrome) do not start with it.
+    /// Only a test block counts, and a test block can be ended at any time anyway.
+    pub fn is_self_check(&self) -> bool {
+        self.test_mode && self.id.starts_with(SELF_CHECK_ID_PREFIX)
+    }
+}
+
 /// The allowance spent in one occurrence of a schedule with `allowance_min`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AllowanceUse {
@@ -221,6 +233,11 @@ pub struct ProcessInfo {
     pub has_window: bool,
     /// Linux: true when the user who runs the process cannot write the file. Windows: unused.
     pub file_user_writable: bool,
+    /// Windows: true when the file has a valid Authenticode signature whose chain ends in a
+    /// Microsoft root. The platform checks only the files a rule needs it for (OneDrive's
+    /// FileCoAuth.exe, R1 addendum 22 Nov 2026); false for every other file and on Linux.
+    #[serde(default)]
+    pub microsoft_signed: bool,
     pub cmdline: Vec<String>,
     /// Existing regular files named on the command line (RTF5), resolved to absolute
     /// paths by the platform; block side only.
