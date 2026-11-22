@@ -577,6 +577,7 @@ impl<P: Platform> Engine<P> {
         // Allowance: close used-up pieces and drop rows of ended occurrences before the plan,
         // so a used-up allowance enforces in this very tick.
         self.allowance_housekeeping(now, &boot_id);
+        self.prune_ended(now, &boot_id);
 
         let snapshot_due = procs.is_some();
         let procs: Vec<ProcessInfo> = match procs {
@@ -767,6 +768,29 @@ impl<P: Platform> Engine<P> {
         if self.state.allowance_use != before && self.store.save(&self.state).is_err() {
             // A failed save keeps the in-memory change; the policy already enforces from
             // memory, and the next change or periodic save writes it.
+        }
+    }
+
+    /// Drop schedules that ended over a day ago (R18 addendum), so the saved state and every
+    /// status reply stay small. Needs trusted time; never while the state is tampered (R35).
+    fn prune_ended(&mut self, now: Option<Millis>, boot_id: &str) {
+        let Some(t) = now else {
+            return;
+        };
+        if self.tampered {
+            return;
+        }
+        let before = self.state.schedules.len();
+        self.state
+            .schedules
+            .retain(|s| !schedule::prunable(s, t, boot_id));
+        if self.state.schedules.len() == before {
+            return;
+        }
+        self.state.generation += 1;
+        if self.store.save(&self.state).is_err() {
+            // A failed save keeps the in-memory change; the dropped schedules had ended, and
+            // the next change or periodic save writes it.
         }
     }
 
@@ -1317,6 +1341,58 @@ mod tests {
         let (store, load) = open_store(dir);
         assert!(matches!(load, LoadResult::Loaded(_)));
         Engine::new(linux_platform(boot, procs), store, load, INSTALL)
+    }
+
+    /// R18 addendum: a schedule that ended over a day ago leaves the saved state; one that
+    /// ended within the day, one still to come, and a running one stay.
+    #[test]
+    fn ended_schedules_leave_the_state_after_a_day() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+        let day = 24 * 60 * MIN;
+        save_seed(&dir, |st| {
+            st.lists.push(block_list("l1", &["/opt/games/game"]));
+            st.schedules
+                .push(at_schedule("old", "l1", T0 - 3 * day, T0 - 2 * day));
+            st.schedules.push(at_schedule(
+                "recent",
+                "l1",
+                T0 - 2 * MIN - 60 * MIN,
+                T0 - 60 * MIN,
+            ));
+            let mut cancelled = at_schedule("cancelled", "l1", T0 - 2 * day, T0 + day);
+            cancelled.cancelled = true;
+            st.schedules.push(cancelled);
+            st.schedules
+                .push(until_restart_schedule("restart", "l1", T0 - 2 * day, BOOT2));
+            st.schedules
+                .push(at_schedule("running", "l1", T0 - MIN, T0 + 30 * MIN));
+            st.schedules
+                .push(at_schedule("later", "l1", T0 + day, T0 + day + 30 * MIN));
+            st.last_trusted = Some(T0);
+        });
+        let mut e = engine_with(&dir, BOOT1, vec![proc(3, "/opt/games/game")]);
+        anchor_now(&mut e, T0);
+
+        e.tick();
+
+        let ids: Vec<&str> = e.state.schedules.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["recent", "running", "later"]);
+        assert_eq!(
+            e.platform.killed,
+            vec![3],
+            "the running block still enforces"
+        );
+        let (_, load) = open_store(&dir);
+        let LoadResult::Loaded(saved) = load else {
+            panic!("the store reloads");
+        };
+        let saved: Vec<String> = saved.schedules.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(
+            saved,
+            vec!["recent", "running", "later"],
+            "the drop is saved"
+        );
     }
 
     /// R37: an allowlist block keeps killing a non-listed app with no client ever connected.

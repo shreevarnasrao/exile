@@ -40,9 +40,10 @@ pub fn scan() -> Vec<FoundApp> {
     apps
 }
 
-/// The apps that show a window now (Windows: a visible, titled, unowned window, outside the
-/// Windows folder), one row per program file. Elsewhere none are named: the Start summary
-/// then says only that other apps close.
+/// The apps that show a window now (Windows: the apps of the pids that own a visible
+/// desktop window — a Store app's window belongs to ApplicationFrameHost, so the app
+/// inside its frame counts too — outside the Windows folder), one row per program file.
+/// Elsewhere none are named: the Start summary then says only that other apps close.
 pub fn running_now() -> Vec<FoundApp> {
     #[allow(unused_mut)]
     let mut found: Vec<FoundApp> = Vec::new();
@@ -74,11 +75,39 @@ pub fn desktop_window_pids() -> Vec<u32> {
     }
 }
 
-/// Drop junk rows and repeats: one row per file and one per name (the first wins, so a scan
-/// adds its best sources first), only files that exist, sorted by name.
+/// The running-app rows of a process list (pid and program file): the pids that own a
+/// visible desktop window keep their program file, and the Windows folder is left out. On
+/// Windows `shown` comes from `desktop_window_pids`, the ApplicationFrameHost-aware set the
+/// service's own window rule uses, so an open Store (UWP) app is named too (R55): its
+/// window belongs to ApplicationFrameHost, whose own program file sits in the Windows
+/// folder and does not show; the app inside the frame does.
+pub fn running_rows(procs: &[(u32, String)], shown: &[u32], windows_dir: &str) -> Vec<FoundApp> {
+    let windir = windows_dir.to_lowercase();
+    procs
+        .iter()
+        .filter(|(pid, _)| shown.contains(pid))
+        .filter(|(_, p)| !p.to_lowercase().starts_with(&windir))
+        .map(|(_, p)| {
+            // The last path part both systems write, split the same way on every platform.
+            let file = p.rsplit(['\\', '/']).next().unwrap_or(p.as_str());
+            FoundApp {
+                name: Path::new(file)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path: p.clone(),
+                icon: None,
+            }
+        })
+        .collect()
+}
+
+/// Drop junk rows and repeats: one row per program file, only files that exist, sorted by
+/// name (a scan adds its best sources first). Two programs may share one display name — a
+/// desktop install and its Store package, say — and both stay, told apart by the path each
+/// row shows; dropping one would hide an app the user runs.
 pub fn tidy(found: Vec<FoundApp>) -> Vec<FoundApp> {
     let mut seen: HashMap<String, ()> = HashMap::new();
-    let mut names: HashMap<String, ()> = HashMap::new();
     let mut out = Vec::new();
     for app in found {
         let key = if cfg!(windows) {
@@ -87,18 +116,13 @@ pub fn tidy(found: Vec<FoundApp>) -> Vec<FoundApp> {
             app.path.clone()
         };
         let name_key = app.name.trim().to_lowercase();
-        if name_key.is_empty()
-            || is_junk(&app.name, &app.path)
-            || seen.contains_key(&key)
-            || names.contains_key(&name_key)
-        {
+        if name_key.is_empty() || is_junk(&app.name, &app.path) || seen.contains_key(&key) {
             continue;
         }
         if !Path::new(&app.path).is_file() {
             continue;
         }
         seen.insert(key, ());
-        names.insert(name_key, ());
         out.push(app);
     }
     out.sort_by_key(|a| a.name.to_lowercase());
@@ -704,8 +728,8 @@ mod windows {
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumChildWindows, EnumWindows, GetClassNameW, GetWindow, GetWindowTextLengthW,
-        GetWindowThreadProcessId, IsWindowVisible, GW_OWNER,
+        EnumChildWindows, EnumWindows, GetClassNameW, GetWindow, GetWindowThreadProcessId,
+        IsWindowVisible, GW_OWNER,
     };
 
     fn wide(s: &str) -> Vec<u16> {
@@ -942,32 +966,6 @@ mod windows {
         }
     }
 
-    /// The processes that show a window on the taskbar now: a visible, titled window that
-    /// no other window owns. Background services and helpers show none.
-    fn window_pids() -> std::collections::HashSet<u32> {
-        unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> i32 {
-            // SAFETY: lp is the set passed to EnumWindows below, alive for the whole call.
-            let set = unsafe { &mut *(lp as *mut std::collections::HashSet<u32>) };
-            // SAFETY: hwnd comes from EnumWindows.
-            let shown = unsafe {
-                IsWindowVisible(hwnd) != 0
-                    && GetWindowTextLengthW(hwnd) > 0
-                    && GetWindow(hwnd, GW_OWNER).is_null()
-            };
-            if shown {
-                let mut pid = 0u32;
-                // SAFETY: pid receives the window's process id.
-                unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-                set.insert(pid);
-            }
-            1
-        }
-        let mut set = std::collections::HashSet::new();
-        // SAFETY: the callback only uses the set, which outlives this call.
-        unsafe { EnumWindows(Some(each), &mut set as *mut _ as LPARAM) };
-        set
-    }
-
     /// Every process that owns a visible top-level window that no other window owns, titled
     /// or not. A Store app's window belongs to ApplicationFrameHost (class
     /// `ApplicationFrameWindow`), so the app inside it counts too. Other child windows do not
@@ -1014,12 +1012,12 @@ mod windows {
         set.into_iter().collect()
     }
 
-    /// The apps that show a window now, outside the Windows folder.
+    /// The apps that show a window now, outside the Windows folder. The pid set is the
+    /// ApplicationFrameHost-aware `desktop_window_pids` (a Store app's window belongs to
+    /// ApplicationFrameHost, so the app inside the frame counts), not the titled-window
+    /// set alone: the will-close line must name open Store apps (R55).
     pub fn running(found: &mut Vec<FoundApp>) {
-        let shown = window_pids();
-        let windir = std::env::var("SystemRoot")
-            .unwrap_or_else(|_| r"C:\Windows".into())
-            .to_lowercase();
+        let shown = desktop_window_pids();
         // SAFETY: a snapshot handle, closed below.
         let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snap == INVALID_HANDLE_VALUE {
@@ -1030,12 +1028,8 @@ mod windows {
         e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         // SAFETY: snap is valid and e is sized.
         let mut ok = unsafe { Process32FirstW(snap, &mut e) } != 0;
+        let mut procs: Vec<(u32, String)> = Vec::new();
         while ok {
-            if !shown.contains(&e.th32ProcessID) {
-                // SAFETY: as below.
-                ok = unsafe { Process32NextW(snap, &mut e) } != 0;
-                continue;
-            }
             // SAFETY: a query-only handle, closed below.
             let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, e.th32ProcessID) };
             if !h.is_null() {
@@ -1043,18 +1037,10 @@ mod windows {
                 let mut len = buf.len() as u32;
                 // SAFETY: buf holds len units.
                 if unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) } != 0 {
-                    let p = String::from_utf16_lossy(&buf[..len as usize]);
-                    if !p.to_lowercase().starts_with(&windir) {
-                        let name = Path::new(&p)
-                            .file_stem()
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        found.push(FoundApp {
-                            name,
-                            path: p,
-                            icon: None,
-                        });
-                    }
+                    procs.push((
+                        e.th32ProcessID,
+                        String::from_utf16_lossy(&buf[..len as usize]),
+                    ));
                 }
                 // SAFETY: h came from OpenProcess.
                 unsafe { CloseHandle(h) };
@@ -1064,6 +1050,8 @@ mod windows {
         }
         // SAFETY: snap came from CreateToolhelp32Snapshot.
         unsafe { CloseHandle(snap) };
+        let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        found.extend(running_rows(&procs, &shown, &windir));
     }
 }
 
@@ -1266,7 +1254,7 @@ mod tests {
     }
 
     #[test]
-    fn tidy_keeps_one_row_per_file_with_the_first_name() {
+    fn tidy_keeps_one_row_per_file_two_rows_for_two_files_of_one_name() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("game.exe");
         std::fs::write(&exe, b"x").unwrap();
@@ -1294,12 +1282,83 @@ mod tests {
                 icon: None,
             },
         ]);
+        // One row per file (the first name of a file wins); a second file that shares the
+        // display name stays, so the Store and desktop copies of one app both show, told
+        // apart by the path on the row.
+        assert_eq!(
+            rows,
+            vec![
+                FoundApp {
+                    name: "Space Game".into(),
+                    path: p,
+                    icon: None
+                },
+                FoundApp {
+                    name: "SPACE GAME".into(),
+                    path: dir.path().join("other.exe").to_string_lossy().into(),
+                    icon: None
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_picker_keeps_same_name_apps_of_different_files() {
+        // The desktop install and the Store package of one app both show (ui-lists
+        // finding 7): a name alone never hides a different program file.
+        let dir = tempfile::tempdir().unwrap();
+        let desktop = dir.path().join(r"Programs\Spotify.exe");
+        let store = dir
+            .path()
+            .join(r"WindowsApps\SpotifyAB.SpotifyMusic_1.2.0_x64__8wekyb\Spotify.exe");
+        std::fs::create_dir_all(desktop.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        std::fs::write(&desktop, b"x").unwrap();
+        std::fs::write(&store, b"x").unwrap();
+        let rows = tidy(vec![
+            FoundApp {
+                name: "Spotify".into(),
+                path: desktop.to_string_lossy().into_owned(),
+                icon: None,
+            },
+            FoundApp {
+                name: "Spotify".into(),
+                path: store.to_string_lossy().into_owned(),
+                icon: None,
+            },
+        ]);
+        assert_eq!(rows.len(), 2, "both rows stay, one file each");
+        let paths: Vec<String> = rows.iter().map(|a| a.path.clone()).collect();
+        assert!(paths.contains(&desktop.to_string_lossy().into_owned()));
+        assert!(paths.contains(&store.to_string_lossy().into_owned()));
+    }
+
+    #[test]
+    fn running_names_store_apps_the_frame_host_holds() {
+        // The will-close line counts an open Store (UWP) app (R55): its window belongs to
+        // ApplicationFrameHost, so the running apps come from the frame-aware pid set the
+        // service's own window rule uses (desktop_window_pids), not titled windows alone.
+        let uwp = r"C:\Program Files\WindowsApps\Microsoft.Photos_2026.1.10.0_x64__8wekyb3d8bbwe\Photos.exe";
+        let rows = running_rows(
+            &[
+                (
+                    7,
+                    r"C:\Windows\System32\ApplicationFrameHost.exe".to_string(),
+                ),
+                (8, uwp.to_string()),
+                (9, r"C:\apps\Spotify.exe".to_string()),
+                (10, r"C:\apps\Idled.exe".to_string()),
+            ],
+            &[7, 8], // the pids the desktop rule owns: the frame host and the app inside it
+            r"C:\Windows",
+        );
+        // Photos is named; the frame host itself and pids that own no window are not.
         assert_eq!(
             rows,
             vec![FoundApp {
-                name: "Space Game".into(),
-                path: p,
-                icon: None
+                name: "Photos".to_string(),
+                path: uwp.to_string(),
+                icon: None,
             }]
         );
     }

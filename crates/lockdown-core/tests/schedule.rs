@@ -421,3 +421,45 @@ fn rt7l_01_extreme_times_do_not_panic() {
     });
     let _ = schedule::has_ended(&weekday_end, i64::MAX - HOUR, "b");
 }
+
+/// R18 addendum: only a schedule that had already ended a full day ago may leave the state. A
+/// repeat whose last day is still to come, and a cancelled block that started within the day,
+/// stay.
+#[test]
+fn r18_prunable_only_a_day_after_the_end() {
+    let start = 1_795_000_000_000;
+    let s = block("p1", start, start + 60 * 60_000);
+    let end = start + 60 * 60_000;
+    assert!(!schedule::prunable(&s, end, "b"), "just ended");
+    assert!(!schedule::prunable(&s, end + DAY - 1, "b"));
+    assert!(schedule::prunable(&s, end + DAY, "b"));
+
+    let mut daily = block("p2", start, end);
+    daily.repeat = Some(Repeat::Daily {
+        until: start + 7 * DAY,
+    });
+    assert!(
+        !schedule::prunable(&daily, end + 3 * DAY, "b"),
+        "repeats left"
+    );
+    assert!(schedule::prunable(&daily, start + 9 * DAY, "b"));
+
+    let mut cancelled = block("p3", start, start + 30 * DAY);
+    cancelled.cancelled = true;
+    assert!(!schedule::prunable(&cancelled, start + DAY - 1, "b"));
+    assert!(schedule::prunable(&cancelled, start + DAY, "b"));
+
+    let mut restart = block("p4", start, end);
+    restart.end = EndRule::UntilRestart {
+        boot_id: "b".to_string(),
+    };
+    assert!(
+        !schedule::prunable(&restart, start + 5 * DAY, "b"),
+        "same boot runs on"
+    );
+    assert!(schedule::prunable(&restart, start + 5 * DAY, "other"));
+    assert!(
+        !schedule::prunable(&restart, start + 1, "other"),
+        "too early"
+    );
+}

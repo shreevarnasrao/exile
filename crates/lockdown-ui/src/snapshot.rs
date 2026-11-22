@@ -105,6 +105,8 @@ pub struct Snapshot {
     pub list_index: i32,
     pub chosen_name: String,
     pub chosen_kind: String,
+    /// True when a running or scheduled block uses the chosen list (the Delete rule).
+    pub chosen_list_in_use: bool,
     pub apps: Vec<AppSnap>,
     pub recent_apps: Vec<String>,
     pub recent_index: i32,
@@ -317,6 +319,7 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
         None => "",
     }
     .to_string();
+    out.chosen_list_in_use = vm.chosen_list_in_use();
     out.apps = vm
         .selected_list()
         .map(|l| l.apps.clone())
@@ -732,6 +735,11 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
         g.set_list_names(strings(&new.list_names));
     }
     val!(get_list_index, set_list_index, new.list_index);
+    val!(
+        get_chosen_list_in_use,
+        set_chosen_list_in_use,
+        new.chosen_list_in_use
+    );
     // The rename field holds the list's name; it fills again only when the chosen list
     // changes, so the poll never wipes what the user types.
     if g.get_chosen_name().as_str() != new.chosen_name {

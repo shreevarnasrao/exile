@@ -615,6 +615,8 @@ fn wire(ui: &LockdownUI, hub: &Hub) {
         .set_sched_lasts_m(s.to_string()));
     on!(on_repeat_kind_changed, |vm, i| vm.set_repeat_kind(i));
     on!(on_day_toggled, |vm, i, on| vm.set_repeat_day(index(i), on));
+    on!(on_schedule_list_picked, |vm, i| vm
+        .set_schedule_list_index(i));
     {
         let h = hub.clone();
         let weak = ui.as_weak();

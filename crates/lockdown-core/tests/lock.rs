@@ -1141,3 +1141,64 @@ fn r18_tighten_refuses_what_it_cannot_do() {
         Err(LockError::Invalid(_))
     ));
 }
+
+/// 22 Nov 2026 red-team fixes: what AddSchedule now refuses, and what a real block switches on.
+#[test]
+fn add_schedule_bounds_and_protection() {
+    let add = |state: &mut State, s: Schedule| {
+        lock::apply(state, Change::AddSchedule { schedule: s }, Some(T), BOOT)
+    };
+    let invalid = |r: Result<(), LockError>| matches!(r, Err(LockError::Invalid(_)));
+
+    // A weekday outside 0..=6 never matches a day, so the repeat would never enforce.
+    let mut state = base_state();
+    let mut s = sched("w", "block", T + MIN, T + 31 * MIN);
+    s.repeat = Some(Repeat::Weekdays {
+        days: vec![7],
+        until: T + 30 * DAY,
+    });
+    assert!(invalid(add(&mut state, s)), "weekday 7");
+    assert!(state.schedules.is_empty());
+
+    // One block lasts at most one year (R18 addendum, R21), as for StartNow and tighten.
+    let year = 525_600 * MIN;
+    let s = sched("y", "block", T + MIN, T + MIN + year + MIN);
+    assert!(invalid(add(&mut state, s)), "over a year");
+    let s = sched("y", "block", T + MIN, T + MIN + year);
+    assert_eq!(add(&mut state, s), Ok(()), "exactly a year");
+
+    // R53: the intention holds at most 80 characters.
+    let mut s = sched("i", "block", T + MIN, T + 31 * MIN);
+    s.intention = Some("x".repeat(81));
+    assert!(invalid(add(&mut state, s)), "81 characters");
+    let mut s = sched("i", "block", T + MIN, T + 31 * MIN);
+    s.intention = Some("é".repeat(80));
+    assert_eq!(add(&mut state, s), Ok(()), "80 characters, not bytes");
+
+    // Schedule ids are 1 to 64 characters.
+    let s = sched(&"a".repeat(65), "block", T + MIN, T + 31 * MIN);
+    assert!(invalid(add(&mut state, s)), "65-character id");
+    let s = sched("", "block", T + MIN, T + 31 * MIN);
+    assert!(invalid(add(&mut state, s)), "empty id");
+
+    // A real block switches protection on; with it off the block would close nothing.
+    let mut state = base_state();
+    state.settings.protection_on = false;
+    let s = sched("p", "block", T + MIN, T + 31 * MIN);
+    assert_eq!(add(&mut state, s), Ok(()));
+    assert!(state.settings.protection_on, "AddSchedule");
+    let mut state = base_state();
+    state.settings.protection_on = false;
+    let r = lock::apply(
+        &mut state,
+        Change::StartNow {
+            list_id: "block".to_string(),
+            minutes: 30,
+            id: "now-1".to_string(),
+        },
+        Some(T),
+        BOOT,
+    );
+    assert_eq!(r, Ok(()));
+    assert!(state.settings.protection_on, "StartNow");
+}

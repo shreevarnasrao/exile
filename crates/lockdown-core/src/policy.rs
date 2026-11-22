@@ -206,8 +206,10 @@ fn decide_one(input: &PolicyInput, p: &ProcessInfo) -> Decision {
 /// Files itself). So the helpers of a blocked app that share its install path stay blocked.
 pub fn decide_all(input: &PolicyInput, procs: &[ProcessInfo]) -> Vec<Verdict> {
     let mut decisions: Vec<Decision> = procs.iter().map(|p| decide_one(input, p)).collect();
-    free_listed_children(input, procs, &mut decisions);
-    if !decisions.contains(&Decision::Background) {
+    // `freed[i]`: process i became Listed only as the windowless child of a listed app. The
+    // R30 folder tie below still holds for it (R45 addendum).
+    let freed = free_listed_children(input, procs, &mut decisions);
+    if !decisions.contains(&Decision::Background) && !freed.contains(&true) {
         return decisions.into_iter().map(to_verdict).collect();
     }
     let blocked_folders: Vec<String> = procs
@@ -226,14 +228,16 @@ pub fn decide_all(input: &PolicyInput, procs: &[ProcessInfo]) -> Vec<Verdict> {
             .map(|(p, _)| p.pid)
             .collect();
         let mut changed = false;
-        for (p, d) in procs.iter().zip(decisions.iter_mut()) {
-            if *d != Decision::Background {
+        for ((p, d), was_freed) in procs.iter().zip(decisions.iter_mut()).zip(&freed) {
+            let freed_child = *was_freed && *d == Decision::Listed;
+            if *d != Decision::Background && !freed_child {
                 continue;
             }
             let in_blocked_folder = blocked_folders
                 .iter()
                 .any(|f| under_folder(&p.path, f, input));
-            if in_blocked_folder || (p.ppid != p.pid && blocked_pids.contains(&p.ppid)) {
+            let blocked_parent = !freed_child && p.ppid != p.pid && blocked_pids.contains(&p.ppid);
+            if in_blocked_folder || blocked_parent {
                 *d = Decision::Block;
                 changed = true;
             }
@@ -250,9 +254,15 @@ pub fn decide_all(input: &PolicyInput, procs: &[ProcessInfo]) -> Vec<Verdict> {
 /// and build tools an allowed editor runs. It stays open. A child that shows a window is an
 /// app of its own and still closes, and a block list still closes what it names (step 5
 /// decided that). Linux has no window data in v1, so there every child stays enforced.
-fn free_listed_children(input: &PolicyInput, procs: &[ProcessInfo], decisions: &mut [Decision]) {
+/// Returns which processes it freed.
+fn free_listed_children(
+    input: &PolicyInput,
+    procs: &[ProcessInfo],
+    decisions: &mut [Decision],
+) -> Vec<bool> {
+    let mut freed = vec![false; procs.len()];
     if input.os != Os::Windows || !decisions.contains(&Decision::Listed) {
-        return;
+        return freed;
     }
     loop {
         let listed: Vec<u32> = procs
@@ -262,13 +272,14 @@ fn free_listed_children(input: &PolicyInput, procs: &[ProcessInfo], decisions: &
             .map(|(p, _)| p.pid)
             .collect();
         let mut changed = false;
-        for (p, d) in procs.iter().zip(decisions.iter_mut()) {
+        for ((p, d), f) in procs.iter().zip(decisions.iter_mut()).zip(freed.iter_mut()) {
             if matches!(*d, Decision::NotListed | Decision::Background)
                 && !p.has_window
                 && p.ppid != p.pid
                 && listed.contains(&p.ppid)
             {
                 *d = Decision::Listed;
+                *f = true;
                 changed = true;
             }
         }
@@ -276,6 +287,7 @@ fn free_listed_children(input: &PolicyInput, procs: &[ProcessInfo], decisions: &
             break;
         }
     }
+    freed
 }
 
 /// The path separators of `os`: both on Windows, `/` on Linux.
