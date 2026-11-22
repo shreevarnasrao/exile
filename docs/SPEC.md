@@ -93,6 +93,14 @@ The user chooses one action: minimize, or close. Minimize uses the platform mini
 
 Test: `r12_minimize_or_close`.
 
+Addendum (22 Nov 2026): on Windows the service runs in session 0 and cannot see or minimize the user's windows. So the desktop part of the app does the minimize: the service answers its window report with the pids to minimize (`Response::Minimize`), and the desktop part minimizes their top-level windows, a Store app through its ApplicationFrameHost frame. Lockdown still closes the app when nobody can minimize it:
+
+- there is no fresh window report (the desktop part does not run);
+- the desktop part found no window for the pid (`minimize_failed` in its next report);
+- the desktop part did not pick the minimize up within 3 seconds.
+
+On Linux the service still uses the platform minimize call. Tests: `r12_minimize_goes_through_the_desktop_part_on_windows`, `r12_window_report_answers_the_pids_to_minimize`.
+
 ### R13 24-hour clock
 
 The user can show times as 24-hour times. The stored instant does not change.
@@ -393,11 +401,29 @@ These lines come from defects the lead verified on the owner's laptop. They add 
 
 Tests: `r45_addendum_allowlist_keeps_windowless_system_processes`, `r45_addendum_counter_cases_stay_blocked`, `r45_addendum_r30_helpers_of_a_blocked_app_stay_blocked`, `r45_addendum_pid_0_4_and_empty_path_are_not_enforced`, `r45_addendum_windows_folder_comes_from_the_platform`, `r45_unknown_session_is_skipped`, `r14_failed_kill_is_not_recorded`, `r45_shellhost_and_searchapp_are_exempt`, `r45_exempt_set_follows_the_windows_folder`, `r30_shared_folders_follow_the_windows_folder`.
 
+### R45 addendum (22 Nov 2026): window reports and the start grace
+
+On Windows the service sees no desktop windows; the desktop part of the app (`lockdown.exe --background`) reports them every second.
+
+- Only `lockdown.exe` in Lockdown's install folder, running in a user session (not session 0), may report windows. The service reads the caller's file path and session from Windows when the pipe connects, never from the request. A report from any other program is refused with an error and changes nothing.
+- A report counts only for the processes in the caller's own session. A process in a session with no fresh report counts as an app (has a window).
+- A report with no windows at all is ignored. A real desktop always shows the taskbar, so an empty report is a broken or lying reporter. That session fails closed once its last real report is 5 s old.
+- The start grace: for 30 s after the service starts, a session that has sent no report yet does not fail closed for the protected folders. A process there counts as windowless, so the rule above keeps it open. A process in any other folder still closes. The first report of a session ends its grace. After 30 s with no report, every process of that session counts as an app again.
+- R36: the watchdog checks for the desktop part at once when the service starts, then every 10 s. It does not wait 10 s first.
+
+Tests: `window_reports_only_from_the_desktop_app`, `window_reports_are_per_session_and_empty_ones_are_ignored`, `start_grace_keeps_protected_helpers_until_the_first_report`, `first_report_ends_the_start_grace`, `window_reports_decide_the_background_rule`.
+
 ### R43 addendum: Store apps
 
 An allow-list entry under `Program Files\WindowsApps` matches by the package name, the resource id, the publisher id, and the exe path inside the package. The version and the architecture in the package folder name do not count, so a Store update keeps the entry. The PE names must still be equal. Another exe of the same package is the same app (R30). The same layout outside the real WindowsApps folder does not match.
 
 Test: `r43_store_app_update_keeps_the_allow_entry`.
+
+### R43 addendum (22 Nov 2026): short paths
+
+On Windows a process path is matched in its long form. A program started through an 8.3 short name (`C:\PROGRA~1\MyApp\app.exe`) is matched as `C:\Program Files\MyApp\app.exe`, so it still matches its allow entry. A `\\?\` prefix is dropped. Links, junctions and subst drives are not resolved by Lockdown: a link can be pointed somewhere else after the program started, so a blocked program would look like an allowed one.
+
+Tests: `r43_short_path_launch_reports_long_path`, `r43_strip_verbatim_prefix`.
 
 ### R34 addendum: no frozen window
 

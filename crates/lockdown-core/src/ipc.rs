@@ -27,9 +27,14 @@ pub enum Request {
     Recent,
     /// Windows: the pids that own a visible top-level window on the user's desktop. The
     /// user-session part of the app sends it every second; the service, in session 0, sees
-    /// no user windows itself (allow-list background rule, R45 addendum).
+    /// no user windows itself (allow-list background rule, R45 addendum). Nor can it minimize
+    /// them: the answer is `Response::Minimize` with the pids to minimize when there are any
+    /// (R12 addendum, 22 Nov 2026), and `minimize_failed` in the next report names the ones
+    /// that had no window to minimize, so the service closes them.
     ReportWindows {
         pids: Vec<u32>,
+        #[serde(default)]
+        minimize_failed: Vec<u32>,
     },
     /// The Health section of Status: is the window data current. Answered by
     /// `Response::Health`.
@@ -94,6 +99,11 @@ pub enum Response {
     Health {
         window_reports: bool,
         window_report_age_ms: Option<i64>,
+    },
+    /// The answer to `ReportWindows` when the desktop part must minimize some apps' windows
+    /// (R12 addendum). With none to minimize the answer stays `Ok`.
+    Minimize {
+        pids: Vec<u32>,
     },
 }
 
