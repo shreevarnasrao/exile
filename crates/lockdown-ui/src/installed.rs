@@ -359,9 +359,8 @@ pub fn lnk_args(b: &[u8]) -> Option<String> {
         if bit == 0x20 {
             let raw = b.get(at + 2..at + 2 + len)?;
             let text = if unicode {
-                let units: Vec<u16> = raw
-                    .chunks_exact(2)
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                let units: Vec<u16> = (0..raw.len() / 2)
+                    .map(|i| u16::from_le_bytes([raw[2 * i], raw[2 * i + 1]]))
                     .collect();
                 String::from_utf16_lossy(&units)
             } else {
