@@ -41,7 +41,7 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::Cryptography::{
     CertVerifyCertificateChainPolicy, CERT_CHAIN_POLICY_MICROSOFT_ROOT, CERT_CHAIN_POLICY_PARA,
-    CERT_CHAIN_POLICY_STATUS,
+    CERT_CHAIN_POLICY_STATUS, MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG,
 };
 use windows_sys::Win32::Security::WinTrust::{
     WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
@@ -1289,8 +1289,8 @@ fn needs_signature(path: &str) -> bool {
 
 /// R1 addendum (22 Nov 2026): true when the file `path` has a valid embedded Authenticode
 /// signature (WinVerifyTrust) and the signer's chain ends in a Microsoft product root
-/// (`CERT_CHAIN_POLICY_MICROSOFT_ROOT`, which checks the root's key, so a root that a user
-/// added does not pass). No revocation check and no network fetch, so a snapshot never
+/// (`CERT_CHAIN_POLICY_MICROSOFT_ROOT`, product or application root, which checks the
+/// root's key, so a root that a user added does not pass). No revocation check and no network fetch, so a snapshot never
 /// waits on the network; a file without a signature or with a bad one is false.
 fn microsoft_signed(path: &str) -> bool {
     let wide = wide_string(path);
@@ -1325,23 +1325,34 @@ fn microsoft_signed(path: &str) -> bool {
             if !signer.is_null() {
                 let chain = unsafe { (*signer).pChainContext };
                 if !chain.is_null() {
-                    let para = CERT_CHAIN_POLICY_PARA {
-                        cbSize: std::mem::size_of::<CERT_CHAIN_POLICY_PARA>() as u32,
-                        ..Default::default()
-                    };
-                    let mut policy = CERT_CHAIN_POLICY_STATUS {
-                        cbSize: std::mem::size_of::<CERT_CHAIN_POLICY_STATUS>() as u32,
-                        ..Default::default()
-                    };
-                    let called = unsafe {
-                        CertVerifyCertificateChainPolicy(
-                            CERT_CHAIN_POLICY_MICROSOFT_ROOT,
-                            chain,
-                            &para,
-                            &mut policy,
-                        )
-                    };
-                    ok = called != FALSE && policy.dwError == 0;
+                    // Microsoft signs with product roots (Root Certificate Authority
+                    // 2010, for OneDrive) and with its application root (2011, for Edge),
+                    // and the policy checks the second only with the flag: either passes.
+                    ok = [
+                        0,
+                        MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG,
+                    ]
+                    .into_iter()
+                    .any(|flags| {
+                        let para = CERT_CHAIN_POLICY_PARA {
+                            cbSize: std::mem::size_of::<CERT_CHAIN_POLICY_PARA>() as u32,
+                            dwFlags: flags,
+                            ..Default::default()
+                        };
+                        let mut policy = CERT_CHAIN_POLICY_STATUS {
+                            cbSize: std::mem::size_of::<CERT_CHAIN_POLICY_STATUS>() as u32,
+                            ..Default::default()
+                        };
+                        let called = unsafe {
+                            CertVerifyCertificateChainPolicy(
+                                CERT_CHAIN_POLICY_MICROSOFT_ROOT,
+                                chain,
+                                &para,
+                                &mut policy,
+                            )
+                        };
+                        called != FALSE && policy.dwError == 0
+                    });
                 }
             }
         }
@@ -1839,9 +1850,16 @@ mod tests {
                 candidates.push(format!(r"{}\FileCoAuth.exe", d.path().display()));
             }
         }
-        match candidates.iter().find(|c| Path::new(c.as_str()).is_file()) {
-            Some(file) => assert!(microsoft_signed(file), "{file} is signed by Microsoft"),
-            None => println!("no Edge or OneDrive here: the positive check is skipped"),
+        let found: Vec<&String> = candidates
+            .iter()
+            .filter(|c| Path::new(c.as_str()).is_file())
+            .collect();
+        for file in &found {
+            assert!(microsoft_signed(file), "{file} is signed by Microsoft");
+            println!("signed by Microsoft: {file}");
+        }
+        if found.is_empty() {
+            println!("no Edge or OneDrive here: the positive check is skipped");
         }
     }
 
