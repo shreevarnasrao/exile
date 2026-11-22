@@ -264,6 +264,12 @@ A review of the Windows service found five defects. Each fix has a test.
 - The watchdog starts the UI with the user's own environment, not SYSTEM's.
 - The pipe's stop watcher thread ends on every path. Before, a client that went away before the connect left one thread that woke every 15 ms for ever.
 
+## 22 Nov 2026: `lockdownctl settings` changes only the keys it names
+
+A live check on the owner's laptop ran `lockdownctl settings action=minimize`. The tool built the new settings from the defaults, so the owner's other switches were reset: Task Manager and Settings blocking came back on, the notices came back on, and the 24-hour clock went off. Windows Settings then closed during the next test block.
+
+- Decision: the tool reads the saved settings first and changes only the keys given. The old test asserted the default reset; it now asserts that untouched keys keep their saved values.
+- The tool can now also set `notify_app_blocked`, which it could not before.
 ## 22 Nov 2026: the picker's same-name rule, narrowed
 
 After the earlier fix (one row per program file), the laptop's picker showed "Microsoft Edge" and "Freedom" twice: a versioned copy of `msedge.exe`, and a copy of `FreedomBlocker.exe` that Windows Installer keeps for a shortcut icon. The owner has asked before for no duplicate rows.
