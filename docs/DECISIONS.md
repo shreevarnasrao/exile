@@ -263,3 +263,12 @@ A review of the Windows service found five defects. Each fix has a test.
 - The store key is written to a temp file and renamed into place, like the state copies. Before, a power cut mid-write made the next start read the saved state as tampered and drop every list.
 - The watchdog starts the UI with the user's own environment, not SYSTEM's.
 - The pipe's stop watcher thread ends on every path. Before, a client that went away before the connect left one thread that woke every 15 ms for ever.
+
+## 22 Nov 2026: a new app gets 3 seconds to show its window under Minimize (R12 addendum)
+
+- Live bug at 06:23 IST on the laptop: with the Minimize action, an app opened during a block was closed in the same second instead of minimized.
+- Cause: the process starts before its window, and the desktop part reports windows about every second. The engine saw a blocked process with no window and applied R12's "no window: close".
+- Decision: with the Minimize action and window reports on, a blocked process with no window that the engine first saw less than 3 seconds ago waits. It is minimized when its window shows in a report, and closed when it still has none after 3 seconds.
+- Why 3 seconds: two to three reports pass, which covers a normal app start. It is under the 5-second report age, so a stopped reporter still fails closed.
+- Cost: a blocked app with no window can run up to 3 seconds before it closes, once per new process. The Close action and Linux are unchanged.
+- What changes if we choose otherwise: without the grace, Minimize closes every app the user opens during the block.

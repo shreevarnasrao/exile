@@ -103,6 +103,8 @@ Addendum (22 Nov 2026): on Windows the service runs in session 0 and cannot see 
 
 On Linux the service still uses the platform minimize call. Tests: `r12_minimize_goes_through_the_desktop_part_on_windows`, `r12_window_report_answers_the_pids_to_minimize`.
 
+Addendum (22 Nov 2026, new-app grace): with the Minimize action on Windows, a blocked app that has just started is not closed only because its window is not in the window report yet. An app shows its window a moment after its process starts, and the desktop part reports about every second. So a blocked process with no window that the service first saw less than 3 seconds ago is left alone for that tick. When a report shows its window, it is minimized as above. When it still has no window after 3 seconds, Lockdown closes it (fail closed). The Close action and Linux close at once, as before. The policy does not change. Test: `r12_new_app_waits_for_its_window_before_close`.
+
 ### R13 24-hour clock
 
 The user can show times as 24-hour times. The stored instant does not change.
