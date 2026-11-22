@@ -36,7 +36,7 @@ component Hero inherits Card {
         alignment: start;
         Button {
             text: "End test";
-            clicked => { AppState.end-test(); }
+            clicked => { AppState.end-test(AppState.hero.id); }
         }
     }
     if !AppState.hero.is-test && AppState.hero.can-extend: HorizontalLayout {
@@ -119,6 +119,10 @@ export component StatusPage inherits PageScroll {
             if row.in-break: Caption { text: "On a break"; vertical-alignment: center; }
             Caption { text: row.ends == "" ? "" : "until " + row.ends; vertical-alignment: center; }
             Strong { text: row.left; vertical-alignment: center; }
+            if row.is-test: Button {
+                text: "End test";
+                clicked => { AppState.end-test(row.id); }
+            }
             if row.can-extend: Button {
                 text: "+15 min";
                 clicked => { AppState.tighten-block(row.id, false, 15); }
@@ -163,7 +167,7 @@ export component StatusPage inherits PageScroll {
                 clicked => { AppState.tighten-block(next.id, false, 15); }
             }
         }
-        if AppState.scheduled-next.length > 0: Caption { text: "A scheduled block can start sooner or end later. It cannot be moved later, made shorter or removed."; }
+        if AppState.scheduled-can-change: Caption { text: "A scheduled block with these buttons can start sooner or end later. It cannot be moved later, made shorter or removed."; }
     }
 
     SectionHeader { text: "Recently blocked"; }

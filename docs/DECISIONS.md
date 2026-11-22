@@ -199,6 +199,17 @@ Red-team findings: any local program could send the service an empty window repo
 - Decision: a 30 s start grace. In it, a session with no report yet counts only its protected-folder processes as windowless. Trade-off: for at most 30 s after a service start (boot, install, update, crash restart), a windowed app in a protected folder that the allow list does not name can stay open. The watchdog now starts the desktop part at once, so the first report normally comes in 1 to 3 s and ends the grace early. A user cannot restart the service during a block (R22, R36). What changes if we choose otherwise: without the grace, every start closes Defender helpers, WebView2 and similar helpers until the first report.
 - Decision: process paths are expanded with `GetLongPathNameW` (only a path with a `~` needs it). `GetFinalPathNameByHandleW` is not used: it opens the file by path at snapshot time, and a user can point a junction somewhere else after the program started, so a blocked program could look like an allowed one. A short name always names the same entry in the same folder.
 - With both: the minimize queue keeps each pid's session, and a report hands over only the pids of its own session. A minimize goes to the desktop part only while the pid's own session has a fresh report; otherwise the app closes.
+## 22 Nov 2026: the Status and Settings words say what the buttons really do
+
+A red-team review of the Status, Schedules and Settings pages found five places where a button was missing or the text promised something else (findings 1, 2, 3, 6, 7 of the hunt).
+
+- Decision: every running test row under "Also active" carries its own End test, and each End test ends exactly that test (R31). A test can now always be cancelled while a real block leads Status.
+- The confirm of "+15 min", "+1 hour" and "Start now" reads the list of the schedule being changed, not the New block page's picked list, and a stretch of a running block names no app that would close (R55).
+- The Chrome path, Browse and Allow controls stay disabled while any block may enforce, test blocks included, with a banner that says why (R28). With no trusted time the answer fails closed.
+- The caption under the Scheduled rows shows only when a listed row can truly be changed (R18).
+- The Settings banner says weaker changes are refused until every block ends; nothing waits and nothing is applied later (R22).
+
+What changes if we choose otherwise: the old words told the user a queued change would come (it never would), the test cancel path vanished whenever a real block held, and the service had to answer each click that the window offered.
 ## 22 Nov 2026: red-team fixes in the core rules
 
 A read-only red team of the lock rules found no change that ends a block early. It found these gaps, now closed:
