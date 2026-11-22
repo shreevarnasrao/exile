@@ -268,5 +268,5 @@ A review of the Windows service found five defects. Each fix has a test.
 
 After the earlier fix (one row per program file), the laptop's picker showed "Microsoft Edge" and "Freedom" twice: a versioned copy of `msedge.exe`, and a copy of `FreedomBlocker.exe` that Windows Installer keeps for a shortcut icon. The owner has asked before for no duplicate rows.
 
-- Decision: one display name plus one file name is one row, and the shorter path wins. Two different programs under one name ("Photos" as `Photos.exe` and as OneDrive's `OneDrive.App.exe`) still show twice, each with its folder.
+- Decision: one display name plus one file name, where one copy sits in a folder inside the other's folder, is one row, and the shorter path wins. A Store copy and a desktop copy of one app are two installs and keep two rows. Two different programs under one name ("Photos" as `Photos.exe` and as OneDrive's `OneDrive.App.exe`) still show twice, each with its folder.
 - `C:\Windows\Installer` paths are junk.

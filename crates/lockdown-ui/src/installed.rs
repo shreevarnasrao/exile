@@ -108,10 +108,10 @@ pub fn running_rows(procs: &[(u32, String)], shown: &[u32], windows_dir: &str) -
 /// row shows; dropping one would hide an app the user runs.
 pub fn tidy(found: Vec<FoundApp>) -> Vec<FoundApp> {
     let mut seen: HashMap<String, ()> = HashMap::new();
-    // One row per display name and file name (22 Nov 2026): Edge's versioned copy
-    // (`Application\158.0...\msedge.exe`) is the same program as `Application\msedge.exe`.
-    // The shorter path wins. Two different programs that share a display name (a Store
-    // app and a desktop app) keep a row each.
+    // One row per display name and file name when one copy sits inside the other's folder
+    // (22 Nov 2026): Edge's versioned copy (`Application\158.0...\msedge.exe`) is the same
+    // install as `Application\msedge.exe`, and the shorter path wins. A second install of
+    // the same name elsewhere (a Store copy and a desktop copy) keeps a row each.
     let mut by_name_file: HashMap<(String, String), usize> = HashMap::new();
     let mut out: Vec<FoundApp> = Vec::new();
     for app in found {
@@ -134,20 +134,40 @@ pub fn tidy(found: Vec<FoundApp>) -> Vec<FoundApp> {
             .next()
             .unwrap_or("")
             .to_lowercase();
-        match by_name_file.get(&(name_key.clone(), file.clone())) {
-            Some(&i) => {
+        let k = (name_key, file);
+        match by_name_file.get(&k) {
+            Some(&i) if nested_copy(&out[i].path, &app.path) => {
                 if app.path.len() < out[i].path.len() {
                     out[i] = app;
                 }
             }
+            Some(_) => out.push(app),
             None => {
-                by_name_file.insert((name_key, file), out.len());
+                by_name_file.insert(k, out.len());
                 out.push(app);
             }
         }
     }
     out.sort_by_key(|a| a.name.to_lowercase());
     out
+}
+
+/// True when one of the two files sits in a folder inside the other's folder (or the same
+/// folder): a versioned copy of one install, not a second install.
+fn nested_copy(a: &str, b: &str) -> bool {
+    let dir = |p: &str| -> String {
+        let p = if cfg!(windows) {
+            p.to_lowercase()
+        } else {
+            p.to_string()
+        };
+        match p.rfind(['\\', '/']) {
+            Some(i) => p[..=i].replace('\\', "/"),
+            None => String::new(),
+        }
+    };
+    let (da, db) = (dir(a), dir(b));
+    !da.is_empty() && !db.is_empty() && (da.starts_with(&db) || db.starts_with(&da))
 }
 
 /// Uninstallers, setup and update helpers, and files that are not programs.
