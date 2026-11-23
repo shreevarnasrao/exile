@@ -1631,7 +1631,9 @@ impl AppVM {
         allowance_of(self.break_mode, &self.allowance_min)
     }
 
-    /// The breaks part of the New block summary, from its Breaks choice.
+    /// The breaks part of a New block summary line, from its Breaks choice. Only the tests
+    /// read it now: the Schedules summary uses the form's own breaks.
+    #[cfg(test)]
     pub fn breaks_line(&self) -> String {
         let block = match self.start_end_kind {
             0 => self.start_lasts_minutes().map(u64::from),
