@@ -246,6 +246,12 @@ pub fn countdown(left_ms: Millis) -> String {
 }
 
 /// "until 3:40 PM" for today, else "until Tomorrow 9:00 AM" or "until Thu 26 Nov, 9:00 AM".
+/// True when a block starts more than a minute after `now`: its confirm closes no app yet
+/// and names its start.
+pub fn starts_later(s: &Schedule, now: Millis) -> bool {
+    s.start > now + MIN_MS
+}
+
 pub fn until_words(end: Millis, now: Millis, use_24h: bool) -> String {
     if friendly_date(end, now) == "Today" {
         format!("until {}", ist_clock_words(end, use_24h))
@@ -455,7 +461,8 @@ impl AppVM {
                 let m = ((end - last.start).max(MIN_MS) / MIN_MS).min(525_600) as i32;
                 self.set_preset(m);
             }
-            EndRule::UntilRestart { .. } => self.set_start_end_kind(2),
+            // Until restart is gone for new blocks (owner, 23 Nov 2026): the length stays.
+            EndRule::UntilRestart { .. } => {}
         }
         match (last.breaks, last.allowance_min) {
             (Some(b), _) => self.set_breaks(b.work_min.to_string(), b.break_min.to_string()),
@@ -479,7 +486,7 @@ impl AppVM {
 
     // ---- the Start summary ----
 
-    fn clock_now(&self) -> Millis {
+    pub(crate) fn clock_now(&self) -> Millis {
         self.status
             .as_ref()
             .and_then(|st| st.trusted_now)
@@ -730,6 +737,23 @@ impl AppVM {
             return Default::default();
         };
         let title = match &s.end {
+            // A block that starts later names its start too: "Lock tomorrow 09:00 to 13:00?".
+            EndRule::At { end } if starts_later(&s, now) => {
+                let start = friendly(s.start, now, use_24h);
+                let start = match start.strip_prefix("Today ") {
+                    Some(clock) => format!("today {clock}"),
+                    None => match start.strip_prefix("Tomorrow ") {
+                        Some(clock) => format!("tomorrow {clock}"),
+                        None => start,
+                    },
+                };
+                let to = if friendly_date(*end, s.start) == "Today" {
+                    ist_clock_words(*end, use_24h)
+                } else {
+                    friendly(*end, now, use_24h)
+                };
+                format!("Lock {start} to {to}?")
+            }
             EndRule::At { end } => format!("Lock {}?", until_words(*end, now, use_24h)),
             EndRule::UntilRestart { .. } => "Lock until the computer restarts?".to_string(),
         };
@@ -1209,8 +1233,6 @@ mod tests {
             vm.will_close_on(Os::Windows, DEFAULT_WINDOWS_DIR),
             vec!["Spotify"]
         );
-        vm.set_start_end_kind(2);
-        assert_eq!(vm.start_end_big(), "Restart");
     }
 
     #[test]

@@ -10,6 +10,13 @@ const TEST_MAX_MS: Millis = 10 * MIN_MS;
 const MAX_BLOCK_MS: Millis = 525_600 * MIN_MS;
 /// R53: the intention holds at most 80 characters.
 const MAX_INTENTION_CHARS: usize = 80;
+/// The allowance is at most 1/ALLOWANCE_RATIO of the block: 3 minutes locked to 1 free.
+pub const ALLOWANCE_RATIO: Millis = 4;
+
+/// The largest allowance, in minutes, for a block of `block_min` minutes (and never over a day).
+pub fn max_allowance_min(block_min: u64) -> u32 {
+    (block_min / ALLOWANCE_RATIO as u64).min(1440) as u32
+}
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ScheduleError {
@@ -27,7 +34,7 @@ pub enum ScheduleError {
     NoSuchList,
     #[error("a repeat needs at least one weekday")]
     NoWeekdays,
-    #[error("an allowance is 1 to 1440 minutes and fits inside the block")]
+    #[error("an allowance is at most 1 hour for every 4 hours of the block (3 locked to 1 free)")]
     BadAllowance,
     #[error("use breaks or an allowance, not both")]
     BreaksAndAllowance,
@@ -39,6 +46,8 @@ pub enum ScheduleError {
     TooLong,
     #[error("the intention is at most 80 characters")]
     IntentionTooLong,
+    #[error("a new block needs a fixed end; until restart is gone (a restart would end it)")]
+    UntilRestartGone,
 }
 
 /// Floor division and the least non-negative remainder. Every caller passes a positive `b`
@@ -246,6 +255,11 @@ pub fn validate(s: &Schedule, list_exists: bool) -> Result<(), ScheduleError> {
     if !list_exists {
         return Err(ScheduleError::NoSuchList);
     }
+    // Owner, 23 Nov 2026: a restart ended an Until-restart block, so it was too easy to
+    // bypass. No new one is saved; one already stored still holds until its restart (R20).
+    if matches!(s.end, EndRule::UntilRestart { .. }) {
+        return Err(ScheduleError::UntilRestartGone);
+    }
     let len = occurrence_len(s);
     if len.is_some_and(|l| l <= 0) {
         return Err(ScheduleError::EndBeforeStart);
@@ -277,7 +291,9 @@ pub fn validate(s: &Schedule, list_exists: bool) -> Result<(), ScheduleError> {
         if s.breaks.is_some() {
             return Err(ScheduleError::BreaksAndAllowance);
         }
-        let fits = len.is_none_or(|l| (a as Millis).saturating_mul(MIN_MS) <= l);
+        // Owner, 23 Nov 2026: at most one free minute for every three locked ones, so a
+        // 4-hour block allows at most 1 hour.
+        let fits = len.is_some_and(|l| (a as Millis).saturating_mul(ALLOWANCE_RATIO * MIN_MS) <= l);
         if !allowance_bound_ok(a) || !fits {
             return Err(ScheduleError::BadAllowance);
         }

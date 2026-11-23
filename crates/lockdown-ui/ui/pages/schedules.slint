@@ -100,7 +100,6 @@ export component SchedulesPage inherits PageScroll {
             Segments {
                 Segment { label: "After a time"; selected: AppState.sched-end-kind == 0; clicked => { AppState.sched-end-kind = 0; AppState.sched-end-changed(0); } }
                 Segment { label: "At a time"; selected: AppState.sched-end-kind == 1; clicked => { AppState.sched-end-kind = 1; AppState.sched-end-changed(1); } }
-                Segment { label: "At restart"; selected: AppState.sched-end-kind == 2; clicked => { AppState.sched-end-kind = 2; AppState.sched-end-changed(2); } }
             }
         }
         if AppState.sched-end-kind == 0: SubRow {
@@ -163,7 +162,43 @@ export component SchedulesPage inherits PageScroll {
             }
         }
     }
-    Caption { text: "Breaks and the allowance come from the New block page."; }
+    Card {
+        SettingRow {
+            icon: Icons.cup;
+            title: "Breaks";
+            description: AppState.sched-breaks-words;
+            Segments {
+                Segment { label: "None"; selected: AppState.sched-break-mode == 0; clicked => { AppState.sched-break-mode = 0; AppState.sched-break-mode-changed(0); } }
+                Segment { label: "Pomodoro"; selected: AppState.sched-break-mode == 1; clicked => { AppState.sched-break-mode = 1; AppState.sched-break-mode-changed(1); } }
+                Segment { label: "Allowance"; selected: AppState.sched-break-mode == 2; clicked => { AppState.sched-break-mode = 2; AppState.sched-break-mode-changed(2); } }
+            }
+        }
+        if AppState.sched-break-mode == 1: SubRow {
+            TextField {
+                width: Theme.field-short;
+                input-type: InputType.number;
+                text <=> AppState.sched-work-min;
+                edited(t) => { AppState.sched-work-min-changed(t); }
+            }
+            Note { text: "min of work, then a break of"; vertical-alignment: center; }
+            TextField {
+                width: Theme.field-short;
+                input-type: InputType.number;
+                text <=> AppState.sched-break-min;
+                edited(t) => { AppState.sched-break-min-changed(t); }
+            }
+            Note { text: "min"; vertical-alignment: center; }
+        }
+        if AppState.sched-break-mode == 2: SubRow {
+            TextField {
+                width: Theme.field-short;
+                input-type: InputType.number;
+                text <=> AppState.sched-allowance-min;
+                edited(t) => { AppState.sched-allowance-min-changed(t); }
+            }
+            Note { text: "free minutes, to spend from Now in pieces"; vertical-alignment: center; }
+        }
+    }
 
     Rectangle { height: Theme.s4; }
     Note { text: AppState.schedule-summary; color: Theme.text; }

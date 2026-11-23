@@ -1,6 +1,6 @@
 // New block (R42 addendum, owner, 23 Nov 2026): short, with no scrolling. The list (its name
 // and app count; the apps themselves are edited on Lists) and the length, then one closed
-// "More options" line for the rest: other lengths, an exact length, until restart, breaks,
+// "More options" line for the rest: other lengths, an exact length, breaks,
 // what you will do, and Test mode. The Start bar stays at the bottom: the end time, big, what
 // else is blocked, what will close, and Start block.
 
@@ -157,11 +157,6 @@ export component NewBlockPage inherits VerticalLayout {
                 Segments {
                     Len { label: "15 min"; minutes: 15; }
                     Len { label: "8 h"; minutes: 480; }
-                    Segment {
-                        label: "Until restart";
-                        selected: AppState.start-end-kind == 2;
-                        clicked => { AppState.start-end-kind = 2; AppState.start-end-changed(2); }
-                    }
                 }
             }
             SubRow {

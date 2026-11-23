@@ -16,6 +16,7 @@ use lockdown_core::{
     model::{
         AppEntry, AppList, Breaks, EndRule, ListKind, Millis, Repeat, Schedule, Settings, State,
     },
+    schedule,
 };
 
 use crate::backend::{Backend, FakeBackend};
@@ -217,6 +218,73 @@ pub fn friendly(t: Millis, now: Millis, use_24h: bool) -> String {
     format!("{date}{sep}{}", crate::backend::ist_clock_words(t, use_24h))
 }
 
+/// The allowance minutes of a Breaks choice: Allowance picked and a count of 1 to 1440.
+fn allowance_of(mode: usize, text: &str) -> Option<u32> {
+    if mode != 2 {
+        return None;
+    }
+    let m = text.trim().parse::<u32>().ok()?;
+    (1..=1440).contains(&m).then_some(m)
+}
+
+/// The breaks part of a summary line: the Pomodoro span, the allowance with its cap for a
+/// block of `block_min` minutes, or none.
+fn breaks_line_of(
+    mode: usize,
+    work: &str,
+    brk: &str,
+    allow: &str,
+    block_min: Option<u64>,
+) -> String {
+    match mode {
+        1 => breaks_words(work, brk),
+        2 => match (
+            allowance_of(mode, allow),
+            block_min.map(schedule::max_allowance_min),
+        ) {
+            (Some(m), Some(max)) if m > max => format!(
+                " Allowance: {} is too much. This block allows at most {} (1 free to 3 locked).",
+                free_minutes(m),
+                free_minutes(max)
+            ),
+            (Some(m), _) => format!(
+                " Allowance: {} to use in pieces, from the Now page.",
+                free_minutes(m)
+            ),
+            (None, _) => " Allowance: give the free minutes.".to_string(),
+        },
+        _ => " Breaks: none.".to_string(),
+    }
+}
+
+/// The refusal when an allowance is more than the block allows (owner, 23 Nov 2026: 1 free
+/// minute to 3 locked, so a 4-hour block allows at most 60). `None` when it fits.
+fn allowance_over_cap(allowance: Option<u32>, end: &EndRule, start: Millis) -> Option<String> {
+    let a = allowance?;
+    let EndRule::At { end } = end else {
+        return None;
+    };
+    let block = (end.saturating_sub(start).max(0) / 60_000) as u64;
+    let max = schedule::max_allowance_min(block);
+    (a > max).then(|| {
+        format!(
+            "This block lasts {}, so it allows at most {} free minutes (1 free to 3 locked).",
+            length_words(block.min(u64::from(u32::MAX)) as u32),
+            max
+        )
+    })
+}
+
+/// The line with its first letter in lower case: "Every other app closes." becomes
+/// "every other app closes.".
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_lowercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
 /// The breaks words shared by both summary lines (R9): the span, or none.
 fn breaks_words(work: &str, brk: &str) -> String {
     match (parse_minutes(work), parse_minutes(brk)) {
@@ -261,6 +329,12 @@ pub struct AppVM {
     /// and break minutes), 2 = Allowance (free minutes to spend in pieces, `allowance_min`).
     pub break_mode: usize,
     pub allowance_min: String,
+    /// The Schedules form's own breaks (owner, 23 Nov 2026): the same three choices as
+    /// New block (0 none, 1 Pomodoro, 2 Allowance), set where the schedule is made.
+    pub sched_break_mode: usize,
+    pub sched_work_min: String,
+    pub sched_break_min: String,
+    pub sched_allowance_min: String,
     /// The Ends row of the Start tab (issue 1 of UX round 3), the same three choices the
     /// new-schedule form has: 0 = Lasts (hours and minutes from now, sent as
     /// `Change::StartNow { minutes }`), 1 = Ends at (an IST date and time), 2 = Until
@@ -417,6 +491,10 @@ impl AppVM {
             sched_end_time: format!("{:02}:{:02}", etod / 3_600_000, (etod % 3_600_000) / 60_000),
             // A new list is a block list unless the user picks Allow.
             new_list_kind: 1,
+            sched_break_mode: break_mode,
+            sched_work_min: work_min.clone(),
+            sched_break_min: break_min.clone(),
+            sched_allowance_min: allowance_min.clone(),
             work_min,
             break_min,
             break_mode,
@@ -557,7 +635,19 @@ impl AppVM {
         let Some(l) = self.state.lists.iter().find(|l| l.id == id) else {
             return String::new();
         };
-        self.also_blocked_of(l)
+        let line = self.also_blocked_of(l);
+        if self.pending_starts_later() && !line.is_empty() {
+            // A block that starts later closes nothing now: say when it acts.
+            return format!("When it starts: {}", lower_first(&line));
+        }
+        line
+    }
+
+    /// True when the waiting save is a block that starts more than a minute from now.
+    fn pending_starts_later(&self) -> bool {
+        let now = self.clock_now();
+        self.pending_schedule(now)
+            .is_some_and(|s| crate::focus::starts_later(&s, now))
     }
 
     /// The will-close line of the confirm (R55): the open apps the pending change closes,
@@ -573,6 +663,11 @@ impl AppVM {
                 }
             })
         ) {
+            return String::new();
+        }
+        // A block that starts later (a schedule for tomorrow) closes nothing now, so the
+        // confirm names no open app (owner's report, 23 Nov 2026).
+        if self.pending_starts_later() {
             return String::new();
         }
         let Some(id) = self.pending_list_id() else {
@@ -1300,7 +1395,8 @@ impl AppVM {
     // The end of the Schedules form's own schedule (issue 1 of UX round 2).
 
     pub fn set_sched_end_kind(&mut self, i: i32) {
-        self.sched_end_kind = i.clamp(0, 2) as usize;
+        // Until restart is gone (owner, 23 Nov 2026): a fixed length or a fixed end only.
+        self.sched_end_kind = i.clamp(0, 1) as usize;
     }
 
     pub fn set_sched_lasts_h(&mut self, s: String) {
@@ -1339,11 +1435,6 @@ impl AppVM {
     /// missing and the caller sends nothing. An end that is not after the start is refused
     /// here, so the confirm (R19) never opens over a block that cannot apply.
     fn sched_end_rule(&mut self, start: Millis) -> Option<EndRule> {
-        if self.sched_end_kind == 2 {
-            return Some(EndRule::UntilRestart {
-                boot_id: String::new(),
-            });
-        }
         if self.sched_end_kind == 1 {
             let (Some((y, mo, d)), Some((h, mi))) = (
                 parse_date(&self.sched_end_date),
@@ -1395,7 +1486,6 @@ impl AppVM {
         let now = self.trusted_now().unwrap_or_else(now_millis);
         let use_24h = self.state.settings.use_24h;
         match self.start_end_kind {
-            2 => "Until the computer restarts.".to_string(),
             1 => match (
                 parse_date(&self.start_end_date),
                 parse_time(&self.start_end_time),
@@ -1442,7 +1532,7 @@ impl AppVM {
         };
         let list = list.name.as_str();
         let use_24h = self.state.settings.use_24h;
-        let breaks = self.breaks_line();
+        let breaks = self.sched_breaks_line();
         let Some(start) = (match (parse_date(&self.sched_date), parse_time(&self.sched_time)) {
             (Some((y, mo, d)), Some((h, mi))) => Some(ist::from_ist(y, mo, d, h, mi)),
             _ => None,
@@ -1460,16 +1550,6 @@ impl AppVM {
                 _ => format!("on {d}"),
             }
         };
-        if self.sched_end_kind == 2 {
-            let mut line = format!(
-                "Blocks the apps in {list} {day}, from {start_clock} until the next restart.",
-            );
-            if self.repeat_kind >= 1 {
-                line.push_str(" A repeat cannot end at the restart.");
-            }
-            line.push_str(&breaks);
-            return line;
-        }
         let end = if self.sched_end_kind == 1 {
             match (
                 parse_date(&self.sched_end_date),
@@ -1548,33 +1628,101 @@ impl AppVM {
 
     /// The allowance minutes when the Breaks tab picks Allowance and the count is 1 to 1440.
     fn allowance_now(&self) -> Option<u32> {
-        if self.break_mode != 2 {
-            return None;
-        }
-        let m = self.allowance_min.trim().parse::<u32>().ok()?;
-        (1..=1440).contains(&m).then_some(m)
+        allowance_of(self.break_mode, &self.allowance_min)
     }
 
-    /// The breaks part of both summary lines, from the Breaks tab's choice.
+    /// The breaks part of a New block summary line, from its Breaks choice. Only the tests
+    /// read it now: the Schedules summary uses the form's own breaks.
+    #[cfg(test)]
     pub fn breaks_line(&self) -> String {
-        match self.break_mode {
-            1 => breaks_words(&self.work_min, &self.break_min),
-            2 => match self.allowance_now() {
-                Some(m) => {
-                    format!(
-                        " Allowance: {} to use in pieces, from the Status tab.",
-                        free_minutes(m)
-                    )
-                }
-                None => " Allowance: give the free minutes, 1 to 1440.".to_string(),
+        let block = match self.start_end_kind {
+            0 => self.start_lasts_minutes().map(u64::from),
+            _ => self
+                .start_end_instant()
+                .map(|end| (end.saturating_sub(self.clock_now()).max(0) / 60_000) as u64),
+        };
+        breaks_line_of(
+            self.break_mode,
+            &self.work_min,
+            &self.break_min,
+            &self.allowance_min,
+            block,
+        )
+    }
+
+    // ---- the Schedules form's own breaks (owner, 23 Nov 2026) ----
+
+    pub fn set_sched_break_mode(&mut self, i: i32) {
+        self.sched_break_mode = i.clamp(0, 2) as usize;
+    }
+
+    pub fn set_sched_breaks(&mut self, work: String, brk: String) {
+        self.sched_work_min = work;
+        self.sched_break_min = brk;
+        self.sched_break_mode = 1;
+    }
+
+    pub fn set_sched_allowance_min(&mut self, s: String) {
+        self.sched_allowance_min = s;
+        self.sched_break_mode = 2;
+    }
+
+    fn sched_allowance_now(&self) -> Option<u32> {
+        allowance_of(self.sched_break_mode, &self.sched_allowance_min)
+    }
+
+    /// The minutes of one occurrence of the Schedules form's block, when the fields give it.
+    fn sched_block_minutes(&self) -> Option<u64> {
+        let start = match (parse_date(&self.sched_date), parse_time(&self.sched_time)) {
+            (Some((y, mo, d)), Some((h, mi))) => ist::from_ist(y, mo, d, h, mi),
+            _ => return None,
+        };
+        let end = if self.sched_end_kind == 1 {
+            let (Some((y, mo, d)), Some((h, mi))) = (
+                parse_date(&self.sched_end_date),
+                parse_time(&self.sched_end_time),
+            ) else {
+                return None;
+            };
+            ist::from_ist(y, mo, d, h, mi)
+        } else {
+            let h = parse_lasts(&self.sched_lasts_h, 2_000)?;
+            let m = parse_lasts(&self.sched_lasts_m, 1_439)?;
+            start.saturating_add((h * 60 + m) * 60_000)
+        };
+        (end > start).then(|| ((end - start) / 60_000) as u64)
+    }
+
+    /// The breaks part of the Schedules summary, from the Schedules form's own choice.
+    pub fn sched_breaks_line(&self) -> String {
+        breaks_line_of(
+            self.sched_break_mode,
+            &self.sched_work_min,
+            &self.sched_break_min,
+            &self.sched_allowance_min,
+            self.sched_block_minutes(),
+        )
+    }
+
+    /// The words under the Schedules form's Breaks row.
+    pub fn sched_breaks_words(&self) -> String {
+        match self.sched_break_mode {
+            1 => "A break after every work span.".to_string(),
+            2 => match self.sched_block_minutes() {
+                Some(b) => format!(
+                    "Free minutes to spend from Now, in pieces. At most {} for this block (1 free to 3 locked).",
+                    schedule::max_allowance_min(b)
+                ),
+                None => "Free minutes to spend from Now, in pieces. At most 1 free to 3 locked."
+                    .to_string(),
             },
-            _ => " Breaks: none.".to_string(),
+            _ => "The block holds the whole time.".to_string(),
         }
     }
 
-    fn parse_breaks(&mut self) -> Option<Breaks> {
-        let work = parse_minutes(&self.work_min);
-        let brk = parse_minutes(&self.break_min);
+    fn parse_breaks_of(&mut self, work: &str, brk: &str) -> Option<Breaks> {
+        let work = parse_minutes(work);
+        let brk = parse_minutes(brk);
         let (Some(w), Some(b)) = (work, brk) else {
             self.message = Some("Breaks needs the work and break minutes".to_string());
             return None;
@@ -1604,7 +1752,8 @@ impl AppVM {
     // new-schedule form's Ends row has.
 
     pub fn set_start_end_kind(&mut self, i: i32) {
-        self.start_end_kind = i.clamp(0, 2) as usize;
+        // Until restart is gone (owner, 23 Nov 2026): a fixed length or a fixed end only.
+        self.start_end_kind = i.clamp(0, 1) as usize;
     }
 
     pub fn set_start_lasts_h(&mut self, s: String) {
@@ -1711,7 +1860,7 @@ impl AppVM {
             EndRule::At {
                 end: t + i64::from(minutes) * 60_000,
             }
-        } else if self.start_end_kind == 1 {
+        } else {
             match (
                 parse_date(&self.start_end_date),
                 parse_time(&self.start_end_time),
@@ -1733,11 +1882,11 @@ impl AppVM {
                     return;
                 }
             }
-        } else {
-            EndRule::UntilRestart {
-                boot_id: crate::backend::boot_id(),
-            }
         };
+        if let Some(m) = allowance_over_cap(self.allowance_now(), &end, t) {
+            self.message = Some(m);
+            return;
+        }
         self.save(Change::AddSchedule {
             schedule: Schedule {
                 id: format!("now-{t}"),
@@ -1807,15 +1956,18 @@ impl AppVM {
         let Some(list) = self.state.lists.get(self.schedule_list_index).cloned() else {
             return;
         };
-        let breaks = match self.break_mode {
-            1 => match self.parse_breaks() {
+        let breaks = match self.sched_break_mode {
+            1 => match self
+                .parse_breaks_of(&self.sched_work_min.clone(), &self.sched_break_min.clone())
+            {
                 Some(b) => Some(b),
                 None => return,
             },
             _ => None,
         };
-        if self.break_mode == 2 && self.allowance_now().is_none() {
-            self.message = Some("Allowance needs the free minutes, 1 to 1440.".to_string());
+        let allowance = self.sched_allowance_now();
+        if self.sched_break_mode == 2 && allowance.is_none() {
+            self.message = Some("Allowance needs the free minutes.".to_string());
             return;
         }
         let Some(start) = self.start_instant() else {
@@ -1825,6 +1977,10 @@ impl AppVM {
             // The refusal set the message; nothing waits and nothing is sent.
             return;
         };
+        if let Some(m) = allowance_over_cap(allowance, &end_rule, start) {
+            self.message = Some(m);
+            return;
+        }
         let Some(repeat) = self.build_repeat(start, &end_rule) else {
             // The refusal set the message; nothing waits and nothing is sent (R46).
             return;
@@ -1839,7 +1995,7 @@ impl AppVM {
                 breaks,
                 test_mode: false,
                 cancelled: false,
-                allowance_min: self.allowance_now(),
+                allowance_min: allowance,
                 intention: None,
             },
         });
@@ -2531,10 +2687,8 @@ mod tests {
         vm.refresh();
         assert_eq!(vm.state.schedules.len(), 1);
         // A new schedule also cannot be undone, so it waits for the same dialog (R19). The
-        // Breaks tab set its minutes first, as a user would; the end comes from the form's
-        // own "Until restart" switch (issue 1 of UX round 2).
-        vm.set_breaks("25".to_string(), "5".to_string());
-        vm.set_sched_end_kind(2);
+        // form's own Breaks row set its minutes first, as a user would.
+        vm.set_sched_breaks("25".to_string(), "5".to_string());
         vm.new_schedule();
         assert_eq!(vm.confirm_text(), Some(CONFIRM_TEXT));
     }
@@ -2648,7 +2802,7 @@ mod tests {
     #[test]
     fn r46_repeat_needs_last_date() {
         let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
-        vm.set_breaks("25".to_string(), "5".to_string());
+        vm.set_sched_breaks("25".to_string(), "5".to_string());
         // A daily repeat with no last date is refused before anything is sent (R46).
         vm.set_repeat_kind(1);
         vm.set_repeat_until(String::new());
@@ -2997,9 +3151,9 @@ mod tests {
         vm.set_start_lasts_h("abc".to_string());
         assert_eq!(vm.start_end_big(), "--:--");
         assert_eq!(vm.start_end_caption(), "Pick when it ends");
-        // Until restart says so.
+        // Until restart is gone (owner, 23 Nov 2026): kind 2 is not a choice any more.
         vm.set_start_end_kind(2);
-        assert_eq!(vm.start_end_big(), "Restart");
+        assert_eq!(vm.start_end_kind, 1);
         // A break that does not fit (not shorter than the work span) reads as none.
         vm.set_breaks("5".to_string(), "5".to_string());
         vm.set_break_mode(1);
@@ -3024,85 +3178,29 @@ mod tests {
     }
 
     #[test]
-    fn r21_start_now_until_restart_sends_schedule() {
-        // Start now with the "Until restart" end (R21, R8; issue 1 of UX round 3): the
-        // confirm still comes first (R19), and the send is one Change::AddSchedule that
-        // starts at the trusted now and ends at the next restart, with the boot id the
-        // backend reads.
+    fn r21_until_restart_is_gone() {
+        // Owner, 23 Nov 2026: a restart ended an Until-restart block, so it was too easy a
+        // way out. Neither New block nor Schedules offers it; the old index picks a fixed end.
         let now = ist::from_ist(2026, 11, 19, 15, 0);
         let mut vm = AppVM::new(
             Box::new(FakeBackend::default()),
             state_one_list_trusted(now),
         );
         vm.refresh();
-        assert_eq!(
-            vm.trusted_now(),
-            Some(now),
-            "the fake mirrors the trusted now"
-        );
         vm.set_start_end_kind(2);
-        vm.start_now();
-        assert_eq!(
-            vm.confirm_text(),
-            Some(CONFIRM_TEXT),
-            "Start now still waits for the confirm"
-        );
-        vm.cancel();
-        {
-            let fake = vm
-                .backend
-                .as_any_mut()
-                .downcast_ref::<FakeBackend>()
-                .unwrap();
-            assert!(
-                !fake
-                    .sent
-                    .iter()
-                    .any(|r| matches!(r, Request::Change { .. })),
-                "cancel sends nothing"
-            );
-        }
-        vm.start_now();
-        vm.confirm();
-        let sc = {
-            let fake = vm
-                .backend
-                .as_any_mut()
-                .downcast_ref::<FakeBackend>()
-                .unwrap();
-            let Some(Request::Change {
-                change: Change::AddSchedule { schedule },
-            }) = fake.sent.last()
-            else {
-                panic!("the send was one AddSchedule, got {:?}", fake.sent.last());
-            };
-            schedule.clone()
+        assert_eq!(vm.start_end_kind, 1, "New block keeps a fixed end");
+        vm.set_sched_end_kind(2);
+        assert_eq!(vm.sched_end_kind, 1, "Schedules keeps a fixed end");
+        vm.set_sched_end_kind(0);
+        vm.new_schedule();
+        let Some(sc) = vm.pending_schedule(now) else {
+            panic!("the schedule waits for the confirm");
         };
-        assert_eq!(sc.list_id, "l1");
-        assert_eq!(sc.start, now, "the schedule starts at the trusted now");
-        assert_eq!(
-            sc.end,
-            EndRule::UntilRestart {
-                boot_id: crate::backend::boot_id()
-            },
-            "the block ends at the next restart, as the backend read the boot id"
-        );
-        assert!(!sc.test_mode, "Start now is a real block, not a test (R31)");
-        assert!(sc.repeat.is_none());
-        lockdown_core::schedule::validate(&sc, true)
-            .expect("the core accepts a start-now schedule");
-        vm.refresh();
-        assert_eq!(vm.state.schedules.len(), 1);
-        // The summary line follows the choice (issue 1 of UX round 3), with the Breaks tab.
-        // A new window opens on No breaks; the Pomodoro choice adds its span to the line.
-        assert_eq!(vm.breaks_line(), " Breaks: none.");
-        vm.set_break_mode(1);
-        assert_eq!(vm.breaks_line(), " Breaks: 5 minutes after every 25.");
-        assert_eq!(vm.start_end_big(), "Restart");
-        // With no trusted time nothing goes out (R26, fail closed).
+        assert!(matches!(sc.end, EndRule::At { .. }), "got {:?}", sc.end);
+        // With no trusted time a block from New block with an end time sends nothing (R26).
         let mut no_time = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
         no_time.refresh();
-        no_time.set_start_end_kind(2);
+        no_time.set_start_end_kind(1);
         no_time.start_now();
         assert_eq!(
             no_time.message.as_deref(),
@@ -3230,7 +3328,7 @@ mod tests {
         vm.set_sched_end_time("13:00".to_string());
         vm.set_repeat_kind(2);
         vm.set_repeat_until("2026-12-17".to_string());
-        vm.set_breaks("25".to_string(), "5".to_string());
+        vm.set_sched_breaks("25".to_string(), "5".to_string());
         assert_eq!(
             vm.schedule_summary_at(now),
             "Blocks the apps in Coding every weekday, 9:00 AM to 1:00 PM IST, until Thu 17 Dec. Breaks: 5 minutes after every 25."
@@ -3269,15 +3367,10 @@ mod tests {
             "got {}",
             vm.schedule_summary_at(now)
         );
-        // Repeat + until restart cannot save; the summary says so in words (R46).
+        // Until restart is gone (owner, 23 Nov 2026): the summary never offers it.
         vm.set_repeat_kind(1);
         vm.set_sched_end_kind(2);
-        let open = vm.schedule_summary_at(now);
-        assert!(
-            open.contains("A repeat cannot end at the restart."),
-            "got {open}"
-        );
-        assert!(open.contains("until the next restart"), "got {open}");
+        assert!(!vm.schedule_summary_at(now).contains("restart"));
         // A repeat with a last date in another year shows the year on it.
         vm.set_sched_end_kind(1);
         vm.set_sched_end_date("2026-11-19".to_string());
@@ -3431,7 +3524,8 @@ mod tests {
         };
         assert!(schedule.breaks.is_none(), "No breaks saves no breaks");
         vm.cancel();
-        vm.set_allowance_min("20".into());
+        // The Schedules form's own Allowance (owner, 23 Nov 2026), not New block's.
+        vm.set_sched_allowance_min("20".into());
         vm.new_schedule();
         let Some(Request::Change {
             change: Change::AddSchedule { schedule },
@@ -3445,7 +3539,7 @@ mod tests {
     #[test]
     fn ux_presets_and_words() {
         let mut vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
-        vm.set_start_end_kind(2);
+        vm.set_start_end_kind(1);
         vm.set_preset(90);
         assert_eq!(vm.start_end_kind, 0, "a preset picks the timer");
         assert_eq!(
@@ -4173,5 +4267,101 @@ mod tests {
         assert_eq!(vm.message, None);
         assert!(vm.confirm_needed());
         vm.cancel();
+    }
+
+    #[test]
+    fn owner_schedule_for_tomorrow_closes_nothing_now() {
+        // Owner's report, 23 Nov 2026: a schedule saved for tomorrow said "Open now and will
+        // close: Google Chrome. Save your work first." Nothing closes until it starts.
+        let now = ist::from_ist(2026, 11, 23, 22, 12);
+        let state = State {
+            lists: vec![AppList {
+                id: "l1".into(),
+                name: "Coding".into(),
+                kind: ListKind::Allow,
+                apps: Vec::new(),
+            }],
+            last_trusted: Some(now),
+            ..State::default()
+        };
+        let mut vm = AppVM::new(
+            Box::new(FakeBackend {
+                now: Some(now),
+                time_ok: true,
+                ..Default::default()
+            }),
+            state,
+        );
+        vm.refresh();
+        vm.running_apps = vec![FoundApp {
+            name: "Google Chrome".into(),
+            path: r"C:\Program Files\Google\Chrome\Application\chrome.exe".into(),
+            icon: None,
+        }];
+        vm.set_sched_date("2026-11-24".into());
+        vm.set_sched_time("09:00".into());
+        vm.set_sched_end_kind(1);
+        vm.set_sched_end_date("2026-11-24".into());
+        vm.set_sched_end_time("13:00".into());
+        vm.set_sched_allowance_min("60".into());
+        vm.new_schedule();
+        assert!(vm.confirm_needed(), "{:?}", vm.message);
+        assert_eq!(vm.confirm_will_close_line(), "");
+        assert_eq!(
+            vm.confirm_also_line(),
+            "When it starts: every other app closes."
+        );
+        let (title, _, _) = vm.confirm_lines();
+        assert_eq!(title, "Lock tomorrow 9:00 AM to 1:00 PM?");
+        vm.cancel();
+        // The same list started now still names the open app.
+        vm.set_preset(60);
+        vm.start_now();
+        assert!(vm.confirm_needed());
+        assert!(
+            vm.confirm_will_close_line().contains("Google Chrome"),
+            "got {}",
+            vm.confirm_will_close_line()
+        );
+    }
+
+    #[test]
+    fn owner_allowance_is_at_most_one_free_to_three_locked() {
+        // Owner, 23 Nov 2026: "4 hours block 1 hour allowance". A 4-hour schedule takes
+        // 60 free minutes, not 61, and a 4-hour block from New block takes 60, not 180.
+        let mut vm = vm_with_time(state_one_list());
+        vm.set_sched_end_kind(0);
+        vm.set_sched_lasts_h("4".into());
+        vm.set_sched_lasts_m("0".into());
+        vm.set_sched_allowance_min("61".into());
+        assert!(
+            vm.schedule_summary_text()
+                .contains("at most 60 free minutes"),
+            "got {}",
+            vm.schedule_summary_text()
+        );
+        vm.new_schedule();
+        assert!(!vm.confirm_needed());
+        assert_eq!(
+            vm.message.as_deref(),
+            Some("This block lasts 4 hours, so it allows at most 60 free minutes (1 free to 3 locked).")
+        );
+        vm.set_sched_allowance_min("60".into());
+        vm.new_schedule();
+        let sc = vm.pending_schedule(0).expect("60 fits a 4-hour block");
+        assert_eq!(sc.allowance_min, Some(60));
+        lockdown_core::schedule::validate(&sc, true).expect("the core accepts it");
+        vm.cancel();
+
+        let mut vm = vm_with_time(state_one_list());
+        vm.set_preset(240);
+        vm.set_allowance_min("180".into());
+        vm.start_now();
+        assert!(!vm.confirm_needed());
+        assert!(
+            matches!(vm.message.as_deref(), Some(m) if m.contains("at most 60")),
+            "got {:?}",
+            vm.message
+        );
     }
 }

@@ -307,3 +307,13 @@ The owner chose to keep FileCoAuth.exe open during allow blocks. It has no windo
 - Nothing is removed: every control still exists in one place. No blocking rule changes.
 - What changes if we choose otherwise: the first view stays a long form, and the present block sits behind a click.
 
+
+## 23 Nov 2026: no Until restart; allowance at most 1 free to 3 locked; breaks on Schedules
+
+- Owner's report (screenshots): a schedule saved for tomorrow said "Open now and will close: Google Chrome. Save your work first."; the Schedules summary sent the user to a Status tab that no longer exists; a 4-hour block took a 180-minute allowance, so only 60 minutes were locked; the breaks of a schedule had to be set on New block.
+- Decision (owner's words: "keep it 3:1 ratio 4 hours block 1 hour allowance", "keep it in the where i schedule it", "remove the restart the laptop option its too easy to bypass"):
+  - An allowance is at most a quarter of the block (15·x minutes for x hours, at most 1440). The core refuses more; the window says the limit first.
+  - The Schedules page has its own Breaks row (None, Pomodoro, Allowance), apart from New block's.
+  - No new block ends at a restart: neither page offers it and the service refuses it. A stored one still holds until its restart (R20: nothing makes a block weaker).
+  - The confirm of a block that starts later names its start ("Lock tomorrow 9:00 AM to 1:00 PM?"), names no open app, and says "When it starts: every other app closes."
+- What changes if we choose otherwise: a block could hand back nearly all of its time as allowance, and a restart would end a block.

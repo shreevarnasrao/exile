@@ -263,6 +263,25 @@ fn validation_rules() {
         Err(ScheduleError::BadAllowance)
     );
 
+    // Owner, 23 Nov 2026: 3 locked to 1 free. A 4-hour block takes 60 minutes, not 61, and
+    // a 1-hour block takes 15, not 16.
+    let four_h = sched("a", "games", T, T + 240 * MIN, Some(60));
+    assert_eq!(schedule::validate(&four_h, true), Ok(()));
+    let four_h_over = sched("a", "games", T, T + 240 * MIN, Some(61));
+    assert_eq!(
+        schedule::validate(&four_h_over, true),
+        Err(ScheduleError::BadAllowance)
+    );
+    let one_h = sched("a", "games", T, T + 60 * MIN, Some(15));
+    assert_eq!(schedule::validate(&one_h, true), Ok(()));
+    let one_h_over = sched("a", "games", T, T + 60 * MIN, Some(16));
+    assert_eq!(
+        schedule::validate(&one_h_over, true),
+        Err(ScheduleError::BadAllowance)
+    );
+    assert_eq!(schedule::max_allowance_min(240), 60);
+    assert_eq!(schedule::max_allowance_min(7 * 60), 105);
+
     let over_day = sched("a", "games", T, T + 2 * DAY, Some(1441));
     assert_eq!(
         schedule::validate(&over_day, true),
@@ -292,7 +311,10 @@ fn validation_rules() {
         },
         ..sched("a", "games", T, T, Some(30))
     };
-    assert_eq!(schedule::validate(&restart, true), Ok(()));
+    assert_eq!(
+        schedule::validate(&restart, true),
+        Err(ScheduleError::UntilRestartGone)
+    );
 }
 
 #[test]
