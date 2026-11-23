@@ -54,7 +54,7 @@ pub const TABS: [(Tab, &str); 7] = [
     (Tab::Breaks, "Breaks"),
     (Tab::Start, "Start"),
     (Tab::Schedules, "Schedules"),
-    (Tab::Status, "Status"),
+    (Tab::Status, "Now"),
 ];
 
 /// One line of the Status tab's notices (R14): its words, when it last came, and how many
@@ -99,11 +99,14 @@ pub fn tab_titles() -> [&'static str; 7] {
     TABS.map(|t| t.1)
 }
 
-/// The tab the window opens on (R50): Start when a list exists, else Lists.
-/// New block holds the apps, the duration, the breaks and Start on one page, and with no
-/// list yet it shows the first list's form, so the window always opens there.
-pub fn initial_tab(_state: &State) -> Tab {
-    Tab::Start
+/// The tab the window opens on (R42 addendum, owner, 23 Nov 2026): Now, the block that holds
+/// and the blocks to come. With no list yet, New block (it shows the first list's form).
+pub fn initial_tab(state: &State) -> Tab {
+    if state.lists.is_empty() {
+        Tab::Start
+    } else {
+        Tab::Status
+    }
 }
 
 /// Minutes: a whole count from 1 to 120.
@@ -2171,14 +2174,15 @@ mod tests {
                 "Breaks",
                 "Start",
                 "Schedules",
-                "Status"
+                "Now"
             ]
         );
-        // The window opens on New block (the Start tab), which also makes the first list.
-        assert_eq!(initial_tab(&state_one_list()), Tab::Start);
+        // The window opens on Now (owner, 23 Nov 2026); with no list yet, on New block,
+        // which makes the first list.
+        assert_eq!(initial_tab(&state_one_list()), Tab::Status);
         assert_eq!(initial_tab(&State::default()), Tab::Start);
         let vm = AppVM::new(Box::new(FakeBackend::default()), state_one_list());
-        assert_eq!(vm.tab, Tab::Start);
+        assert_eq!(vm.tab, Tab::Status);
         assert_eq!(vm.selected_list().map(|l| l.apps.len()), Some(0));
         assert_eq!(vm.selected_list().map(|l| l.id.as_str()), Some("l1"));
     }

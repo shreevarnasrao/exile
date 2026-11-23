@@ -6,8 +6,8 @@
 import { Theme } from "../theme.slint";
 import { AppState } from "../state.slint";
 import {
-    Body, Button, ButtonKind, Card, Icons, InfoBar, InfoKind, SectionHeader, Select, SettingRow,
-    SubRow, TextField, Toggle
+    Body, Button, ButtonKind, Caption, Card, Dot, Icons, InfoBar, InfoKind, Note, SectionHeader,
+    Select, SettingRow, Stat, SubRow, TextField, Toggle
 } from "../components.slint";
 import { PageScroll } from "page.slint";
 
@@ -147,5 +147,91 @@ export component SettingsPage inherits PageScroll {
                 toggled => { AppState.save-settings(); }
             }
         }
+    }
+
+    // Moved from the first page (owner, 23 Nov 2026): the past and the checks. Now shows only
+    // the present and the blocks to come.
+    SectionHeader { text: "Focus numbers"; }
+    Card {
+        HorizontalLayout {
+            spacing: Theme.s5;
+            Stat { label: "Focus today"; value: AppState.stats.today; }
+            Stat { label: "This week"; value: AppState.stats.week; }
+            Stat { label: "Blocks done this week"; value: AppState.stats.done; }
+        }
+    }
+
+    SectionHeader { text: "Recently blocked"; }
+    Card {
+        gap: Theme.s1;
+        if AppState.blocked-rows.length == 0: Note { text: "Nothing blocked yet."; }
+        for b in AppState.blocked-rows: HorizontalLayout {
+            spacing: Theme.s3;
+            min-height: Theme.control;
+            Body { text: b.name; vertical-alignment: center; wrap: no-wrap; }
+            Caption { text: b.reason; vertical-alignment: center; horizontal-stretch: 1; wrap: no-wrap; overflow: elide; }
+            Caption { text: b.at; vertical-alignment: center; wrap: no-wrap; }
+        }
+    }
+
+    if AppState.enforcing-apps.length > 0: SectionHeader { text: "Restart a frozen app"; }
+    if AppState.enforcing-apps.length > 0: Card {
+        gap: Theme.s1;
+        Caption { text: "If an allowed app stops answering, start it again here."; }
+        for a[i] in AppState.enforcing-apps: HorizontalLayout {
+            spacing: Theme.s3;
+            min-height: Theme.control;
+            Body { text: a; vertical-alignment: center; horizontal-stretch: 1; wrap: no-wrap; overflow: elide; }
+            Button { text: "Restart"; clicked => { AppState.restart-app(i); } }
+        }
+    }
+
+    SectionHeader { text: "Health"; }
+    Card {
+        gap: Theme.s1;
+        for h in AppState.health-rows: HorizontalLayout {
+            spacing: Theme.s3;
+            min-height: Theme.control - Theme.s2;
+            VerticalLayout { alignment: center; Dot { tint: h.ok ? Theme.accent : Theme.danger; } }
+            Body { text: h.text; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; color: h.ok ? Theme.text : Theme.danger; }
+        }
+        HorizontalLayout {
+            padding-top: Theme.s2;
+            spacing: Theme.s3;
+            alignment: start;
+            Button {
+                text: AppState.check-running ? "Checking…" : "Run check";
+                enabled: !AppState.check-running;
+                clicked => {
+                    AppState.check-running = true;
+                    AppState.run-check();
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Caption {
+                    text: AppState.check-text != "" ? AppState.check-text : "Blocks a harmless test app for a few seconds and confirms Lockdown closes it. Nothing else is blocked.";
+                    color: AppState.check-text == "" ? Theme.text-secondary : (AppState.check-ok ? Theme.accent : Theme.danger);
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    SectionHeader { text: "Notices"; }
+    Card {
+        gap: Theme.s1;
+        if AppState.notice-rows.length == 0: Note { text: "No notices yet."; }
+        for n in AppState.notice-rows: HorizontalLayout {
+            spacing: Theme.s3;
+            min-height: Theme.control - Theme.s2;
+            Body { text: n.text; vertical-alignment: center; horizontal-stretch: 1; wrap: no-wrap; overflow: elide; }
+            Caption { text: n.at; vertical-alignment: center; wrap: no-wrap; }
+        }
+    }
+
+    Rectangle { height: Theme.s4; }
+    Caption {
+        text: AppState.status-row.trusted == "" ? AppState.status-row.time-label + "." : AppState.status-row.time-label + ". The time now: " + AppState.status-row.trusted + " IST.";
     }
 }
