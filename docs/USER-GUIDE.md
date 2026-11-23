@@ -22,11 +22,11 @@ On Linux, Lockdown closes a blocked app (a system service cannot minimize your w
 
 ## Make a block
 
-Lockdown opens on **New block**. One page holds everything, from top to bottom: Focus again, the apps, how long, the breaks, and what you will do. The bar at the bottom says what the block will do and holds **Test mode** and **Start block**.
+Press **New block** on Now. The page shows the list (its name and how many apps; edit the apps on **Lists**) and the length: **30 min**, **1 h**, **2 h**, **4 h** or **Ends at…**. **More options** opens the rest: 15 min, 8 h, until restart, an exact length, the breaks, what you will do, and **Test mode**. The bar at the bottom says what the block will do and holds **Start block**. With no list yet, Lockdown opens on New block and helps you make the first list.
 
 ### Focus again
 
-**Focus again** repeats your last block: the same list, the same length, the same breaks and the same "What will you do?" line. It still asks you to confirm. You find it at the top of New block, on Status when nothing is locked, and in the tray menu.
+**Focus again** repeats your last block: the same list, the same length, the same breaks and the same "What will you do?" line. It still asks you to confirm. You find it on Now when nothing is locked, and in the tray menu.
 
 ### 1. Lists and apps
 
@@ -61,11 +61,11 @@ Free time inside a block. A break never moves the end of the block.
 
 - **None**: the block holds from start to end.
 - **Pomodoro**: a short break after every work span, for example 25 minutes of work and 5 minutes of break.
-- **Allowance**: a number of free minutes you spend when you want, in pieces. During the block, open **Status** and press **Use allowance**. The minutes count down until you press **End allowance** or they run out. The apps on the list close again at once when the allowance stops.
+- **Allowance**: a number of free minutes you spend when you want, in pieces. During the block, open **Now** and press **Use allowance**. The minutes count down until you press **End allowance** or they run out. The apps on the list close again at once when the allowance stops.
 
 ### 4. What will you do?
 
-Optional. Type one line, for example "Finish the report". Status shows it big during the block, and the notices end with it. It changes nothing about what is blocked.
+Optional. Type one line, for example "Finish the report". Now shows it big during the block, and the notices end with it. It changes nothing about what is blocked.
 
 ### 5. Start
 
@@ -77,27 +77,28 @@ The bar at the bottom tells you, before you press anything:
 - for an allow list, "Every other app closes", with the names of the apps open now that will close. Save your work in them first.
 
 - **Start block** asks you to confirm, then starts the block. You cannot stop it.
-- **Test mode** runs the same list for 5 to 10 minutes. You can end a test at any time from Status with **End test**. Use it to check a new list.
+- **Test mode** runs the same list for 5 to 10 minutes. You can end a test at any time from Now with **End test**. Use it to check a new list.
 
 If the list has no apps, the page warns you first. An empty allow list means only Windows itself can run.
 
-## Status
+## Now
 
-During a block, Status shows at the top:
+The window opens on **Now**. It shows only what holds now and what comes next. During a block it shows at the top:
 
 - the time left, big, counting down, and "until 3:40 PM";
 - what you said you would do;
-- the break state: "Next break in 12 min", or "Break: back to work in 3 min".
+- the break state: "Next break in 12 min", or "Break: back to work in 3 min";
+- **+15 min** and **+1 hour**, which make the block longer (never shorter), and **New block**.
 
 Then:
 
-- **Focus today**, **This week** and **Blocks done this week**: the time your real blocks held, without breaks. A cancelled test does not count.
 - **Also active**: other blocks that run at the same time.
 - **Allowance**: the free minutes left, and **Use allowance** or **End allowance**.
-- **Scheduled**: blocks that start later.
-- **Recently blocked**: the apps Lockdown closed, with why: "Not on Coding" (an allow list), "On Games" (a block list), "Chrome", or "Settings lock". Parts of Windows you did not open are left out.
-- **Restart a frozen app**: during an allow-list block, restarts an allowed app that stopped answering.
-- **Notices**: what happened, newest first, with the time.
+- **Upcoming**: blocks that start later, with **Start now** and **+15 min** where a block allows them.
+
+With no block, Now says "No block is running" and offers **Focus again** and **New block**.
+
+**Settings** holds the past and the checks: **Focus today**, **This week** and **Blocks done this week**; **Recently blocked** (the apps Lockdown closed, with why: "Not on Coding", "On Games", "Chrome" or "Settings lock"); **Restart a frozen app** (during an allow-list block); **Health** with **Run check**; and **Notices**, newest first.
 
 The bottom of the sidebar shows the state at a glance: **Not locked**, **Locked** or **Test running**, with the end time.
 
