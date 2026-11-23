@@ -1,0 +1,190 @@
+Lockdown red-team pass 4 — worker rt4w (GLM), Windows code read
+Branch rt4w-redteam (worktree .wt/rt4w at commit 31efb98 + untracked task/findings files).
+Focus: the RTF5 arg-file rule on Windows (arg_files), the PEB current-directory read, 32-bit
+and protected processes, the 16-argument limit, UNC / \\?\ / 8.3 / ADS / case-slash forms,
+space splitting, the PE-name and hash host rules, the user-writable AccessCheck chain, and
+the cmd / powershell / wscript / mshta / rundll32 / start-process launch forms.
+
+METHOD AND LIVE CHECK
+  This pass is a code read; no attack ran on the laptop (per the task). One permitted run:
+  scripts/win-run.sh rt4w-redteam 'cargo test -p lockdown-service' — all service unit tests
+  passed (RC=0), including rtf5_arg_file_resolves_from_peb_cwd (the PEB cwd read of a real
+  process works, procs.rs:1183+) and r43_pe_names_of_cmd_exe (cmd.exe carries the MUI-shaped
+  OriginalFilename "Cmd.Exe.MUI"). No new tests were added; no product code changed; nothing
+  was committed. Every finding below names the exact code path and the exact attack sequence.
+
+FINDINGS
+
+RT4W-01  HIGH  A path embedded inside one compound command-line argument is never extracted
+or matched; PowerShell -Command with the call operator (and cmd /c with a quoted command
+string) runs a blocked script with the file's path plainly visible on the command line.
+  Breaks: R2 (a checked app is blocked) as delivered by the RTF5 command-line rule
+  (docs/DECISIONS.md:107-115: "the service resolves the files its command line names ... A
+  block entry matches such a file by path, by name or by SHA-256") and the RT1-02 rule
+  ("a script is blocked through its host"). Also undercuts the pass-3 promise "it does not
+  depend on knowing the interpreter or its options" (DECISIONS.md:56).
+  Steps (all as the normal user; blocklist entry = C:\Users\me\game.ps1 with name game.ps1
+  and its SHA-256; a blocklist block is active):
+    1. powershell -ExecutionPolicy Bypass -Command "& 'C:\Users\me\game.ps1'"
+    2. or, for a blocked .bat:  cmd /c "C:\Users\me\game.bat & rem"
+    3. The game.ps1 script (or the game.bat batch) runs for as long as it wants.
+  Evidence (code read; the paths and the file names never reach any matcher):
+    - The service reads the raw command line and splits it with CommandLineToArgvW
+      (procs.rs process_cmdline, 838-918): the line's argv is
+      ["powershell.exe", "-Command", "& 'C:\Users\me\game.ps1'"] — the script path is
+      inside argument 2, not a separate one.
+    - arg_files_from_cmdline (procs.rs:325-390) takes each argument as ONE candidate.
+      For "& 'C:\Users\me\game.ps1'": it passes the pre-filter (it has a backslash,
+      :346-352), but it does not start with a drive, UNC or rooted prefix
+      (is_absolute_windows, procs.rs:1108-1111), so it is joined to the PEB cwd
+      (procs.rs:355-361) into "C:\...\& 'C:\Users\me\game.ps1'", fs::metadata fails
+      (procs.rs:369-376), and the argument is dropped. arg_files stays empty.
+    - The script rule reads the wrong thing: host_kind sees powershell.exe ->
+      HostKind::PowerShell (matching.rs:231-251, 253-277); powershell_target finds no
+      -File and returns option_free_target = the WHOLE string "& 'C:\Users\me\game.ps1'"
+      (matching.rs:382-390, 394-399). script_entry_matches compares that whole string by
+      path (no) and by file name — file_name_of returns "game.ps1'" WITH the trailing
+      apostrophe (matching.rs:329-343, 182-196; script_target strips only '"', :361) — so
+      name_eq("game.ps1", "game.ps1'") is false. Nothing matches.
+    - block_entry_matches' arg-file loop (matching.rs:160-176) has no arg files to test.
+    - Verdict: Allow (policy.rs:60, step 5 and 6 see nothing). The blocked script's whole
+      run happens inside powershell.exe, a long-lived process that is never blocked.
+  Same root for the cmd form: cmd_target returns the whole string after /c
+  (matching.rs:366-380); metadata on "C:\Users\me\game.bat & rem" fails (procs.rs:369-376);
+  file_name_of gives "game.bat & rem" (no name match).
+  Fix: when one argument is not itself an existing file but contains a path-shaped
+  substring, extract candidate paths from inside the argument (scan for absolute
+  backslash-path substrings and quote-delimited segments) and resolve each as an arg file;
+  also try each whitespace/quote segment of a PowerShell -Command or cmd /c target as a
+  candidate path and as a name.
+
+RT4W-02  HIGH  The arg-file scan is a hard 16-argument window with a first-come 8-file cap;
+12 filler words push any blocked file beyond it.
+  Breaks: R2 via the RTF5 rule (docs/DECISIONS.md:107-115). The decision text sets no
+  16-argument limit; it says the service resolves "the files its command line names".
+  procs.rs:71 (MAX_ARG_ARGS = 16) and procs.rs:335 (take(MAX_ARG_ARGS)) cut the scan at
+  16 arguments after argv[0]; matching.rs (160-176) only ever sees what the platform
+  resolved (MAX_ARG_FILES = 8, procs.rs:73, 382).
+  Steps (normal user; blocklist entry = C:\Users\me\game.ps1, name game.ps1, sha256 stored;
+  block active): type in cmd:
+    powershell -ExecutionPolicy Bypass -Command j1 j2 j3 j4 j5 j6 j7 j8 j9 j10 j11 j12 ; C:\Users\me\game.ps1
+  PowerShell joins the tail after -Command into one command text, runs the j1 statement
+  (error, continues), then executes the blocked script — no file, no interpreter, no prep.
+  Evidence (code read):
+    - argv: [powershell.exe, -ExecutionPolicy, Bypass, -Command, j1..j12, ";", path] —
+      the blocked path sits at argument 17 after argv[0].
+    - skip(1).take(16) (procs.rs:335) scans only the first 16: the three options, Bypass,
+      j1..j12 and ";". The path is never a candidate, so arg_files is empty and the
+      arg-file rule (matching.rs:160-176) is blind. The filler words need not exist: they
+      are dropped before any work by the separator/dot pre-filter (procs.rs:346-352), so
+      the attack costs nothing per tick to stage.
+    - script_target: powershell_target finds no -File; option_free_target returns "Bypass"
+      (matching.rs:394-399) — it cannot tell from an option. No match anywhere.
+    - The same window hides any blocked file behind 16 tokens for every host kind, and
+      MAX_ARG_FILES=8 (procs.rs:382) hides one behind 8 earlier existing files.
+  Fix: scan every non-option argument instead of the first 16 (RT3-03's own fix
+  recommendation); bound the cost by the number of RESOLVED files (the 8 cap on hashing is
+  fine) and by cheap metadata checks, not by a position in the command line.
+
+RT4W-03  HIGH  List entries added from the Windows UI text field store no SHA-256 and no PE
+names, so RT3-02's renamed-copy defeat works again for every entry added that way.
+  Breaks: R43's storage contract ("An app entry stores the exe path, the file name, and on
+  Windows the PE OriginalFilename and ProductName, and a SHA-256 of the file", SPEC.md
+  R43) and the RT3-02 fix promise "a renamed or linked copy keeps its hash"
+  (DECISIONS.md:110-112). Not the RT1-03 known limit: the copy is byte-identical.
+  Steps (normal user):
+    1. In the UI, add the blocked app to a blocklist by typing its path into the text
+       field (R4's v1 flow), for example C:\Users\me\game.exe.
+    2. Copy the file to another name: copy C:\Users\me\game.exe C:\Users\me\game2.exe.
+    3. StartNow with that list (any length up to 5 minutes in a dev build).
+    4. Run C:\Users\me\game2.exe — it runs the whole block; the original
+       C:\Users\me\game.exe still dies (path/name match).
+  Evidence (code read):
+    - The UI mints the entry: vm.rs add_exe_path (crates/lockdown-ui/src/vm.rs:695-709)
+      builds AppEntry { path, name, original_filename: None, product_name: None,
+      sha256: None } and sends UpdateList; the service stores it verbatim (server.rs
+      apply_change, lock.rs UpdateList). The same for add_chrome (vm.rs:598-614) — the
+      Chrome path is unaffected because chrome_is_allowed is exact-path by design (R28).
+    - The client library that fills path+name+sha+PE names (lockdown-client app_entry,
+      crates/lockdown-client/src/lib.rs:232-250) is never called by the UI.
+    - On the enforce side the identity matchers fall away one by one for the renamed copy:
+      path_eq no; sha_eq(entry None, p Some) is false by design (matching.rs:26-30 — fail
+      closed for ALLOW, but on the BLOCK side a missing stored sha simply kills the
+      matcher); pe_pair_eq with an empty entry side is false (matching.rs:70-76); name
+      differs. The arg-file hash rule (matching.rs:173) also needs the stored sha, so a
+      renamed blocked .ps1/.bat/.js run through any host (cmd /c C:\x\game2.bat) escapes
+      too — the byte-identical copy that RT3-02's arg-file sha rule exists to catch.
+    - Consequence set: with a sha-less entry, 8.3 short names (GAME~1.EXE), ADS streams
+      (game.ps1:hidden) and forward-slash spellings that only the hash would catch are
+      also unidentifiable, since path and name compare raw text only.
+  Fix: build the entry with lockdown_client::app_entry(path) in vm.rs (one call fills
+  name, SHA-256 and the PE strings), and refuse or back-fill entries whose sha cannot be
+  computed; the shipped recent-apps flow already carries the hash (engine.rs:571-591).
+
+LOW NOTES (hardening, no block broken by a normal user)
+  L1  cached_cmdline (procs.rs:255-282) says "a failed read is never cached" but inserts
+      the empty result of a failed read; a process whose first read failed stays blind for
+      its whole life. Only cache a successfully read line, or drop empty rows.
+  L2  read_process_cwd (procs.rs:1183-1240) hardcodes x64 PEB offsets (0x20, 0x38); right
+      for the x64 release build, wrong if a 32-bit service build ever ships. Assert the
+      pointer width at compile time or use per-bitness offsets.
+  L3  ProcessCommandLineInformation (class 60) exists on Windows 10+ only; on older hosts
+      the command line and everything built on it (script rule, arg-file rule) silently go
+      dark with no log line. Document the OS floor or log the failure once at start.
+  (For completeness: the arg-file stale-hash window — same size and a restored mtime keep
+  the old hash — is DECISIONS.md's recorded pass-3 known limit, :114; path and name still
+  catch the same-path rewrite, and with RT4W-03 fixed the renamed variants carry a sha.)
+
+WHAT HELD (one line each)
+  - Direct run of the blocked script with its path as a plain argv token
+    (`cmd /c C:\x\game.bat`, `powershell -File C:\x\game.ps1`, `cmd /c call C:\x\game.bat`):
+    caught by the arg-file rule by path, name or hash (core test
+    r02_arg_files_block_wherever_the_file_is_named; green in the laptop run).
+  - Forward slashes, mixed case and \\?\ prefixes: path_eq normalizes (matching.rs:9-19)
+    and the name and hash still match.
+  - UNC and mapped-drive copies of the blocked file: fs::metadata and the hash work on
+    them; with a stored sha the copy is caught, name or path otherwise.
+  - 8.3 short names and ADS streams (game.ps1:hidden): the bytes hash the same, so a
+    stored sha catches them (only sha-less entries miss — RT4W-03's cause).
+  - cscript //E:<engine> or wscript on a renamed-extension file: the // option is skipped
+    (matching.rs:394-399) and the arg-file hash catches the renamed copy.
+  - mshta C:\x\evil.hta and rundll32 C:\Users\me\evil.dll,<export>: the file is a plain
+    argv token, so an entry naming it blocks via the arg-file rule.
+  - Relative-path arguments when the PEB cwd read fails: skipped, never guessed
+    (procs.rs:355-361) — fail closed.
+  - -EncodedCommand, iex (Get-Content ...), mshta javascript: and mshta http://...: no
+    file name anywhere on the line — exactly the DECISIONS.md pass-2 known limit ("script
+    text ... has no file name on the command line"; block the interpreter or allowlist),
+    not a new finding.
+  - Renamed-but-unmodified script hosts (mycmd.exe, pscopy.exe): still hosts through their
+    PE OriginalFilename or the at-start content hash (matching.rs:231-251); the
+    frozen-at-start hash list is RT3-04's already-recorded limit. Note: cmd.exe's version
+    resource stores "Cmd.Exe.MUI" (procs.rs test r43_pe_names_of_cmd_exe), so only the
+    content hash recognizes a renamed cmd copy; unmodified copies are caught by it.
+  - The AccessCheck chain (R43): file WRITE_DATA/DELETE, parent ADD_FILE/DELETE_CHILD,
+    ancestor walk to the drive root with a 60 s per-(folder, SID) cache, and the
+    under_users_dir fallback all fail toward "writable" (stricter); a user cannot fake a
+    not-writable answer for their own process (procs.rs:154-251, access_allows 886-930).
+  - Allow rules never read arg_files or the command line (matching.rs allow_entry_matches;
+    r01_arg_files_never_allow) — command-line text can only add blocking, never allow (R1).
+  - State tamper as a normal user on Windows: %ProgramData%\Lockdown gets a protected DACL
+    (SYSTEM full, admins and users read/execute only — install.rs SDDL_DATA_DIR :31-33,
+    applied at every start, service.rs build_engine), key SYSTEM-only (SDDL_KEY :34) —
+    no edit, delete or rollback for a normal user (mirrors RT1's live Linux result).
+  - Pipe and token: the DACL grants Authenticated Users read/write and the token file is
+    user-readable (RT1-05, the recorded one-person-computer decision, DECISIONS.md:24-25
+    "known limits after red-team pass 1"); every loosening change is still refused for any
+    caller (lock.rs UpdateList/UpdateSettings/Quit; hello gate, 1 MiB line, idle window in
+    pipe.rs — no new gap found from this side).
+  - Killing the UI and the service: enforcement continues (R37; the SCM Stop control is
+    refused while locked, the failure actions restart the service in 1 s, the signed state
+    re-arms the block — service.rs:112-150, install.rs set_failure_actions).
+  - A dev-escape build stays scoped to C:\lockdown-test\fixtures\ and blocks at most
+    5 minutes (engine.rs DEV_SCOPE_WIN; server.rs dev_block_too_long/dev_escape); release
+    builds compile both out (R40, R47).
+
+VERDICT
+  Three high findings (RT4W-01, RT4W-02, RT4W-03): a normal user runs a blocked script or
+  a renamed blocked app through the ships-with-Windows console with no preparation.
+
+NOT CLEAN

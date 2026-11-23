@@ -1,0 +1,58 @@
+Lockdown red-team, pass 5 (Linux, outside-matching focus). Worker: rt5l (GLM).
+Branch rt5l-redteam. Evidence: live VM run, probe redteam/rt5lprobe.sh (committed),
+process id ea7a4ffa... (three runs: 923ded29ad9c43bcfa4ee3b7 aborted by probe rewrites;
+d5109a4fd71900a0f6b1cafc fixed call(); ea7a4ffa27052c48998894ba full clean run, exit 0).
+
+FINDINGS: none high, none medium. Every area in my focus HELD. Verdict: CLEAN (last line).
+
+WHAT RAN (all as the VM: nobody-daemon vs $USER attacker; sudo for setup only):
+  daemon: /var/lib/lockdown-test/rt5l-st 0700, /var/lib/lockdown-test/rt5l-run 0755;
+  socket srw-rw-rw- nobody:nogroup, token -rw-r--r-- nobody:nogroup (EVID run-dir lines);
+  attacker: plain cat of /token worked (YES), state-dir listing refused, both state
+  copies corrupted as root then restored; tamper cycle rebuilt clean.
+
+IPC (live):
+  - any local user reads the token and the full state (RT1-05 known; one-person computer);
+    a second user drive of Every loosening Change REFUSED: protection_off, quit,
+    uninstall -> "a block is active or scheduled, so this is locked" (EVID in area B/E).
+  - hello gate: first line must be Hello; wrong token and no-hello refused (raw client
+    read-back "bad hello"); 2 MiB line -> server closed mid-write (BrokenPipeError);
+    after cap 16 -> ECONNRESET; slow hello (6 s) -> closed at ~5 s; silent client shed
+    after 30 s; slots freed after the 32 s shed window.
+STATE (live):
+  - attacker cannot read /var/lib/lockdown-test/rt5l-st (Permission denied);
+    both copies corrupted byte 1 (root step) -> tampered=True, StartTest still allowed;
+    tamper cycle -> clean restore (tampered False at the end).
+  - rollback needs write access (root) and BOTH copies; swap primary/backup changes
+    nothing (pick takes the higher generation).
+TRUSTED TIME (live):
+  - egress cut mid-block: the block kept enforcing on the monotonic anchor; a daemon
+    restart mid-outage: StartTest refused (trusted time unknown), CancelTest works
+    offline; the pre-restart block stayed enforcing until cancel (EVID:
+    locked after restart mid-outage True; locked after resync False).
+  - PC clock +2 h mid-block: enforcing ids unchanged (['tt3']); time_ok True;
+    the block did NOT end early; the clock was restored from the daemon trusted time.
+SCHEDULES / BREAKS (live):
+  - breaks: work 1 min, break 4 min on a daily repeat until +24 h; enforcement paused
+    inside the break and resumed; the block end did not move later.
+  - repeats: daily until ok; occurrence boundaries are the unit tests' (r16/r46);
+    UntilRestart is r08-pinned (a client cannot set the boot id; fill_boot_id holds).
+TEST MODE (live): StartTest 5 and 10 ok; 4 and 11 refused; cancel only on test blocks;
+  AddSchedule test_mode=true refused; outside the cap start_test refused.
+LIST EDITS (live): looser-or-kind-swap refused while in use for both kinds; removal
+  refused; strict add for a blocklist ok; sha-drop refused; whole-entry equality.
+UI (live): enforcement with the UI killed the whole time (area D ran with no UI);
+  R37 holds.
+
+HELD (one line each):
+  1. Token 0644 + socket 0666: every local user is "the UI" (known limit, R1-05).
+  2. No UID check on callers: any user can drive every stricter change (R1-05).
+  3. A process shorter than one tick completes (poll model floor, RT2-04).
+  4. A script whose text is piped has no file name on the command line (RT2-02).
+  5. Patches copies of a blocked exe are different programs on Linux (RT1-03).
+  6. An interpreter not on the fixed lists never was a host (RT3-04).
+  7. A renamed loader with a value option (RT3-01) — held by the pass-3 fix.
+  8. Stale SHA cache keys by (path,size,mtime,mtime_nsec,ctime,inode); a same-size
+     byte edit with a restored nanosecond mtime re-hashes only on ctime change (RT1-04).
+  9. No LAN NTP/HTTPS MITM stage; the combine() analysis is code-only (RT1 pas note).
+CLEAN
