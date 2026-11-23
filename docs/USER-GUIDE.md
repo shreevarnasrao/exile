@@ -22,7 +22,7 @@ On Linux, Lockdown closes a blocked app (a system service cannot minimize your w
 
 ## Make a block
 
-Press **New block** on Now. The page shows the list (its name and how many apps; edit the apps on **Lists**) and the length: **30 min**, **1 h**, **2 h**, **4 h** or **Ends at…**. **More options** opens the rest: 15 min, 8 h, until restart, an exact length, the breaks, what you will do, and **Test mode**. The bar at the bottom says what the block will do and holds **Start block**. With no list yet, Lockdown opens on New block and helps you make the first list.
+Press **New block** on Now. The page shows the list (its name and how many apps; edit the apps on **Lists**) and the length: **30 min**, **1 h**, **2 h**, **4 h** or **Ends at…**. **More options** opens the rest: 15 min, 8 h, an exact length, the breaks, what you will do, and **Test mode**. The bar at the bottom says what the block will do and holds **Start block**. With no list yet, Lockdown opens on New block and helps you make the first list.
 
 ### Focus again
 
@@ -51,7 +51,6 @@ Lockdown remembers each app by its path, its file details and a fingerprint of t
 
 - **For a time**: pick 15 min to 8 h, or type hours and minutes under "Or exactly".
 - **At a time**: pick a quick end (12 PM, 5 PM, 9 PM, Tomorrow 9 AM), or press the date and the time buttons to pick them.
-- **At restart**: until the computer restarts.
 
 All times are India time (IST).
 
@@ -61,7 +60,7 @@ Free time inside a block. A break never moves the end of the block.
 
 - **None**: the block holds from start to end.
 - **Pomodoro**: a short break after every work span, for example 25 minutes of work and 5 minutes of break.
-- **Allowance**: a number of free minutes you spend when you want, in pieces. During the block, open **Now** and press **Use allowance**. The minutes count down until you press **End allowance** or they run out. The apps on the list close again at once when the allowance stops.
+- **Allowance**: a number of free minutes you spend when you want, in pieces. It is at most 1 free minute for every 3 locked ones: a 4-hour block allows up to 60 minutes. During the block, open **Now** and press **Use allowance**. The minutes count down until you press **End allowance** or they run out. The apps on the list close again at once when the allowance stops.
 
 ### 4. What will you do?
 
@@ -114,7 +113,7 @@ Every page works with the keyboard alone. **Tab** moves between controls, and a 
 
 ## Schedules
 
-A schedule starts a block by itself. Pick the list, the start date and time, the end, and a repeat (none, every day, or chosen weekdays, up to a last date). Breaks and allowance come from the New block page. One repeat lasts at most 24 hours.
+A schedule starts a block by itself. Pick the list, the start date and time, the end, and a repeat (none, every day, or chosen weekdays, up to a last date). Set the breaks on the same page: **None**, **Pomodoro** or **Allowance**. One repeat lasts at most 24 hours. A block always ends at a fixed time; there is no "until restart". When you save a schedule for later, the confirm closes nothing now; the apps close when it starts.
 
 A saved schedule cannot be removed. It counts as a block that is "scheduled", so the lock rules below apply from the moment you save it.
 
@@ -139,7 +138,7 @@ While a block is active or scheduled:
 - Lockdown cannot be closed, stopped or uninstalled.
 - A list in use cannot lose apps (a block list) or gain apps (an allow list).
 - Changing the PC clock does not help. Lockdown keeps its own trusted time.
-- Restarting the computer does not help. The block continues after the restart, except an "Until restart" block, which ends there.
+- Restarting the computer does not help. The block continues after the restart.
 
 Only a test block can be ended early. When in doubt, use Test mode first, and keep real blocks short until you trust your lists.
 

@@ -71,11 +71,15 @@ The user can run a block that ends at the next restart of the machine. Sleep is 
 
 Test: `r08_until_restart`.
 
+Addendum (23 Nov 2026, owner: "remove the restart the laptop option its too easy to bypass"): no new block ends at a restart. New block and Schedules offer only a fixed length or a fixed end time, and the service refuses a new Until-restart schedule. A block of this kind that was saved before the change still holds until its restart, because nothing may make a block weaker (R20). Tests: `r08_until_restart`, `r08_until_restart_is_refused`, `r21_until_restart_is_gone`.
+
 ### R9 Breaks
 
 The user can set a repeating work span and break span. During a break, the block does not enforce. When the break ends, the block enforces again. The block end does not move later because of a break.
 
 Test: `r09_break_pauses_enforcement`.
+
+Addendum (23 Nov 2026, owner: "4 hours block 1 hour allowance"): an allowance is at most one free minute for every three locked ones, so at most a quarter of the block. For a block of x hours the largest allowance is 15·x minutes (a 4-hour block allows 60), and never more than 1440. The service refuses a larger one, and the window says the limit before Save or Start. A schedule saved before the change keeps its allowance. The Schedules page has its own Breaks row (None, Pomodoro, Allowance), so a schedule's breaks are set where the schedule is made; New block keeps its own. Tests: `validation_rules`, `owner_allowance_is_at_most_one_free_to_three_locked`.
 
 ### R10 Task Manager
 
@@ -347,7 +351,7 @@ The window has the tabs Settings, Lists, Duration, Breaks, and Start, in that or
 
 Test: `r42_ui_tabs`.
 
-Addendum (23 Nov 2026, owner's redesign): the window opens on **Now** (the former Status tab), which shows only the present and the future: the block that holds now (countdown, intention, break state, +15 min and +1 hour, End test), the other active blocks, the allowance, and the upcoming blocks (with Start now and +15 min where R18 allows them). The sidebar shows Now, Lists, Schedules and Settings; New block opens from a button on Now and keeps Now marked. With no list yet, the window opens on New block, which makes the first list. New block shows, with no scrolling, the list (its name, kind and app count; the apps are edited on Lists) and the length (30 min, 1 h, 2 h, 4 h, Ends at…); one closed "More options" line holds the other lengths (15 min, 8 h, until restart, an exact length), the breaks, "What will you do?" and Test mode. The Start bar keeps the R55 summary. Settings now holds the focus numbers (R56), Recently blocked (R57), Restart a frozen app (R32), Health with Run check, Notices (R14) and the trusted-time line. No rule of what is blocked changes. Test: `r42_ui_tabs`.
+Addendum (23 Nov 2026, owner's redesign): the window opens on **Now** (the former Status tab), which shows only the present and the future: the block that holds now (countdown, intention, break state, +15 min and +1 hour, End test), the other active blocks, the allowance, and the upcoming blocks (with Start now and +15 min where R18 allows them). The sidebar shows Now, Lists, Schedules and Settings; New block opens from a button on Now and keeps Now marked. With no list yet, the window opens on New block, which makes the first list. New block shows, with no scrolling, the list (its name, kind and app count; the apps are edited on Lists) and the length (30 min, 1 h, 2 h, 4 h, Ends at…); one closed "More options" line holds the other lengths (15 min, 8 h, an exact length), the breaks, "What will you do?" and Test mode. The Start bar keeps the R55 summary. Settings now holds the focus numbers (R56), Recently blocked (R57), Restart a frozen app (R32), Health with Run check, Notices (R14) and the trusted-time line. No rule of what is blocked changes. Test: `r42_ui_tabs`.
 
 Addendum (22 Nov 2026): the Add apps picker shows one row per program file. Two programs that share a display name — a desktop install and its Store package, say — both stay, told apart by the path each row shows; no row hides behind another's name. Tests: `the_picker_keeps_same_name_apps_of_different_files`, `tidy_keeps_one_row_per_file_two_rows_for_two_files_of_one_name`.
 
