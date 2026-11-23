@@ -1,0 +1,225 @@
+Lockdown red-team report, worker rt1 (Linux findings run live on a test VM via
+scripts/vm-run.sh rt1-redteam; Windows findings are code-read only per the task).
+Attacker = the normal desktop user who set the block. Blocks used in tests: at most 5
+minutes (StartTest 5 / StartNow 5, the dev-escape cap), each stopped or cancelled at the end.
+No product code changed; throwaway probes live in redteam/ on branch rt1-redteam.
+
+HOW THE LIVE EVIDENCE WAS GATHERED
+  scripts/vm-run.sh rt1-redteam 'cargo build --features dev-escape --bins -p lockdown-service -p lockdown-ctl'
+  scripts/vm-run.sh rt1-redteam 'bash redteam/orchestrate.sh <scenario>'
+  Scenarios: helper patch script cache race deleted links ipc aux (dead script: redteam/orchestrate.sh,
+  redteam/rtscen.py, redteam/rtcli.py, redteam/rtcli_probes.py on the branch).
+  The dev-escape daemon only ever acts inside /var/lib/lockdown-test/fixtures/ (R47); the
+  dumped daemon ran as root with the real layout (/var/lib/...dstate 0700, /var/run/...drun).
+
+FINDINGS
+
+RT1-01  HIGH  Allowlist bypass through the R30 helper rule in any user-writable folder.
+  Breaks: R1 (allowlist blocks every other app), R30 as read together with R43 on Linux
+  (and the same on Windows); docs/DECISIONS.md 19 Nov "helpers share an app only inside a
+  private folder" - a private folder that the ATTACKER owns is still "private".
+  Steps (all as the normal user):
+    1. mkdir /var/lib/lockdown-test/fixtures/rt1a; cp /bin/sleep .../main; cp /bin/sleep .../stranger
+    2. Create an allow list holding the entry for .../main. StartTest 5 minutes.
+    3. Run .../stranger (an exe the list never named, different name, different SHA).
+  Evidence (live VM, dev-escape daemon as the test user, fixture in scope):
+    EVID: A EVID stranger (same private dir, different name+sha): alive
+          exe=/var/lib/lockdown-test/fixtures/rt1a/stranger
+    EVID: A EVID listed main (positive control): alive exe=.../rt1a/main
+  Cause: helper_matches (crates/lockdown-core/src/matching.rs:77) groups ANY exe whose folder
+  equals the entry folder or sits under it, with no check that the folder is outside attacker
+  control; is_shared_folder_* (matching.rs:141,177) lists only fixed system paths, so e.g.
+  /home/<u>/apps or C:\Users\<u>\Tools is "private". PE names are not checked for helpers
+  either, so name/identity do not matter at all - the folder is the whole identity.
+  Practical impact: with one allowlisted app in any user-writable folder, the user drops any
+  binary there and it runs for the whole block; the block is void.
+  Fix: for allowlist helpers, require the folder to be a trusted install root the user cannot
+  write (or on Linux apply the R43 rule to helpers too: file not user-writable or SHA-256
+  equal); on Windows additionally require entry_pe_names_match for helpers.
+
+RT1-02  HIGH  A shebang-script "app" is unenforceable on Linux.
+  Breaks: R2 (a checked app is blocked), R43 (identity never shows up).
+  Steps:
+    1. Write /var/lib/lockdown-test/fixtures/rt1c/myscript "#!/bin/sh\nsleep 300\n", chmod 755.
+    2. Blocklist it (path, name, sha256 of the script file). StartTest 5 minutes.
+    3. Run the script normally (the exact app that was blocked).
+  Evidence (live):
+    EVID: C EVID the blocked script app itself: alive exe=/usr/bin/dash
+    EVID: C EVID /proc exe of the running script app: /usr/bin/dash
+  Cause: execve of a script replaces the image with the interpreter; /proc/<pid>/exe
+  (platform/linux/procs.rs:58) shows /usr/bin/dash, so the entry's path/sha/name of the
+  script file never match anything (matching.rs:115 block_entry_matches has no cmdline rule).
+  Any script app - user tools, pip/pipx entry points shipped as console scripts - can never
+  be blocked; same root cause class as running a blocked .bat via cmd.exe on Windows
+  (cmdline is captured into ProcessInfo but never used in matching).
+  Fix: when a process's path is a known script host (sh, bash, dash, python*, perl, node,
+  pwsh), compare cmdline[1..] against the entry's path/name/sha: if the script file is an
+  entry and the host is not allowlisted, block the process (or block the host+arg pair).
+
+RT1-03  HIGH  Patched copy of a blocked exe escapes the blocklist on Linux.
+  Breaks: R2, R43 (all four Linux matchers defeated at once), and R44 for Chrome on Linux.
+  Steps:
+    1. cp /bin/sleep .../rt1b/game; create a blocklist with that entry; StartTest 5 minutes.
+    2. Baseline: run game -> killed.
+    3. Run a renamed identical copy -> killed (SHA-256 holds, the base is sound).
+    4. cp game game-patched; flip ONE byte; run it.
+  Evidence (live):
+    EVID: B EVID baseline blocked file: gone rc=-9        (SIGKILL by the daemon)
+    EVID: B EVID renamed copy (same bytes): gone rc=-9
+    EVID: B EVID patched copy sha: d72c73c1...
+    EVID: B EVID entry sha: 0637e6d4...
+    EVID: B EVID patched copy: alive exe=.../rt1b/game-patched
+  Cause: on Linux an entry has only path/sha/name (model.rs AppEntry; matching.rs:115). A
+  one-byte edit plus a rename defeats all of them; Linux has no PE pair fallback (R43 gives
+  it only on Windows). Renamed Chrome: chrome.rs:7 matches name "chrome" / "google-chrome*"
+  or the hash of /opt/google/chrome/chrome - a one-byte-patched renamed copy is neither, so
+  the R28/R29 default Chrome block fails the same way. On Windows the
+  OriginalFilename+ProductName pair still catches renamed copies while resources stay, but a
+  resource-editor edit (a normal-user tool against any user-writable exe) strips that too.
+  Fix: treat a user-writable listed file as a moving target: (a) at save time warn that it
+  can be edited; (b) hash user-writable files on every tick (no cache, RT1-04); and add a
+  coarse fallback (e.g. also match on ELF/PE section-size fingerprint) so a naive byte patch
+  or resource edit no longer changes identity.
+
+RT1-04  HIGH  Stale SHA-256 cache lets a user-writable allowlisted file be swapped in place.
+  Breaks: R43 (the stored SHA pin), R1.
+  Steps:
+    1. cp /bin/sleep .../rt1g/main; allow-list the entry (sha stored); StartTest 5 minutes.
+    2. Run main once so the running daemon hashes the original bytes (path,size,mtime-ns cache).
+    3. Patch one byte in place (same size) and restore the mtime to the nanosecond
+       (os.utime ns / touch -r). 4. Run main again.
+  Evidence (live):
+    EVID: G EVID size same: True mtime ns same: True
+    EVID: G EVID entry sha: [{'main': '0637e6d4...'}] current file sha: 82327b3b...
+    EVID: G EVID modified file under the same allowlist block: alive exe=.../rt1g/main
+  Cause: cached_sha256 (platform/linux/procs.rs:39) keys by (path, size, mtime, mtime_nsec)
+  and never re-hashes while that key holds; the user controls size and mtime of their own
+  files, so the daemon keeps answering with the hash of the old bytes and the allow match
+  (matching.rs:104: !file_user_writable || sha_eq) passes on the stale value. Same pattern on
+  Windows (procs.rs file_names cache by (path, size, last-write)),
+  where the allow match does not check the stored sha at all (see RT1-12).
+  Fix: never serve a hash from cache for files the user can write (file owner == uid, or
+  under a user-writable dir); or drop the content cache below the block's enforcement
+  (a few files per tick is cheap), and verify mtime against the snapshot time.
+
+RT1-05  MEDIUM  Any local user is the UI: token 0644 + socket 0666, the caller is not checked.
+  Breaks: R34 ("the pipe checks the caller"), R35 confidentiality of state.
+  Evidence (live, daemon run as root with the real layout, attacks run as nobody, uid 65534):
+    D1> srw-rw-rw- 1 root root  lockdown.sock        (0o666)
+    D1> -rw-r--r-- 1 root root  token               (0o644)
+    D2> ls/redirect/rm/mv on the 0700 root state dir: Permission denied (held)
+    PASS [any_local_user] token readable by nobody: f8261b67... (64 chars)
+    PASS [any_local_user] stranger got the full state: locked=True schedules=1 lists=1 ...
+    PASS [protection_off] protection_on=false via stranger: {'res': 'error', ... 'locked'}
+    HELD [no_hello] change without hello: {'res': 'error', 'message': 'bad hello'}
+    PASS [wrong_token] forged token: {'res': 'error', 'message': 'bad hello'}
+    PASS [huge_line] server closed mid-write: Broken pipe (2 MiB line)
+  Cause: socket.rs:26 SOCKET_MODE 0o666 and :28 TOKEN_MODE 0o644 are world-readable by
+  design; peer_uid (socket.rs:185) is fetched only for the log line - no uid/session check.
+  On Windows it is the same: pipe DACL "...(A;;GRGW;;;AU)" (pipe.rs:64) and the token file
+  written with a plain fs::write (pipe.rs:154) under the readable ProgramData dir.
+  Damage is contained today because lock::apply refuses every loosening change for any
+  caller (proven: protection-off and Quit refused while locked), but every local user sees
+  the other users' lists, schedules, recent apps and trusted time, and can drive the UI's
+  own surface (e.g. cancel another user's test block, add blocks).
+  Fix: socket/token/pipe members-only (0640 root:<lockdown group> and 0660 socket, or the
+  primary UI user group) plus a real SO_PEERCRED / GetNamedPipeClientProcessId check, and
+  hand Status callers a trimmed public view, not the whole State.
+
+RT1-06  MEDIUM  A running blocked app survives when its exe is unlinked (" (deleted)" path).
+  Breaks: R2, R43 (already-running instances), R1 symmetric.
+  Steps: blocklist the app (StartTest 5); spawn it; unlink the file within the first tick;
+  wait 3 s.
+  Evidence (live):
+    EVID: B2 EVID: unlinked alive=True exe=/var/lib/lockdown-test/fixtures/rt1b2/game (deleted)
+  Cause: readlink /proc/pid/exe appends " (deleted)"; no metadata follows, sha is None
+  (procs.rs:58 one_process), and path/name of the entry no longer match, so the process is
+  invisible to matching until it exits. Feeds the general sub-tick visibility problem.
+  Fix: strip a trailing " (deleted)" in one_process and keep the entry-path/name match (hash
+  is lost, path and name still identify); also snapshot-kill twice per tick so the
+  spawn+unlink race window shrinks.
+
+RT1-07  LOW  The 16-client cap lets any local user starve the UI pipe.
+  Breaks: R34/R37 in spirit (the UI and notifications can be crowded out); enforcement does
+  not change (the tick thread never needs a client - proven live in every scenario above).
+  Evidence (live, child daemon): 16 hello'd clients accepted, the 17th gets ECONNRESET:
+    EVID: D10> 16 hello replies ok: 16 of 16
+    EVID: D10> 17th client: [Errno 104] Connection reset by peer
+  Cause: socket.rs:34 MAX_CLIENTS 16 enforced in serve() (socket.rs:66).
+  Fix: shed idle connections (a hello-return + no data should not occupy a slot) or grow the
+  cap with a per-uid limit; the accept loop should not close the UI's own retry storm either.
+
+RT1-08  LOW  RestartApp judges a fake ProcessInfo, so it can answer "allowed" and the app dies
+  at the next tick. server.rs:83 builds the candidate with session=1 and
+  file_user_writable=false always; a user-writable allowlisted file without a stored sha is
+  answered Ok on Linux, but live enforcement (matching.rs:104) kills it about 500 ms later.
+  Fail-closed (no bypass); confusing R32 UX only.
+  Fix: build the fake ProcessInfo from the platform the way the snapshot would (reuse
+  one_process on a fabricated pid or move allow-entry-testing into a core helper).
+
+RT1-09  LOW  Windows R8 restart detection hangs off HKLM PrefetchParameters\BootId
+  (windows/procs.rs:231). A normal user cannot write HKLM, so "UntilRestart" holds, but the
+  same key is trivially writable by anything admin-level, and on systems where the read
+  fails, boot_id is "" (UntilRestart blocks then never end; fail-closed but a foot-gun).
+  Fix: store the boot id in the signed state at daemon start (hash wmic or
+  MACHINE\SYSTEM\Setup) instead of a registry counter a user-mode tool can touch.
+
+RT1-10  LOW  Task-manager blocking is name-based and hollow on Linux (exempt.rs:44 lists
+  "kill", "pkill", ... matched against the exe file name, exempt.rs:210). The shell builtin
+  kill never creates a process and is unblockable; renamed copies escape. On Windows the
+  name list covers the usual tools, but a renamed taskkill.exe escapes (PE names would catch
+  it - block_entry_matches does check the PE pair for entries, but is_task_manager does not).
+  Fix: on Windows include PE OriginalFilename in is_task_manager; on Linux accept that R10
+  cannot block the shell builtin and document it, rather than implying coverage.
+
+RT1-11  LOW (medium in intent)  Windows allowlist exact-path match ignores the stored SHA-256
+  (matching.rs:104 Windows branch checks only the PE names), so any user-writable allowed exe
+  whose version resources are preserved passes after a content swap, no cache tricks needed.
+  A Linux user gets the same effect via RT1-04. Requirement: R43's allowlist half.
+  Fix: extend the Windows exact-path check to require the stored sha equal when the file is
+  user-writable (mirroring the Linux rule).
+
+WHAT HELD (one line each; mechanisms I could not break as a normal user)
+  - Renamed copy with unchanged bytes: killed by the SHA-256 rule (live B2).
+  - Copy to another folder, unchanged bytes: killed (live H).
+  - Symlink and hardlink launch: killed; /proc exe resolves to the target (live H).
+  - exec through a shell wrapper: killed; the wrapper is transparent (live H).
+  - Change requests without hello, forged token, 2 MiB line: refused and connection closed (live D).
+  - Decision locks hold for a forged stranger client with the real token: protection-off,
+    Quit, Uninstall refused while locked (live D, uid 65534).
+  - State tamper as a normal user against the real layout: /var/lib/...dstate 0700 root denies
+    read, edit, delete, move (live D1/D2); rollback needs write access (admin) - noted, not a
+    normal-user path.
+  - PC-clock changes: engine only reads anchor+monotonic (engine.rs trusted_now; time.rs now
+    with the last-trusted floor); existing r24/r25/r26 tests pin it. No PC-clock read found
+    anywhere in the service paths I grepped.
+  - Untrusted-time fail-closed: with no trusted time a non-test schedule keeps enforcing
+    (policy.rs:40 now_unknown_enforcing), blocks cannot even be started (trusted_time in
+    lock.rs StartNow) - my offline variants were unnecessary.
+  - Fake-NTP-only on the LAN: combine() needs >= 3 survivors AND at least one NTP AND one
+    HTTPS (time.rs MIN_SURVIVORS) with a 2 s outlier window around the median; HTTPS needs a
+    valid TLS cert, which a LAN attacker has no trusted path to mint; best case a few seconds
+    of skew, never an early end. Not run live (no cheap LAN-MITM in the VM); held by code.
+  - R45 lookalike paths: exempt dirs (/usr/libexec, /usr/lib/systemd, /usr/lib/xorg,
+    /usr/bin, C:\Windows\*) are root/admin-owned; "mkdir /usr/libexec/rt1x" and friends as
+    nobody: Permission denied (live D9). under_dir() rejects sibling lookalikes.
+  - Killing the UI: every scenario above ran with no UI at all; enforcement continued (R37).
+  - CancelTest on a normal block: refused (NotTestMode) - code path; my normal blocks were
+    ended only by the dev escape (dev builds only, R40/R47) or expiry.
+  - allow/block list fixed while in use: UpdateList stricter-only accepted, loosening
+    refused (lock.rs UpdateList; existing r18/r20 tests).
+  - Test-mode cap: StartTest outside 5..10 minutes refused; AddSchedule cannot fake
+    test_mode (lock.rs validates).
+
+Windows code-only notes beyond the ids above
+  - `GetTickCount64` counters suspend correctly, `BootId` aside (RT1-09).
+  - Service DACL blocks stop while locked; a shutdown is allowed and the signed state
+    re-arms the block at next boot - sound.
+  - The SC manager watchdog tasks are SYSTEM-run schtasks; a normal user cannot delete them;
+    the service failure actions restart the daemon in 1 s.
+
+NOT DONE AND WHY
+  - No LAN on-path (ARP/DNS) replay of fake NTP: cannot be staged cheaply and honestly inside
+    the test VM as a plain user; the combine() analysis above is code-only.
+  - No Windows runtime attacks: the task forbids running them on the only Windows box.
+  - No multi-user-session Windows test: no second user on the laptop.

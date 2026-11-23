@@ -1,0 +1,175 @@
+Lockdown red-team, pass 7 (Linux, outside matching), worker rt7l.
+Branch rt7l-redteam (probe commits 3e3e583, eb3ced6, then the probe fixes through round 4);
+live evidence on instabox7 through scripts/vm-run.sh rt7l-redteam. Dev-escape lockdownd child
+(scope /var/lib/lockdown-test/fixtures/, R47); every block at most 5 minutes (StartNow/StartTest 5,
+AddSchedule occurrences 90 s and 4.5 min); state/run dirs wiped at the end of every phase.
+Probes committed on the branch: redteam/rt7lprobe.sh (phases ipc/sched/time), redteam/rt7lround2.sh,
+redteam/rt7lround3.sh, redteam/rt7lround4.sh, redteam/rt7lcli.py. No product code changed;
+TASK.txt, RT*-FINDINGS.txt and RT2-PROBE.sh stay uncommitted. Windows is code-read only per the task.
+
+===========================================================================
+FINDINGS
+===========================================================================
+
+RT7L-01  HIGH  One poisoned breaks schedule permanently kills enforcement of every active
+  block: "work_min + break_min" u32 overflow panics the tick loop; the poison survives the
+  restart because it is in the signed state, so the watchdog crash-loops until systemd's
+  start limit gives up.
+  Breaks: R36 in effect (the watchdog stops), R2/R1 (an active block no longer enforces at
+  all), R9's spirit (breaks must not disable enforcement), R22's usefulness (everything
+  stays "locked" on paper while nothing is enforced). The same core code runs on Windows,
+  so the Windows service dies the same way (code-read; the shared crate + pipe).
+  Reachability as a NORMAL user: Change::AddSchedule is accepted at any time, locked or
+  not (R20 "only adds a block"), needs NO trusted time, and the pipe accepts any local
+  user with the token (RT1-05 known limit: token 0644, socket 0666). schedule::validate
+  (crates/lockdown-core/src/schedule.rs:192) never checks the breaks fields at all.
+  Steps (probe: redteam/rt7lprobe.sh phase sched, D5 + redteam/rt7lround2.sh):
+    1. Connect to the socket; Hello with the token read from the token file.
+    2. CreateList any list (an empty list is fine).
+    3. AddSchedule { start: now+2 s, end: now+4.5 min (inside the 5-minute test rule),
+       breaks: { work_min: 1, break_min: 4294967295 } }.
+    4. At the occurrence start the daemon dies. Every restart re-arms it and dies again.
+  Evidence (live):
+    EVID: R3 time_ok right now: "time_ok":false               # planted with NO trusted time
+    EVID: R3 plant poison with NO trusted time <= {"res":"ok"}
+    EVID: R3 daemon1 DIED at ~6 s into sync-wait (time arrived -> first trusted tick)
+    attempt to add with overflow
+    lockdownd: the tick panicked; the watchdog restarts the service (R36)
+    EVID: R3 blocked game while daemon1 dead: ALIVE (fail open)
+    EVID: R2 daemon2 DEAD after the reload + resync (crash loop)
+    attempt to add with overflow                              # same panic, reloaded state
+    EVID: R2 blocked game while daemon2 dead: ALIVE (fail open persists)
+    EVID: D5 signed state still holds the active x poison: rt7l-poison test_mode= False
+          cancelled= False breaks= {'work_min': 1, 'break_min': 4294967295}
+    EVID: D5 client while the daemon is dead: ConnectionRefusedError
+  Cause: crates/lockdown-core/src/schedule.rs:186 `let cycle_min = (b.work_min +
+  b.break_min) as Millis;` adds two IPC-supplied u32 values. 1 + 4294967295 panics in any
+  build with overflow checks (debug/CI); in release it wraps to 0 and line 188
+  `m % cycle_min` divides by zero, which panics in EVERY build. The tick dies under
+  tick_once's catch_unwind -> std::process::exit(1)
+  (crates/lockdown-service/src/platform/linux/service.rs:265-270), and [profile.release]
+  sets panic = "abort" anyway. packaging/linux/lockdownd.service sets Restart=always,
+  RestartSec=1 and no StartLimit override, so systemd's default StartLimitIntervalSec=10 s
+  with StartLimitBurst=5 ends in unit "Failed" and stops restarting: enforcement is off
+  for the rest of the boot while the signed state still carries the active blocks.
+  The user has no undo: RemoveSchedule refuses while a schedule may still enforce (R18),
+  and the daemon cannot answer any IPC while it is dead or crash-looping.
+  Fix: validate the breaks in schedule::validate (bounded values, e.g. 1..=1440 minutes
+  with work+break <= 24 h, checked arithmetic) and make break_at fail closed for a broken
+  cycle: compute in Millis/u64 and treat cycle_min == 0 or an overflow as "enforcing".
+
+RT7L-02  LOW  The 30 s idle shed does not stop a slow-drip client: 16 patients hold all
+  pipe slots for as long as they keep dripping one byte per idle window.
+  Breaks: hardening only, R34/R37 in spirit — the real UI cannot connect while a local
+  user keeps 16 drips alive (no Status tab, no notices R14, the prerm's uninstall-check
+  gets the same "closed" answer), but the live run proves enforcement is NOT affected.
+  Steps: start 16 clients, Hello, then one non-terminated byte every 20 s (under the
+  30 s IDLE_TIMEOUT, socket.rs:33); each incomplete line never times out.
+  Evidence (live): a 17th client got a mid-hello connection close while the 16 held;
+  the blocked game was still killed during the starvation ("game during starvation:
+  killed (R37 holds)"); after the drips stopped, a fresh client connected at once.
+  Cause: the idle window sheds only clients that send NOTHING (socket.rs read timeouts
+  fire between reads; a byte resets each read). RT1-07's cap stands; the shed does not
+  close the drip variant.
+  Fix: count bytes/timers per connection (a drip budget, e.g. a connection must complete
+  a request within 60 s of its hello) and shed on that too.
+
+RT7L-03  LOW  CancelTest is refused in a tampered session, so a test block started there
+  is stuck until it self-ends (<= 10 minutes), and another restart drops it entirely.
+  Breaks: hardening (R31's "The user can cancel it at any time"); reachable only after a
+  tampered start, which needs root file access (not a normal-user path on a clean install).
+  Evidence: code-read: allowed_while_tampered (crates/lockdown-service/src/server.rs)
+  lists only CreateList / AddSchedule / StartNow / StartTest; CancelTest is absent, so
+  apply_change answers "only stricter changes are allowed" before lock::apply.
+  Fix: add CancelTest to allowed_while_tampered (cancelling a test block is never weaker:
+  R31 says cancel is always allowed).
+
+RT7L-04  LOW  First-kill latency after a block starts can reach ~5 s, over the engine's
+  own "kill within 1 s" budget, because a start more than 2 s ahead rides the 5 s idle
+  snapshot cadence (engine.rs START_LOOKAHEAD_MS / IDLE_SNAPSHOT_MS).
+  Breaks: hardening on R12's timing; the app IS killed, only late, once.
+  Evidence (live, redteam/rt7lround2.sh R4): a blocklist block starting in ~4 s; the game
+  spawned 1.5 s before the start was killed ~3 s later — roughly 4.5 s after the block
+  began (control kills under an actively enforcing block are < 1-3 s).
+  Fix: raise START_LOOKAHEAD_MS to the idle cadence (5 s), or run the schedule-start
+  check on every tick even when idle (cheap: no snapshot, just the trigger).
+
+===========================================================================
+WHAT HELD (one line each, live unless marked code-read)
+===========================================================================
+- State files as a normal user (modelled with a nobody daemon, 0700 dir, 0600+ files):
+  ls/cat/edit/rm/primary<->backup swap all Permission denied (RT1 D1/D2 re-verified on
+  this branch: /var/lib/lockdown 0700 by make_dir, service.rs:31).
+- Rollback/older-signed-copy and both-copies corruption need write access = root; the
+  tampered path fail-closes (only stricter changes; state.rs pick() takes the highest
+  generation; downgrades by generation impossible without the key) — code-read + RT1/RT5 live.
+- Forged request: wrong token, wrong protocol, no hello, Change-first -> "bad hello",
+  connection closed (live).
+- Replay: the exact captured StartTest line re-sent -> "invalid: a schedule with this id
+  already exists", exactly one schedule in the state (live).
+- Oversized line: 1 MiB cap closes the connection mid-write (RT1 D10 evidence stands;
+  unit r34_ui_pipe_two_mib_line_closes) — code-read this pass.
+- Two JSON documents on one line: refused (bad request). Unknown request verb, unknown
+  change op, wrong-case op: refused. Invalid UTF-8 in the tag position: refused. Invalid
+  UTF-8 inside a string value: the server reads it lossily, but no variant matches on it
+  and no bypass found (live).
+- 2 MiB line and hello/idle windows: held (RT1/RT2/RT5; the drip variant above is the
+  only residual).
+- Any local user (nobody) IS the UI: token read + full status dump live (RT1-05 known
+  limit, one-person computers); every loosening change REFUSED for that stranger against
+  a real active block: protection_off, quit, uninstall -> "a block is active or
+  scheduled, so this is locked"; cancel_test -> NotTestMode; allow_chrome while blocked
+  -> locked (live, root daemon).
+- Test blocks do not lock (designed, R31): a stranger changed settings while only a test
+  block ran — noted as intended behavior, not a bypass (test blocks are self-limited to
+  10 minutes and cancellable by anyone, the RT1-05 known surface).
+- Breaks live (R9): work 1 min/break 2 min occurrence: killed inside the work minute,
+  ALIVE inside the break, killed again after; the occurrence end did not move — the
+  status end exactly equals start + 90 s (live).
+- RemoveSchedule after the occurrence ended: accepted; a second remove: "not found" (live).
+- StartNow/StartTest bounds: 4 and 11 minutes refused, 5 accepted; add_schedule with
+  test_mode=true refused (live).
+- UntilRestart: the dev build refuses it entirely (R40 cap, "debug builds block at most
+  5 minutes"); fill_boot_id keeps a client from choosing the boot id and is pinned by
+  the r08 unit test (code-read; no live boot-2 machine in scope).
+- List edits: on an active list, a strict add accepted, a loosening drop refused, a kind
+  swap refused; on a FUTURE scheduled list: loosen refused, delete refused, strict add
+  accepted (live, R18/R20/R22 all held; the round-3 corrections of round 1/2's probe typos).
+- Trusted time offline (live, daemon restarted in a no-network namespace): time_ok False,
+  the real block loaded from the signed state KEPT ENFORCING (game killed), new blocks
+  refused ("trusted time unknown"), uninstall refused, prerm gate intact (R26/R27/R22).
+- PC clock and timezone: the engine never reads SystemTime or any timezone
+  (grep: the only match is a comment; the only env reads are dev-only vars and install
+  paths) — code-read; TZ=America/New_York on the daemon changed nothing live.
+- Sleep/resume: no live suspend in the VM; the >30 s monotonic jump resync is pinned by
+  the r52_resume_jump_survives_later_ticks unit test — code-read, marked not live-run.
+- LAN NTP/HTTPS forgery: not staged live (same reason as passes 1/3/5); combine() needs
+  >= 3 survivors including >= 1 NTP and >= 1 HTTPS inside a 2 s median window and rustls
+  rejects an untrusted cert; all sources dropped -> fail-closed anchor retention (code-read).
+- systemd unit: Restart=always/RestartSec=1, KillMode=process, OOMScoreAdjust=-900,
+  User=root verified live; systemd-analyze verify shows no unit errors (only the
+  expected missing-ExecStart warning on the uninstalled VM); stop/kill need root
+  (a normal user cannot touch the unit) — the crash-loop gap is RT7L-01.
+- prerm decision table (live emulation with path-rewritten copy): uninstall-check exit 0
+  -> removal allowed; 3 -> refused; 4 with either state file present -> refused; 4 with
+  NO state files -> allowed (by design: nothing enforced can be lost); the real binary's
+  exit-4 path confirmed against a dead service.
+- AppImage --install-service: pkexec/sudo gate — an admin action by construction
+  (code-read; not a normal-user path).
+- UI killed/absent: every live scenario in this pass ran with no UI; enforcement and
+  kills continued (R37).
+- R45 look-alike exempt paths: root-owned exempt dirs; RT1 live D9 stands (not repeated).
+
+===========================================================================
+NOT RUN / WHY
+===========================================================================
+- Real sleep/suspend of the VM (can't suspend a shared VM reliably): covered by unit
+  tests instead, marked above.
+- LAN MITM of NTP/HTTPS: no cheap honest stage in the VM; code-read analysis stands.
+- Windows live attacks: forbidden by the task (code-read only); RT7L-01's Windows
+  relevance is stated by the shared-core construction.
+
+VERDICT NOTES: one HIGH (RT7L-01) and three LOW (RT7L-02..04) found; the pass is not
+clean because a HIGH was found. All other focus areas held.
+
+NOT CLEAN

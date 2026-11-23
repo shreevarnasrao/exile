@@ -1,0 +1,217 @@
+Lockdown red-team pass 3 — worker rt3 (GLM)
+Branch rt3-redteam; Linux evidence live on an InstaBox VM (Debian 13, trixie) through
+scripts/vm-run.sh rt3-redteam (dev-escape lockdownd child, fixtures under
+/var/lib/lockdown-test/fixtures/rt3p, blocks 5 minutes via StartNow, R26/R40 held).
+Probe: redteam/rt3probe.sh + redteam/rt3cli.py (committed on the branch). Windows is
+code-read only per the task. No product code changed; TASK.txt, RT1-FINDINGS.txt,
+RT2-FINDINGS.txt, RT2-PROBE.sh left uncommitted.
+
+Method note: a dev-escape daemon only ever sees processes whose exe path is under
+/var/lib/lockdown-test/fixtures/ (R47). Three early cases (A2, A6, C1) ran exes at
+/system paths (/lib64/ld-linux-x86-64.so.2, /usr/bin/awk) and are therefore invisible
+to the daemon BY DESIGN — their EVID lines are notes, not pass/fail evidence. Every
+live verdict below uses copies inside the fixture folder.
+
+RE-TEST OF PASS-2 FINDINGS (required by the task)
+
+RT2-01 (ELF loader runs a blocked program): FIXED — with a residual gap (RT3-01).
+  The pass-2 fix (loader names as hosts, loader_target parsing) holds live:
+    EVID: A2b KILLED [RT2-01 retest: loader UNDER ITS OWN NAME, copied in scope]
+        (cp /lib64/ld-linux-x86-64.so.2 $FX/ld-linux-x86-64.so.2; run "$FX/game 300";
+         exe = $FX/ld-linux-x86-64.so.2, killed within one tick)
+    EVID: A2c KILLED [RT2-01 fix check: loader's own name with spaced value opt]
+        (--library-path <dir> <game>: loader_target skips the option and its value)
+    EVID: A3 KILLED [RT2-01 fix check: copied loader, plain args]
+        (renamed copy, no options: caught via host_hashes -> Generic parser)
+  The literal RT2-01 command (loader at /lib64/...) cannot be judged live under
+  dev-escape (outside the fixture scope); code-read: name -> HostKind::Loader
+  (matching.rs:236-273) -> loader_target (matching.rs:290) -> target = the program.
+  But see RT3-01: a renamed loader COPY with a value option is not caught.
+
+RT2-03 (a renamed interpreter copy runs a blocked script): FIXED — with residuals
+  (RT3-03, RT3-04). Live:
+    EVID: B2 KILLED [RT2-03 retest: renamed copied bash runs the blocked script]
+        (cp /bin/bash $FX/mybash before daemon start; mybash script.sh: killed —
+         the copy's sha256 is in the at-start host_hashes, so it is still a host)
+    EVID: B1 KILLED [control: dash-copy host runs the blocked script]
+  Residuals: a PATCHED copy of an interpreter is no longer a host (C2), an
+  interpreter not in the fixed sets never was one (C1b), and value-taking options
+  on listed hosts hide the script name (D1, D2). See RT3-03 and RT3-04.
+
+NEW FINDINGS
+
+RT3-01  HIGH  A renamed copy of the ELF loader with a value-taking option runs a
+  blocked program; the hash-recognized host parses its arguments as a generic shell.
+  Breaks: R2, R43 (the RT2-01 fix's completeness), R1 symmetric on the block side.
+  Steps (normal user; blocklist holds path+name+sha256 of $FX/game; block active):
+    1. cp /lib64/ld-linux-x86-64.so.2 /var/lib/lockdown-test/fixtures/rt3p/myld
+    2. myld --library-path FOLDER game 300        # spaced value option
+    3. or: myld --argv0 somename game 300
+  Evidence (live, fixture copies; process exe = .../rt3p/myld, IN the dev scope):
+    EVID: A4 ALIVE exe=.../rt3p/myld cmd=.../myld --library-path /var/lib/lockdown-test/... game 300
+    EVID: A5 ALIVE exe=.../rt3p/myld cmd=.../myld --argv0 somename ... game 300
+    Controls: A3 (copied loader, plain run) KILLED; A2c (original name + value opt)
+    KILLED; A7 shows this glibc's loader refuses the attached --library-path=<v> form
+    (rc=1, self-exit).
+  Cause: host_kind (matching.rs:214) recognises the copy only through its SHA-256
+  (engine.rs:101 hashes host paths once at start) and returns HostKind::Generic
+  (matching.rs:227), never HostKind::Loader. script_target then uses
+  option_free_target (matching.rs:377), which skips every '-'-leading argument and
+  takes the NEXT non-option argument: for "myld --library-path /tmp game 300" that
+  is "/tmp" — the option's VALUE, not the program. The entry matches neither the
+  path nor the name "tmp", and the game runs unseen for the whole block.
+  Fix: store (sha256 -> kind) pairs instead of a bare host_hashes list, so a hash
+  match returns the same host kind as the name would (Loader for loader files);
+  and/or apply the RT3-03 fix (test every non-option argument) which alone closes A4
+  and A5, because the program path is also present later in the command line.
+
+RT3-02  HIGH  Renaming or hard-linking a blocked script defeats the script rule:
+  the rule matches the target only by path or file name, never by its sha256.
+  Breaks: R2, R43 (block-side identity), and the R43 symmetry the direct-run rule
+  already has (block_entry_matches checks sha_eq at matching.rs:149).
+  Steps (blocklist entry script.sh = path+name+sha256; block active; dash copy named
+  $FX/host is the shebang host, in scope):
+    1. cp script.sh renamed.sh   (or: ln -f script.sh hard.lnk — same inode/sha)
+    2. host renamed.sh
+  Evidence (live):
+    EVID: B3 ALIVE exe=.../rt3p/host cmd=.../host .../renamed.sh [blocked script
+          RENAMED (identical bytes), same host]
+    EVID: B5 ALIVE exe=.../rt3p/host cmd=.../host .../hard.lnk [HARD LINK, same
+          inode+sha]
+    EVID: B4 ALIVE exe=.../rt3p/mybash cmd=.../mybash .../renamed2.sh
+    (background: B1 control — the same host running .../script.sh — is KILLED.)
+  Cause: script_entry_matches (matching.rs:312) compares the command line's target
+  only with path_eq or the file name (name_eq). The entry carries the script's
+  sha256 (the direct-run rule catches renamed byte-identical copies with it), but
+  the script path never reaches a hash comparison, so a rename — the very first
+  move in the threat model — escapes for scripts, though it is caught for binaries.
+  This is NOT the RT1-03 known limit: the bytes are unmodified (the hard link is the
+  same inode), so the stored sha256 still identifies the blocked app.
+  Fix: in script_entry_matches, hash the target file named on the command line when
+  the entry has a sha256, and match on the hash as well; with the RT3-03 fix (test
+  every non-option argument), a renamed or linked banned script is caught however
+  it is spelled on the command line.
+
+RT3-03  HIGH  An option whose value sits in the next argument hides a blocked
+  script from a LISTED host: script_target reads only the FIRST non-option argument.
+  Breaks: R2, R43 (the RT1-02 script rule), with zero preparation — the plain
+  system interpreter runs the blocked file.
+  Steps (blocklist entries script.py = path+name+sha256, script.sh likewise; block
+  active; $FX/mybash and $FX/mypython are byte copies of /bin/bash and
+  /usr/bin/python3 made BEFORE daemon start, so both are fully recognized hosts):
+    1. mypython -X importtime script.py     # -X takes its value in the next arg
+    2. mybash -o vi script.sh               # -o takes its value in the next arg
+  Evidence (live):
+    EVID: D2 ALIVE exe=.../rt3p/mypython cmd=.../mypython -X importtime .../script.py
+          (python printed its importtime banner; the script's marker fired, so the
+          blocked python script EXECUTED)
+    EVID: D1 ALIVE exe=.../rt3p/mybash cmd=.../mybash -o vi .../script.sh
+  Cause: option_free_target (matching.rs:377) skips '-'-arguments wholesale and
+  cannot tell an option from an option VALUE; for "-X importtime script.py" it
+  returns "importtime", which matches nothing, and the real script name sits later
+  in the command line unexamined. Same root as RT3-01 (a host that parses its
+  arguments as "first non-option"), here on the stock interpreter with no copy and
+  no rename.
+  Distinct from the RT2-02 known limit: nothing is piped or hidden; the blocked
+  file's path IS on the command line — the rule just reads the wrong argument.
+  Fix: for block entries, test EVERY non-option argument, not only the first, and
+  weight path and sha256 over name. Over-blocking stays acceptable on the block
+  side (a decoy value like "vi" hash-mismatches and its name rarely equals an
+  entry's), and the command line is user input that may only ever add blocking (R1).
+
+RT3-04  MEDIUM  Host recognition is a frozen snapshot: interpreters installed,
+  updated, patched, or simply not on the fixed lists are not hosts at all, so they
+  run blocked scripts unseen.
+  Breaks: the RT1-02/RT2-03 script rule; R2, R43 in that state.
+  Steps and evidence (live, copies inside the fixture, block on script.awk /
+  script.sh active):
+    a. Unlisted interpreter: awk/mawk (default on Debian, not in
+       SCRIPT_HOSTS_LINUX nor in engine.rs host_files). Copy it in scope:
+       cp /usr/bin/mawk $FX/myawk
+       EVID: C1b ALIVE exe=.../rt3p/myawk cmd=.../myawk -f .../script.awk [unlisted
+             interpreter copy runs the blocked script]
+       (Any interpreter appearing after daemon start behaves the same: host_files is
+       read once in Engine::new, engine.rs:101; a new name is unchecked by hash and
+       unknown to the name list. Byo copies the user downloads into $HOME land here
+       too.)
+    b. Patched host copy: one appended byte keeps dash runnable but changes its
+       sha256 outside the at-start set:
+       cp /bin/dash $FX/pysh; printf '\xff' >> $FX/pysh
+       EVID: C2 ALIVE exe=.../rt3p/pysh cmd=.../pysh .../script.sh [patched dash
+             copy runs the blocked script]
+       (B2 shows the UNPATCHED copy is killed — the byte is the whole difference.)
+  Cause: host_kind (matching.rs:214) tries the fixed name lists, then Windows PE
+  names, then equality with the at-start host_hashes list (engine.rs:1305). Nothing
+  re-hashes or re-scans for hosts later; system interpreters not in the eleven
+  SCRIPT_HOSTS_LINUX names or the hashed paths (awk, m4, lua, php, tclsh, busybox,
+  Rscript, emacs --script, ...) are simply outside the model.
+  Distinct from the piped-text known limit (RT2-02): here the script path IS on the
+  command line; only the host fails recognition. And distinct from the RT1-03
+  patched-copy limit: the blocked APP is byte-identical — only the interpreter
+  changed.
+   Fix: cheap and effective: keep (sha256 -> kind) pairs, refresh the host hashes
+  when a hash fails AND the cmdline names an entry path, and add the common missing
+  names (awk/mawk/gawk, busybox, m4, php, lua, tclsh, Rscript); document the rest
+  like RT2-02 (put the interpreter itself on the block list) so the known-limits
+  page covers byo interpreters too.
+WHAT HELD (one line each)
+
+  - Direct run of the blocked copy: killed within one tick (A1), every round.
+  - Copied loader, no options: caught through the at-start hash as a Generic host (A3).
+  - Loader under its own name (fixture copy), plain and with --library-path: killed
+    (A2b, A2c) — RT2-01's fix.
+  - Renamed unpatched interpreter copy running the blocked script: killed (B2) —
+    RT2-03's fix; control B1 also killed.
+  - Allowlist helper grouping in a user folder: stranger with the SAME sha256 as the
+    allowlisted main is still killed (E1); the allowlisted app itself is allowed (E2).
+    RT1-01's fix re-verified live.
+  - Ancestor-folder walk: a file under /var/lib/lockdown-test/fixtures is always
+    counted user-writable in the probe (the fixture root is user-owned), so every
+    allow match demanded the sha; the walk's owned-below sticky logic is pinned by
+    r43_writable_ancestor_counts (procs.rs:470-478) and read holds (linux
+    procs.rs:159-193; Windows are procs.rs process_writable/ancestor_writable with an
+    AccessCheck chain). The r43 direction fails closed.
+  - Symlink and hardlink launches of a blocked BINARY: /proc exe resolves to the
+    canonical path, so path/name/sha matching is unaffected (rt1 H; re-read of
+    one_process procs.rs:62 confirms; the hard LINK variant is a different story for
+    SCRIPTS only — RT3-02).
+  - Deleted-exe handling and the ctime/inode cache key: re-read, unchanged from the
+    pass-2 fixes (r02_deleted_exe_still_matched, r43_cache_rehashes_after_ctime_change).
+  - Debian trixie's glibc loader refuses the attached option form (--library-path=X):
+    the = parsing branch of loader_target (matching.rs:296-302) could not be live-
+    tested with a real loader; code-read says the attached form is parsed correctly.
+  - IPC re-read (socket.rs, server.rs): hello gate, 1 MiB line cap, idle/hello
+    windows, constant-time token compare unchanged; fill_boot_id (server.rs:112)
+    only ever makes UntilRestart STRICTER (a foreign boot id is overwritten with the
+    service's current one), never weaker; DevEscape is dev-build only. No new hole.
+  - UpdateList re-read with the new rounding: subset_of compares whole entries
+    (lock.rs:107), so dropping a stored sha/PE name from an in-use allow entry is
+    refused; list_in_use fail-closes with unknown time (lock.rs:94).
+  - Trusted time (deep re-read, chosen older area): engine keeps
+    anchor+monotonic+floor (engine.rs trusted_now, time.rs now), never the PC clock;
+    needs_time re-syncs after 10 minutes and after a >=30 s tick jump (sleep/resume);
+    combine() (time.rs:53) demands >= 3 survivors AND at least one NTP and one HTTPS
+    sample; a LAN attacker who fakes every NTP answer still fails the HTTPS half
+    without a trusted certificate for the pinned sites, and with all sources dropped
+    the state fail-closes to now_unknown_enforcing with the last-trusted floor — no
+    early end possible for a normal user. All pinned by the r24/r25/r26/r27/r52
+    engine tests and r23 timesrc tests; no live MITM was staged (same reason as rt1).
+  - Systemd Restart=always re-arm and the Windows service DACLs: unchanged, seen in
+    pass 1-2 pinned tests.
+  - Unlisted-host outlook on Windows: PowerShell/cmd/wscript stay patchable the same
+    way (a copied patched cscript.exe keeps SCRIPT_HOSTS blindness on Windows too —
+    the by-name and at-start-by-SYSTEM32-path model has the same frozen-at-start
+    weakness; not run on the laptop per the task).
+
+WINDOWS NOTES (code-read only)
+  - Windows procs.rs hashes every NEW process of a user-writable exe (creation-time
+    salt) — the RT1-04 class is closed there; no equivalent of the loader problem
+    exists (no exec-into-image trick), and host_hashes suffers the same
+    frozen-at-start staleness as Linux (RT3-04's Windows half).
+  - is_frame_host_name/ApplicationFrameHost child-pid logic is unchanged; no new.
+
+VERDICT NOTES
+  - A pass is clean when it finds no high and no medium. This pass found three high
+    (RT3-01, RT3-02, RT3-03) and one medium (RT3-04).
+
+NOT CLEAN

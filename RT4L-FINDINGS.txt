@@ -1,0 +1,81 @@
+Lockdown red-team pass 4 - worker rt4l (GLM), Linux, live evidence on instabox2
+Branch rt4l-redteam. Five probe rounds redteam/rt4lredteam.sh + rt4lround2-5.sh (all
+committed on the branch: fd7c514, e41de82, a6b2726). No product code changed.
+TASK.txt, RT1/RT2/RT3-FINDINGS.txt, RT2-PROBE.sh, RT3-PROBE.sh left uncommitted.
+
+RE-TESTS OF PASS-3 (with RTF5 live, blocks enforcing)
+  RT3-01 (renamed loader + value option hides the program): FIXED.
+    A4 KILLED [copied loader with --library-path value opt]
+    A5 KILLED [copied loader with --argv0 value opt]
+    A2b KILLED [loader UNDER ITS OWN NAME, copied in scope]
+    A7 held: this glibc refuses the attached --library-path=<v> form (rc=1, self-exit).
+  RT3-02 (renamed / hard-linked blocked script): FIXED through the RTF5 sha channel.
+    B3 KILLED [renamed byte-identical script, byte-identical host]
+    B5 KILLED [HARD LINK of the blocked script (same inode+sha)]
+  RT3-03 (option value hides the script): FIXED.
+    D1 KILLED [bash -o <value> then blocked script]
+    D2 KILLED [python -X <value> then blocked script]
+  RT3-04 (frozen host snapshot): FIXED for the file-named form.
+    C2 KILLED [patched dash copy runs the blocked script]
+    C1b: awk case = probe flaw in round 1 (rc=0 without a marker); redone in
+    rounds 3-5 with a BEGIN proof file: X3 KILLED [awk copy runs blocked awk script],
+    Z1-Z3 confirm the class. The unlisted-interpreter-by-name half of RT3-04 remains
+    a real gap one level up, see RT4L-04.
+
+NEW FINDINGS (pass 4)
+  RT4L-01  MEDIUM  The RTF5 arg-file hash is capped at 32 MiB: a renamed
+    byte-identical copy of a blocked script over 32 MiB keeps sha256: None, so
+    path/name/sha all fail to match and the script runs.
+    Breaks: R2, R43 (the RTF5 rule's completeness). Steps (blocks live, confirmed
+    three times: N2, X7, Y4): blocklist entry big.py = path+name+sha of a 34.75 MiB
+    python script; cp big.py stolen.py; run "python3 stolen.py" (markered, 300 s).
+    Evidence: "EVID: X2 ran-marker / Y4 ran-marker PRESENT" with the process ALIVE
+    and no kill; the pair with the .l2 small control (B3) killed proves the cap is
+    the only difference.
+    Fix: hash arg files without the 32 MiB cap (or fail closed: treat a >32 MiB
+    named file with no hash as a match when the entry has a sha256).
+
+  RT4L-02  MEDIUM  The interpreter can be pointed at the blocked file through an
+    environment variable, so the file's path never lands on any command line and
+    every command-line rule is blind to the run. Confirmed twice with blocks live:
+    X2 (BASH_ENV carries the blocked path; the sourced blocked script executed,
+    marker present, no kill) and Y3 (PYTHONSTARTUP with -i, same).
+    Breaks: R2 (a block just fails open for this form). Same class as the RT2-02
+    piped-script-text known limit, reached by env indirection instead of a pipe.
+    Fix: reach into /proc/<pid>/environ (as root the daemon can read it) and match
+    absolute paths there against block entries; document the class next to RT2-02.
+
+WHAT HELD (one line each)
+  - Direct run of the blocked copy: killed within one tick, every round.
+  - Renamed byte-identical small copy: killed through the sha channel (B3/X5/renamed.sh).
+  - Hard link of the blocked script: killed (B5).
+  - The copied loader with spaced or attached value options: killed or self-refused
+    (A4/A5/A7).
+  - Option decoys before the script on listed hosts: killed (D1/D2).
+  - Shebang re-exec of a blocked script as a later positional: killed (Y2, Z2).
+  - Relative arg resolved through /proc/<pid>/cwd: killed (Y5 positive control).
+  - Long-arg bury of a blocked BINARY at the last positional: killed (Z1 - the kill
+    comes from the path/sha channels, not the window; the arg window alone never
+    saves anything that execs).
+  - Named arg files beyond the 16-arg window (editors): demoted, see RT4L-04.
+  - Allow side RT1-11: fail closed live: the unmodified allowlisted app spared (E1),
+    the in-place modified one killed (E2) under an enforcing allowlist.
+
+  RT4L-04  LOW  MAX_ARG_ARGS=16 / MAX_ARG_FILES=8 means a process that names the
+    blocked file as the 17th+ argument or the 9th+ distinct file is not collected,
+    so the "named anywhere on the command line" promise is only as strong as the
+    caps. No execution bypass was staged (the running exe is always caught through
+    its own path or sha first), so this is hardening: raise the caps or scan all
+    arguments for matching paths and hash-on-demand.
+
+WINDOWS NOTES (code-read only)
+  - Windows procs.rs hashes every NEW process of a user-writable exe (creation-time
+    salt): closed there; no loader equivalent; the frozen host-hash set suffers the
+    same at-start staleness as Linux (RT3-04's Windows half). is_frame_host_name
+    child-pid logic unchanged; no new findings.
+
+VERDICT NOTES
+  - A pass is clean when it finds no high and no medium finding. This pass found
+    two medium (RT4L-01, RT4L-02) and one low (RT4L-04) - see above.
+
+VERDICT: NOT CLEAN

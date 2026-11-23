@@ -1,0 +1,112 @@
+Lockdown red-team pass 2 — worker rt2 (GLM)
+Branch rt2-redteam; Linux findings run live on an InstaBox VM through scripts/vm-run.sh
+(dev-escape daemon as a child, fixtures under /var/lib/lockdown-test/fixtures/). Windows
+findings are code-read only per the task. Evidence lines marked EVID come from
+redteam/rt2probe.sh (committed on the branch).
+
+RE-TEST OF PASS-1 HIGH AND MEDIUM FINDINGS
+  RT1-01 (helpers in a user-owned folder allow anything): FIXED in code.
+    matching.rs helper_matches now returns false when the helper file itself is
+    user-writable (p.file_user_writable), and Linux procs.rs computes that flag from the
+    file uid/gid and write bits plus the parent folder. A user-owned helper can no longer
+    group onto an allowlist entry.
+  RT1-02 (shebang-script app is unenforceable): STILL OPEN, narrowed.
+    The new script-target rule catches the DIRECT invocation (the kernel reports the
+    interpreter as /proc exe and argv[1] names the script; block_entry_matches ->
+    script_entry_matches fires - G/H below show the remaining gap). The wrapped run
+    (bash -c "$(cat script)" or bash < script) still hides the script path on the
+    cmdline: the first non-option argument is the command STRING, not the script path,
+    so block matching sees nothing. Live: G/H markers written while the block ran.
+  RT1-03 (one-byte patched copy escapes the blocklist on Linux): STILL OPEN
+    (documented as a known limit in DECISIONS.md 19 Nov; allow lists are the strong
+    mode). Not re-tested live this pass.
+  RT1-04 (stale SHA cache): FIXED. The cache key now has ctime and inode
+    (procs.rs ShaKey), so the in-place edit with a restored mtime re-hashes; the
+    Regression test r43_cache_rehashes_after_ctime_change pins it.
+  RT1-05 (any local user is the UI): STILL OPEN by design. socket.rs SOCKET_MODE is
+    still 0o666 and TOKEN_MODE 0o644; peer_uid is fetched only for the log line. Documented
+    19 Nov as "built for one-person computers". Every local user can read the token and
+    drive the UI surface.
+  RT1-06 (deleted-exe path): FIXED. one_process strips " (deleted)" and hashes from
+    /proc/<pid>/exe (test r02_deleted_exe_still_matched).
+  RT1-07 (16-client cap starving the pipe): FIXED (mitigated). The hello window (5 s)
+    and the idle window (30 s) close a silent client, so the slots are shed.
+  RT1-08 (RestartApp judges a fake ProcessInfo): STILL OPEN (low; UX-confusing, fails
+    closed).
+  RT1-09 (HKLM BootId read is admin-soft): STILL OPEN (low), UNCHANGED.
+  RT1-10 (name-based task-manager block on Linux): STILL OPEN (low). The name
+    lists in exempt.rs are unchanged: renamed kill tools and shell builtins stay outside
+    coverage, as reported in pass 1.
+
+NEW FINDINGS THIS PASS
+
+RT2-01  HIGH  Running a blocked app through the ELF loader dodges every matcher on Linux.
+  Breaks: R43 (app matching), R2 (blocklist).
+  Steps (as the normal user, blocklist entry = the blocked app's exact path/sha, the
+  block active):
+
+    /lib64/ld-linux-x86-64.so.2 /var/lib/lockdown-test/fixtures/rt2p/game 300
+
+  Evidence (live): the process survives the whole tick chain; /proc exe =
+  /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 (EVID: B lines in rt2probe.sh). Neither
+  the path, the sha (both sides hash the loader), the file name, nor the PE pair matches
+  the entry, so the game's bytes run unseen. A normal dynamic program is exec'd as itself
+  (the loader only maps in), so /proc exe is the loader only in this deliberate form;
+  Windows has no way to exec one image as another, so this finding is Linux-only.
+  Fix: add the GNU loader names ("ld-linux-x86-64.so.2", "ld-musl-x86_64.so.1", "ld.so")
+  to the script-host list so script_target reads argv[1] and matches the entry.
+
+RT2-02  HIGH  Wrapping a blocked script in the host's own argument defeats the
+  block-side script rule.
+  Breaks: R2, R43 (the block side reads only the cmdline's first non-option argument;
+  "-c" content strings land as the FLAT text, never as a path).
+  Steps:
+    1. Block the script file (path, name, sha256 all stored).
+    2. bash -c "$(cat blocked.sh)"        # content goes in as one argument string
+       or: bash < blocked.sh              # the script text arrives on stdin
+  Evidence (live): the marker file was written by both wraps while the block ran
+  (EVID: G, EVID: H in rt2probe.sh). No cmdline argument names the script file path, so
+  path and name matchers stay blind.
+  Fix: the command line cannot name the script in these forms, so matching stays blind;
+  the honest fix is the user guide (block the interpreter itself, never only the script
+  file) plus the known-limit line in DECISIONS.md; a full close needs content tracking,
+  out of scope for v1.
+
+RT2-03  MEDIUM  A renamed copy of an interpreter defeats the host-name test.
+  Breaks: R2 (blocklist), the RT1-02 fix's decision.
+  Steps: cp /bin/dash ~/mydash; ~/mydash blocked.sh - the process file name ("mydash")
+  is not on the host list, so is_script_host("mydash") is false, script_target returns
+  None, and the script runs (EVID: F2 in rt2probe.sh: "renamed host runs blocked script:
+  alive"; marker written: yes).
+  Fix: identify script hosts by content too: hash the known host binaries (bash, dash,
+  sh, python*, node, perl, pwsh) once at start (the chrome_hashes pattern) and treat a
+  running exe whose hash equals a known host's hash as a script host, whatever its name.
+
+RT2-04  MEDIUM  A process that lives less than one tick (500 ms) is never enforced.
+  Breaks: R2 in spirit (a blocked app completes its work).
+  Steps: run a blocked app with a runtime under the tick, e.g. sleep 0.2 against a 500 ms
+  tick: the process exits before any snapshot sees it. Live rounds agree: 2 of 5 short
+  runs were killed, 3 completed their work while the block was active (EVID: I).
+  This is the poll model's floor: a full close needs an exec hook (bpf/audit) or a much
+  shorter tick; neither is in spec. Proposed fix: document the limit (a process shorter
+  than one tick always completes) and keep the 500 ms tick; optionally second the kill
+  sweep at the tick midpoint.
+
+WHAT HELD (one line each)
+  - Direct run of a blocklisted binary: killed within one tick, 208-877 ms over three
+    rounds (EVID: A); the dev-escape scope grants the fixture-only R47 limit in kind.
+  - The shebang's direct host kill rides on the interpreter name at the core
+    (r02_blocked_script_via_host_is_blocked): the rename and the stdin wrap (RT2-02,
+    RT2-03) slip it; the out-of-VM live check is moot on a dev-escape build by means of
+    R47, since the engine may only touch processes under the fixture folder.
+  - Change requests without hello, forged token, 2 MiB line: refused, connection closed.
+  - StartNow without a trusted anchor: refused (R26: invalid: trusted time unknown).
+  - UpdateList stricter-only accepted, loosening refused (R20 unchanged).
+  - Boot-id fill in server.rs: the client cannot send a foreign boot id for
+    EndRule::UntilRestart (the r08 test pins it: the fill happens in apply_change).
+  - PC-clock changes: the engine still reads only anchor + monotonic (engine.rs
+    trusted_now; the last-trusted floor holds).
+  - The tick panic path exits the process; systemd Restart=always re-arms (R36).
+
+VERDICT: the pass is NOT clean - RT2-01..RT2-03 are HIGH/MEDIUM and need fixes; the
+remaining items are known limits already recorded in docs/DECISIONS.md.

@@ -1,0 +1,366 @@
+Lockdown red-team pass 6 — worker rt6w (Windows focus, code read)
+Branch rt6w-redteam (worktree .wt/rt6w at commit 6e1ca0d, the rtf8 merge).
+Attacker = the normal desktop user who set the block. No attacks ran on the laptop; no
+attacks ran anywhere: this pass is a pure Windows code read, per the task. No product code
+changed, nothing committed, nothing merged. Report written to /tmp/rt6w-findings.txt as
+finding/notes landed.
+
+PART 1 — RE-CHECK OF THE PASS-4/5 FIXES AND RTF8 (fixed or still open, file:line)
+
+RT4W-01 (path inside one compound argument never extracted) — FIXED.
+  crates/lockdown-service/src/platform/windows/procs.rs:1439-1461 arg_candidates() now
+  emits the whole argument AND every piece split on whitespace and the shell characters
+  ('" ; & | ( ) < > , ` at procs.rs:81); procs.rs:493-566 scan_arg_paths() feeds every
+  piece through the same option/bare-word gate. Pinned by the unit tests
+  rtf7_arg_candidates_split_a_compound_argument (procs.rs:1805-1835) and
+  rtf7_arg_file_found_inside_one_compound_argument (procs.rs:1837-1904), which run a real
+  cmd /c compound and find the blocked file in arg_files with its SHA.
+
+RT4W-02 (hard 16-argument window pushes a named file out) — FIXED for the window itself.
+  procs.rs:72 MAX_ARG_ARGS is 1024 (a scan bound, not a positional window:
+  cmdline.skip(1).take(1024) at procs.rs:505), so 12 (or 60) filler words no longer push
+  a named file out of the scan. See RT6W-02 below: the FILE cap (first-come, 64) is the
+  remaining window of the same shape.
+
+RT4W-03 (UI text-field entries stored no SHA-256 and no PE names) — FIXED.
+  crates/lockdown-ui/src/vm.rs:699-714 add_exe_path() now builds the entry with
+  lockdown_client::app_entry(); crates/lockdown-client/src/lib.rs:232-254 app_entry()
+  fills file name, SHA-256, size (RTF8) and, on Windows, the PE OriginalFilename and
+  ProductName (lib.rs:258-334). A file the helper cannot read adds nothing and says why
+  (vm.rs:705-712), so a sha-less entry no longer enters a list through the normal flow.
+  Residual, see RT6W-03: the import and the Chrome-allow flows still carry identity-less
+  entries.
+
+RTF8 part 1 (the size gate, RT4L-01) — FIXED.
+  procs.rs:69-79: a named file is hashed when its size is one of the enforcing block
+  entries' recorded sizes, with no size cap; only files of an entry that has no recorded
+  size keep the old 32 MiB cap (MAX_ARG_HASH_BYTES). The gate lives in
+  arg_files_from_cmdline (procs.rs:419-433) and the sizes come from the enforcing
+  blocklists in engine.rs:411-447 arg_hash_sizes() fed by set_arg_files
+  (procs.rs:571-580). Equals-sized copies are hashed whatever their length.
+
+RTF8 part 2 (command-line retries, L1) — FIXED (bounded retries).
+  procs.rs:87 CMDLINE_FAIL_TRIES = 3 and procs.rs:332-366 cached_cmdline(): an empty read
+  is retried on the next two snapshots and only the third empty read is cached, so a
+  process whose command line is not readable yet is seen within one tick, and a never-
+  readable one costs three attempts, not one per snapshot for its whole life.
+
+RTF8 part 3 (the PEB environment read, RT4L-02) — FIXED.
+  procs.rs:1263-1314 read_env_args() walks the process's environment block and takes the
+  watched variables BASH_ENV, ENV, PYTHONSTARTUP, PYTHONPATH, NODE_OPTIONS, PERL5OPT,
+  PERL5LIB, RUBYOPT, RUBYLIB (procs.rs:96-105), splitting path lists on ';'
+  (procs.rs:109-119); the values ride into the candidate scan as extra arguments
+  (procs.rs:509). The block itself is read at the documented offsets:
+  RTL_USER_PROCESS_PARAMETERS.Environment at params+0x80 (procs.rs:1346-1354) and
+  EnvironmentSize at params+0x3F0 (procs.rs:1358-1370), capped at 16 MiB
+  (ENV_READ_MAX_BYTES, procs.rs:122). The x64-only layout is pinned at compile time by
+  the const assert at procs.rs:118. Pinned by rtf8_env_var_value_names_arg_file
+  (procs.rs:1906-1963).
+
+RT5W-01 (service ImagePath accepted from a user-writable folder) — FIXED.
+  crates/lockdown-service/src/platform/windows/install.rs:119-130 install() now refuses
+  any placement outside Program Files before anything is created ("Lockdown must run from
+  a folder only administrators can change", exit code 2); in_program_files() at
+  install.rs:83-96 compares with a pushed separator, so "C:\Program FilesX" never passes.
+  dev-escape builds skip the check (install.rs:121), which is correct for the fixture
+  test scope (R47).
+
+ALREADY-FIXED LOWS THIS PASS CONFIRMS STILL IN PLACE
+  RT5W-02 (extra pipe instances): pipe.rs:76 SDDL_UI_PIPE gives authenticated users only
+  0x12019b (data + attributes, no FILE_CREATE_PIPE_INSTANCE 0x4), and the client opens
+  with exactly FILE_GENERIC_READ|FILE_WRITE_DATA|FILE_WRITE_ATTRIBUTES (client/src/lib.rs:
+  78-92), so an unelevated user can no longer add instances.
+  RT5W-06 (chrome_is_allowed ignored the stored sha): chrome.rs:26-41 now requires the
+  sha for a user-writable allowed path, fail closed.
+  RT5W-07 (per-user Chrome invisible under SYSTEM) and RT5W-03 (no caller-user check),
+  RT5W-04 (watchdog prefix), RT5W-05, RT5W-08: unchanged in code (checked, see held list).
+
+==================================================================== 
+PART 2 — PASS-6 FINDINGS (Windows)
+
+RT6W-01  HIGH  A normal user can strip the process DACL of a running blocked app, and
+Lockdown then matches it every tick but can never open it to terminate it: the block
+fails open for that app (for the whole block). No privilege path is used in the code.
+  Breaks: R2 (a checked app is blocked), R12 (close stops the process). "Protected
+  processes the service cannot open" (my focus) reached through a normal-user right.
+  Steps (all un-elevated; blocklist entry = C:\Users\me\game.exe with name+sha; a block
+  is active; settings.action = Close — the default):
+    1. Start game.exe. (Or, to beat the 500 ms tick race with zero retries: start it
+       SUSPENDED from a tiny launcher, strip the DACL while suspended, resume.)
+    2. From any allowed console (PowerShell is not blocked):
+       Add-Type the Win32 calls and run, once, against the game's pid:
+         OpenProcess(PROCESS_WRITE_DAC /*0x00040000*/ | PROCESS_QUERY_LIMITED_INFORMATION,
+                     false, pid)   // succeeds: the user created the process, the owner
+                                   // implicit right grants WRITE_DAC on their own exes
+         SetKernelObjectSecurity(h, DACL_SECURITY_INFORMATION,
+                     <security descriptor with SE_DACL_PRESENT and ZERO aces>)
+    3. From now on the service's OpenProcess(PROCESS_TERMINATE) returns ACCESS_DENIED
+       (an empty DACL denies everyone; SYSTEM has no bypass, and Lockdown never enables
+       SeDebugPrivilege, which the SYSTEM token carries). The app runs to the block end.
+  Evidence (code read):
+    - Termination is only OpenProcess(PROCESS_TERMINATE) + TerminateProcess —
+      crates/lockdown-service/src/platform/windows/procs.rs:691-703; false return ignored.
+    - The engine re-runs the same kill every 500 ms and never escalates or logs a
+      compensating action: crates/lockdown-service/src/engine.rs:262-264 (and 257-261 for
+      the minimize path, same TerminateProcess fallback).
+    - No AdjustTokenPrivileges/SeDebugPrivilege anywhere in the enforcing path: the only
+      enable_privilege() in the codebase is the uninstaller's SeTakeOwnershipPrivilege
+      (windows/install.rs:632-719). An empty-DACL process therefore defeats the SYSTEM
+      service without any elevation (OS contract: an empty DACL denies everyone; the
+      creator's implicit owner right is READ_CONTROL|WRITE_DAC only).
+    - Matching keeps firing (Toolhelp gives szExeFile with no handle), so the verdict is
+      Block on every tick while the kill never succeeds — matched but unkillable.
+  Fix: in the service start path, enable SeDebugPrivilege on the service token once
+  (AdjustTokenPrivileges + LookupPrivilegeValueW, the same enable_privilege() the
+  uninstaller already has) and open processes through it; optionally log repeated kill
+  failures. SeDebugPrivilege beats the DACL strip for any process the user can create;
+  true PPL-signed processes stay out of reach (out of scope, no user path today).
+
+RT6W-02  HIGH  RT4W-02 is still open in a stronger form: the arg-file scan keeps
+first-come resource bounds — 64 resolved files (MAX_ARG_FILES, procs.rs:75, break at
+procs.rs:555-558), 4096 candidate pieces counted BEFORE the option/bare-word skip
+(procs.rs:513-527), and a positional take(1024) at procs.rs:505 — and cheap filler
+words or filler files named before the blocked file push it out of arg_files. The
+RT4W-02 fix (MAX_ARG_ARGS raised to 1024, the file cap to 64) narrowed the cost but
+left every bound
+exhaustible from the front of the command line.
+  Breaks: R2 via the RTF5/RTF8 rule (docs/DECISIONS.md pass 3/RTF8: "the service
+  resolves the files its command line names ... A block entry matches such a file by
+  path, by name or by SHA-256"); RT4W-02's fix claim.
+  Steps (normal user; blocklist entry = C:\Users\me\game.ps1 with name+sha256; block
+  active; PowerShell 5 or 7):
+    1. At a console:  powershell -Command "a0;a1;a2;...;a4095;& 'C:\Users\me\game.ps1'"
+       (4096 filler words, about 20 KB — still under CreateProcess's 32.7 KB line cap;
+       undefined-command errors are non-terminating and PowerShell runs on; the last
+       statement calls the blocked script IN-PROCESS, so no other process ever names
+       it and the path sits at candidate 4098, at least 2 past the 4096 budget).
+    2. The game script runs for as long as it wants.
+  Variant with 64 REAL files (for a host that rejects unknown commands): pre-create
+  f1.txt..f64.txt and put 64 no-op statements naming them before the call; the per-
+  process file cap breaks at 64 and the script is never examined.
+  Evidence (code read):
+    - procs.rs:513-527: `read` counts EVERY candidate piece (whole argument, split
+      pieces, filler words, option values), and the `read >= MAX_ARG_CANDIDATES` break
+      runs BEFORE the separator/dot pre-filter — a bare word consumes budget and is then
+      skipped, but the budget is already spent. Candidate 4098 (the blocked path, after
+      the whole-argument and '&' pieces) never reaches fs::metadata; scan_arg_paths
+      returns before it.
+    - procs.rs:555-558: `if out.len() >= MAX_ARG_FILES { break 'args; }` — the 65th
+      EXISTING file ends the scan of the whole process, first-come.
+    - procs.rs:505: `.take(MAX_ARG_ARGS)` — argv[1025] and later are never read at all.
+    - The script rule sees the wrong target: powershell_target (matching.rs:382-391)
+      returns the WHOLE -Command string (it does not start with '-'),
+      script_entry_matches (matching.rs:329-339) compares the whole string by path and
+      by file name — "game.ps1'" with the quote included by file_name_of
+      (matching.rs:182) never equals "game.ps1" — and nothing else is a candidate.
+    - Net: allow (policy.rs decide step 5/6 see nothing), the blocked script executes
+      inside powershell.exe under an active blocklist.
+  Fix: make the cheap checks free — move the option/bare-word pre-filter and a metadata
+  ("exists and is a file") step BEFORE the candidate budget increment, drop the 64-file
+  cap, and let the RTF8 size gate be the only hashing bound; the 4096/64/1024 knobs then
+  bound real work (stat and hash), not position. Starvation then needs thousands of real
+  files (visible prep) instead of 20 KB of free text.
+
+RT6W-03  MEDIUM  Identity-less list entries can still enter a blocklist, so the renamed/
+copied/ADS/8.3 copy of a listed app escapes every hash lane: import_from() deserializes
+the whole AppList from a list file verbatim (vm.rs:716-747) into Change::CreateList, and
+the lock validates nothing about entries (lock.rs:161-174 — only the list name and the
+id). Hand-composed entries can carry sha256: null, size: null, or PE names dropped (the
+serde defaults make every field optional, model.rs:22-40). A sha-carrying entry with a
+WRONG size has the same effect: the size gate (procs.rs:425-433) hashes a named file
+only when its size equals the recorded one, so a mismatched recorded size disables the
+hash lane for any copy. RT4W-03 fixed the UI text-field flow only (vm.rs:699-714); the
+import flow (R5, a documented share format) and the create flow still accept the exact
+shape RT4W-03 outlaws.
+  Breaks: R43's storage contract ("An app entry stores the exe path, the file name, and
+  on Windows the PE OriginalFilename and ProductName, and a SHA-256"), and so the RT3-02
+  fix ("a renamed or linked copy keeps its hash") — a block weakens or fails open.
+  Steps (normal user, no admin):
+    1. Export a blocklist (or copy any list file), edit the JSON so game.exe's entry has
+       "sha256": null (or a size that does not match the real file), keep path+name.
+    2. Import it in the UI (R5; allowed any time — CreateList is not gated by the lock,
+       lock.rs:161-174, and a new list cannot weaken an ACTIVE list by itself).
+    3. Start a StartNow block on that list (1 minute in the UI, or the 5-minute test cap
+       in a dev build).
+    4. copy C:\Users\me\game.exe → C:\Users\me\game2.exe and run game2.exe; or run
+       cmd /c C:\Users\me\game2.bat for a byte-identical renamed script. The path lane
+       is gone (renamed), the name lane is gone, the sha lane is gone (null or size-
+       gated away), the PE lane is gone (null) — the copy runs the whole block; the
+       original path/name still die (so the block looks live).
+  Evidence (code read): vm.rs:716-747 (import_from: serde_json::from_value::<AppList>
+  with no per-entry check); lock.rs:161-174 (CreateList: only name/id checks, no
+  locked/cleanliness gate); model.rs:22-40 (all AppEntry identity fields are
+  Option with serde defaults); procs.rs:419-433 (the size gate drops the hash lane when
+  the recorded size differs); block_entry_matches (matching.rs:140-179) — every identity
+  lane needs both sides Some.
+  Fix: validate entries at apply (lock.rs): a blocklist entry added by CreateList/
+  UpdateList must carry sha256 AND a recorded size equal to the file at the entry path
+  (or be refused), and the allow side already fails closed the same way; one shared
+  validator covers import, create and Chrome-allow (see RT6W-07).
+
+RT6W-04  MEDIUM  R30's helper rule is implemented for allowlists only; a blocklist
+entry has no helper grouping at all, so the named exe dies and the app's OTHER processes
+in the same install folder keep running the whole block (multi-process apps: games with
+a shipping exe under a launcher name, Electron-style apps, Steam-family apps).
+  Breaks: R30 read as enforced ("Lockdown treats helper processes as the same app as the
+  parent when they share the install path") together with R2; the pinned test
+  r30_multiprocess_and_no_window only exercises allow_entry_matches
+  (crates/lockdown-core/tests/matching.rs:803-820).
+  Steps (normal user; blocklist entry = C:\Program Files\Game\game.exe — path+name+sha;
+  block active):
+    1. Start the game normally. game.exe starts Game\bin\game-win64-shipping.exe (a
+       different name, different sha, same folder) and exits or is killed at the tick.
+    2. The shipping exe is never matched: block_entry_matches has no helper branch —
+       every lane (path, sha, PE pair, name, arg files, script target) is per-exact-exe.
+    3. The game keeps running for the block inside its helper process.
+  Evidence (code read):
+    - matching.rs:112-131: helper_matches is called ONLY from allow_entry_matches (the
+      call is matching.rs:126);
+    - matching.rs:140-179: block_entry_matches — no helper call anywhere in it;
+    - grep: helper_matches has exactly one caller in the tree.
+  Fix: in block_entry_matches, add the same folder grouping — any process whose folder
+  equals or sits under the entry's folder, when that folder is not shared AND the helper
+  file is not user-writable, is blocked too; over-blocking is the safe direction on the
+  block side and mirrors the allow-side rule 1:1.
+
+RT6W-05  LOW  The WOW64 half of the RTF8/RTF5 PEB reads is documented as x64-only but
+never tested for 32-bit processes: read_process_cwd (procs.rs:1193-1260) and
+read_env_block (procs.rs:1316-1408) use the x64 offsets (params 0x20, DosPath 0x38,
+Environment 0x80, EnvironmentSize 0x3F0) pinned by the compile-time assert at
+procs.rs:118. For a 32-bit child (SysWOW64\python.exe, 32-bit powershell.exe) the shape
+of the 64-bit PEB's ProcessParameters is not settled; if it still points at a
+64-bit-shaped block (my best reading: it does — the 64-bit loader builds it) the reads
+hold; if it points at a 32-bit-shaped block, every relative candidate and every watched
+environment value of a 32-bit interpreter is silently dropped (read None / garbage).
+Both fail closed per-process, so the state is "blind", not "wrong" — but a 32-bit
+interpreter would then dodge the RT4L-02 env rule with an ABSOLUTE path in PYTHONSTARTUP
+while 64-bit interpreters are caught.
+  Evidence: the offsets carry no per-bitness branch; the only PEB test runs a 64-bit
+  cmd.exe child (procs.rs:1747-1803 rtf5_arg_file_resolves_from_peb_cwd); there is no
+  SysWOW64 test anywhere in the tree. Not verified on a machine (Windows code read only).
+  Fix: one laptop test: drive read_env_args/arg_files against a SysWOW64\python.exe
+  child with PYTHONSTARTUP set to an absolute path and assert the arg file appears; if
+  it does not, read the 32-bit shadow PEB (PEB64 read → the WOW64 PEB pointer) with
+  32-bit offsets, or document "block the 32-bit interpreter itself".
+
+RT6W-06  LOW  R12's Minimize mode can never fire from the service: the snapshot's
+window pass runs in the service's own window station (session 0), where EnumWindows
+never enumerates a user session's windows (snapshot pass 3 at procs.rs:647-686,
+collect_top_windows at procs.rs:1133-1155), so has_window is false for every
+user-session process and plan() always yields Kill (enforce.rs:14-28).
+
+The minimize choice is silently a Kill — over-blocking (fail closed), and dead code for the feature.
+  Evidence: the service runs in session 0 (service.rs ServiceMain; EnumWindows docs:
+  enumerates windows of the calling thread's desktop only), and nothing re-checks
+  windows from the console session. The unit tests pass has_window only in fakes.
+  Fix: fetch top-level windows with EnumDesktopWindows on the WinSta0\Default of the
+  console session (or WinStaOpen + EnumWindows from within the session's desktop), or
+  document that Minimize acts as Close in v1.
+
+RT6W-07  LOW  add_chrome() still mints its AppEntry with original_filename: None,
+product_name: None, sha256: None, size: None (vm.rs:598-618) while the RT5W-06 fix made
+chrome_is_allowed() REJECT a user-writable allowed path whose stored sha is missing
+(chrome.rs:30-39). A user-writable (portable or per-user) Chrome added from the settings
+window can therefore never be allowed: the R28 "add that exact install" flow silently
+never takes effect — a fail-closed functional bug, no escape.
+  Steps: settings window → add portable C:\Users\me\chrome-portable\chrome.exe while no
+  block runs (passes AddChrome/AllowChrome) → start any block with the chrome-default
+  rule on → chrome.exe still blocked at every tick (sha lane returns false).
+  Evidence: vm.rs:608-616 (the entry is built inline without the client helper that
+  add_exe_path uses); chrome.rs:30-39 (!p.file_user_writable || sha_eq(...)); the same
+  lock.rs AllowChrome path accepts the hash-less entry (it compares paths only,
+  lock.rs:288-302).
+  Fix: build the AllowChrome entry with lockdown_client::app_entry(), like add_exe_path
+  already does.
+
+====================================================================
+PART 3 — WHAT HELD (one line each)
+
+  - Direct run of a blocked exe/script at its listed path, including cmd /c and
+    powershell -File spellings: path/name lanes catch it (matching.rs:140-179).
+  - Renamed/copied/hard-linked/junctioned/subst'd byte-identical copies of a listed EXE:
+    SHA-256 lane (file_names hashes whatever the path resolves to, procs.rs:210-259).
+  - 8.3 short-name and ADS-stream spellings of the blocked file named on a command line:
+    fs::metadata/hashes resolve through both, sha lane catches them (procs.rs:402-436).
+  - Case differences, forward slashes and \?\-spelled paths: norm_windows and
+    eq_ignore_ascii_case compare both sides (matching.rs:8-19); the \?\ form still
+    opens and hashes the same file.
+  - Unicode-lookalike renames (Cyrillic dot-games, U+0130-class letters): path/name
+    lanes miss, the SHA-256 lane still catches the copy (procs.rs file_names + sha_eq).
+  - PowerShell -Command "& 'C:\x\game.ps1'" and cmd /c "C:\x\game.bat & rem" compound
+    arguments: the RT4W-01 split fix extracts the path (procs.rs:1439-1461; pinned by
+    rtf7_arg_candidates_split_a_compound_argument and the live-child test).
+  - Value options carrying the script (-X <v>, -o <v>, loader --library-path): arg-file
+    scan reads every argument, not only the first non-option one (procs.rs:493-566).
+  - Filler WORDS up to 1024 arguments: MAX_ARG_ARGS scan bound (procs.rs:72, 505) — beyond
+    that see RT6W-02 (bounded-but-exhaustible bounds remain).
+  - The arg-file stale-hash known limit (same size, restored mtime keeps the old hash):
+    unchanged and documented (DECISIONS.md pass 3; procs.rs:371-392); the 5 s arg-path
+    re-resolution (procs.rs:437-460) does not reopen it (the sha cache is content-keyed
+    by path+size+mtime as before); path and name lanes still apply.
+  - Blocked env-var values with UTF-16 lists: PYTHONPATH/PERL5LIB/RUBYLIB split on ';'
+    before the candidate scan (procs.rs:109-119, 1299-1312).
+  - Env-var staleness to bypass: a process that sets a watched variable AFTER start never
+    gets the new value read (cache per process instance, procs.rs:466-482) — and no
+    interpreter consults these variables mid-run, so there is no execution behind it.
+  - Allow rules never read arg_files or the command line (r01_arg_files_never_allow,
+    matching tests; policy step 6 uses allow_entry_matches only).
+  - Per-user profile swap of a listed exe (same path, new bytes): the per-process
+    creation-time salt re-hashes every new process of a user-writable exe
+    (procs.rs:210-259) — RT1-04's Windows half holds.
+  - R45 lookalikes and junctions toward the exempt names: every exempt spelling needs an
+    admin-writable root (C:\Windows\System32, SystemApps) or the exact explorer path
+    (exempt.rs:17-40, 49-77); session 0 unreachable for a normal user (RT5W held).
+  - A "dwm.exe"/"svchost.exe" copy outside the exact root: not exempt (prefix boundary
+    under_dir, exempt.rs:157-166).
+  - taskmgr/resmon/procexp block (R10): names list — renamed copies escape as recorded
+    (RT1-10 known limit; also true on Windows).
+  - Chrome R28/R29 lanes: PE names, file name, hash scan and profile flags all catch
+    plain copies (chrome.rs:7-24); the allowed-install match now demands the SHA for a
+    user-writable path (chrome.rs:26-41, RT5W-06 fix confirmed).
+  - Write-in of interpreter copies: known limits unchanged (RT3-04 patched host copy,
+    DECISIONS.md class; the RTF8 env rule does not re-open it).
+  - Rundll32 and mshta targets (C:\x\evil.dll,Export / C:\x\evil.hta) are plain command
+    line tokens: the arg-file rule catches them by path, name or sha whatever the host
+    parsing; cscript //E:<engine> and wscript //B option words are skipped candidates and
+    the script path is still a plain token.
+  - -EncodedCommand, iex (Get-Content ...), mshta javascript:, rundll32 javascript:, a
+    nested `call` of a second .bat, an AutoRun command, dot-sourcing inside an already
+    running script: no file path on any observable command line — the recorded script-
+    hiding known limit (DECISIONS 19 Nov; block the interpreter itself).
+  - A false entry PE pair on the block side only ever ADDS blocking; pe_pair_eq demands
+    both strings non-empty on both sides (matching.rs:71-76).
+  - cmd.exe's MUI resource name ("Cmd.Exe.MUI") does not match the host-name list; a
+    renamed unmodified copy is still a host through its at-start hash (engine.rs host
+    list has System32/SysWOW64 cmd and the RT2-03 hash channel, host_kind matching.rs:231-255).
+  - Pipe: hello gate (protocol+token, constant-time), 1 MiB line, 5 s hello window,
+    30 s idle shed, 16 clients, first-instance flag (pipe.rs:47-93, 287-294, 404) — the
+    RT5W-02 data-only ACE (pipe.rs:76) and matching client rights (client lib.rs:78-92)
+    hold; every loosening change still refused for any caller while locked (lock.rs).
+  - Trusted time: unchanged from RT3/RT5W (anchor+GetTickCount64+floor, no PC clock,
+    3-survivors+NTP+HTTPS gate) — no new gap found from the Windows side.
+
+====================================================================
+SUMMARY
+
+  RT6W-01  HIGH   process-DACL strip makes a matched blocked app unkillable (no
+                   SeDebugPrivilege in the service; kill result ignored).
+  RT6W-02  HIGH   RT4W-02 still open in a stronger form: 64-file first-come cap,
+                   4096-candidate budget spent before the skip filters, 1024-argument
+                   positional take; filler words/files push the blocked path out.
+  RT6W-03  MEDIUM  identity-less entries (null sha/size/PE names) pass through import
+                   and CreateList; a wrong recorded size disables the hash lane.
+  RT6W-04  MEDIUM  R30 helper grouping missed on the block side: multi-process apps
+                   keep helpers running under an active blocklist block.
+  RT6W-05  LOW    WOW64 (32-bit) PEB cwd/env reads untested; fail closed per process.
+  RT6W-06  LOW    Minimize mode dead from session 0 (has_window never true for user
+                   windows); Minimize is silently a Kill (fail closed).
+  RT6W-07  LOW    AllowChrome stores a sha-less entry; the R28 allow can never match a
+                   user-writable install (fail closed, R28 feature silently dead).
+
+  Method: pure code read (this machine files only; no attacks, no builds, no tests run
+  here). No product code changed; nothing committed or merged; TASK.txt and the
+  *-FINDINGS.txt files stay uncommitted.
+  Verdict per the pass rule (clean = no high, no medium): NOT CLEAN.
+
+NOT CLEAN

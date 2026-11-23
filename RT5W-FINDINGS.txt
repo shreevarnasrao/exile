@@ -1,0 +1,340 @@
+================================================================
+RT5W RED-TEAM FINDINGS - Pass 5, Windows code-read worker
+Focus: everything outside matching on Windows
+  (named pipe, service/SCM, scheduled tasks, UI watchdog,
+   uninstaller, state files ACL/rollback, trusted time,
+   Chrome rules R28/R29, system-exempt list R45)
+Machine rules: no attacks run on the laptop; code read only.
+Date: see file mtime. Worker: GLM red-team agent, branch rt5w-redteam.
+================================================================
+
+---------------------------------------------------------------- AREA A + B (IPC pipe; service/SCM)
+READ: crates/lockdown-service/src/platform/windows/pipe.rs (930), install.rs (948),
+       service.rs (657), crates/lockdown-service/src/server.rs (518),
+       crates/lockdown-service/src/store.rs, crates/lockdown-client/src/lib.rs (329).
+
+RT5W-02  LOW  Any authenticated user can create extra listening instances of the service pipe
+              and take over the UI's connection (in-instance squatting).
+  Breaks: R34 hardening ("no other process can squat the pipe" - pipe.rs:11-14 says so; that
+  holds for the FIRST instance only). No rule text broken; the UI is deceived, enforcement
+  does not change (R37 holds).
+  Steps (normal, unelevated user; DACL at pipe.rs:72 is D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)):
+    1. Loop forever: CreateNamedPipeW("\\\\.\\pipe\\lockdown", PIPE_ACCESS_DUPLEX, ...) and
+       leave each new instance listening, re-creating one whenever the service consumes a slot.
+       CreateNamedPipeW needs FILE_CREATE_PIPE_INSTANCE (0x0004) on the existing pipe; for pipe
+       objects the 0x0004 bit is granted by GENERIC_WRITE, which the AU ACE grants, so the
+       create succeeds for any authenticated user. (Only the FIRST instance is protected by
+       FILE_FLAG_FIRST_PIPE_INSTANCE - pipe.rs:282-294.)
+    2. The real UI's CreateFileW (lockdown-client/src/lib.rs:89-117) binds to an arbitrary free
+       listening instance; a constant create loop makes the attacker's instance win often.
+    3. The UI hands its Hello{protocol, token} to the attacker's server (the token is also
+       world-readable; see held note), which then answers any fake Status or fake Ok to GetStatus
+       /StopNow/CancelTest. The window shows "no block" while the block runs.
+  Evidence: pipe.rs:72 (DACL with GRGW;;;AU), pipe.rs:282-294 (first-instance flag), 
+    lockdown-client/src/lib.rs:89-117 (plain CreateFileW by name, no server identity check).
+    Windows runtime attack not run on the laptop (task rule); the DACL access model is the OS
+    contract, and the in-code claim at pipe.rs:11-14 is disproved for instances 2..n by it.
+  Impact: no block weakens (the service never sees a loosening change; handler-only deception,
+    R37 intact). The owner cannot trust the UI's answer - a support/confusion issue.
+  Fix: replace the AU ACE's generic rights with data-only rights (e.g. 0x00120089 read/write
+    data + attributes, no 0x0004) so only SYSTEM/admins can add instances; keep first-instance
+    flag; optionally retry serve() instead of leaving the pipe off.
+
+RT5W-03  LOW  The transport never checks the caller's user on Windows, although ARCHITECTURE.md
+              claims "the service checks the caller's user and a per-boot token" (item 5) and
+              server.rs:9-11 says the transport does it before handle().
+  Breaks: doc claim only; the token gate (pipe.rs is_good_hello, constant-time compare) is the
+    real rule, and with the token world-readable (see held) any local user can act as the UI -
+    the DECISIONS.md 19 Nov "one-person computers" limit. Noted as a doc/implementation
+    mismatch, and so forged requests from a second local user are possible whenever that limit
+    applies (all loosening changes still refused while locked - server.rs apply_change).
+  Evidence: pipe.rs has no ImpersonateNamedPipeClient call; client_pid() (pipe.rs:211-218)
+    is never called anywhere (grep: only defined and tested nowhere outside .rs itself).
+  Fix: call ImpersonateNamedPipeClient and check the caller's sid against the interactive user,
+    or correct ARCHITECTURE.md to describe the token-only gate.
+
+  HELD (Area A/B), one line each:
+  - Hello gate: protocol+token demanded before any request; wrong token/protocol, non-Hello
+    first line, 2 MiB line and request-without-hello all refused and closed (pinned by the
+    r34_* unit tests in pipe.rs and server.rs::r34_ui_pipe).
+  - Constant-time token compare in both directions (pipe.rs token_equal, server.rs tokens_equal).
+  - 16-client cap sheds extras and closes clients idle 30 s; slots free (RT1-07 fix retained).
+  - Pipe DACL is a protected DACL; clients cannot rewrite it; remote clients rejected.
+  - SCM stop refused by the live handler while locked (service.rs:184-218 checks engine_locked in the handler (service.rs:195)
+    per control call, not a stale advertised mask; fail-closed with slot_locked=true before the
+    engine exists). Shutdown is accepted and the signed state re-arms at boot (pass-1 note).
+  - SDDL_SERVICE (install.rs:64): no stop/reconfigure/delete for anyone but SYSTEM's inherent
+    rights; admins+interactive users only start/query - a normal user starting the service only
+    adds protection (DECISIONS 19 Nov).
+  - Failure actions (restart 1 s x3, reset 60 s, fire on non-crash failures; install.rs:387-433)
+    plus the SYSTEM Watchdog task's `ensure` cover the gap beyond the SCM's three-strike cap; a normal
+    user cannot trigger a service exit (worker panics die per-thread; process::exit(1) needs
+    write access the user does not have).
+  - Quit/Uninstall through the pipe return Ok only when not locked (lock.rs:146-162, 320),
+    and pipe_loop stops the service only on response == Ok (service.rs:401-427).
+  - Store key is SYSTEM-only (SDDL_KEY install.rs:69); a user-deleted/edited key turns the
+    state tampered and fail-closed (store.rs:37-45; tests r35_store_missing/bad_key_is_tampered).
+  - State rollback: state::pick takes the higher generation, and open() rejects a lower one as
+    StateError::Rollback (state.rs:55-72); a normal user has no write path to swap copies anyway
+    (dir D:P GRGX for BA/BU, install.rs:67).
+  - Token file: a normal user cannot delete/overwrite it (GRGX only). That every authenticated
+    user CAN READ it (BA/BU GRGX inheritance) is the documented one-person-computer limit
+    (RT1-05/DECISIONS), not a new finding.
+  - Forged DevEscape impossible in release builds (ipc.rs field exists only under dev-escape;
+    grep confirms cfg(feature) at ipc.rs, server.rs:139-160).
+
+---------------------------------------------------------------- AREA C (scheduled tasks; UI watchdog)
+READ: crates/lockdown-service/src/platform/windows/service.rs:433-513 (watchdog_loop, any_
+       schedule_alive, start_ui), install.rs:465-545 (create_watchdog_tasks, delete_...),
+       packaging/windows/lockdown.nsi (HKLM Run), packaging/windows/install-service.cmd,
+       crates/lockdown-ui/src/main.rs:100-124, backend.rs (PipeBackend reconnect).
+
+RT5W-01  MEDIUM  The service binary path is accepted from any folder: a portable install with
+                  ImagePath in a user-writable folder lets the un-elevated owner replace
+                  lockdownd.exe, and the very re-arm that protects the block then executes
+                  attacker bytes as SYSTEM.
+  Breaks: R33/R36 (the watchdog that re-arms the block runs attacker code), R45 (the install_
+          dir exemption then marks EVERY exe under that folder system-exempt), R35 in spirit
+          (the trusted base of the whole system stands in a modifiable tree).
+  State: install-service.cmd (packaging/windows/install-service.cmd) runs `lockdownd
+         install` from "%~dp0" with no placement rule; install.rs:79-137 accepts it and
+         create_service (install.rs:351-379) stores `"<exe> service"` from current_exe with
+         no writable check and no warning; portable-README.txt invites "the folder that
+         holds the three exes" with no rule where that folder must live. A real user
+         extracts the zip in Downloads.
+  Steps (one-person laptop, un-elevated session; only UAC needed once for setup):
+    1. Run install-service.cmd from C:\Users\shree\Downloads\Lockdown\ (as the task says,
+       "right-click, run as administrator"). ImagePath = "C:\Users\shree\...\lockdownd.exe"
+       service; the folder is writable by the un-elevated user for the whole session.
+    2. Any time later (a block need not run yet), copy any exe over that lockdownd.exe.
+    3. With an active (or scheduled) block: reboot normally (a normal user may reboot; Shutdown
+       is even accepted deliberately, service.rs ServiceControl::Shutdown), or simply rely on
+       any crash-restart. At boot the SCM starts the REPLACED binary as SYSTEM; the signed-state
+       re-arm described in RT1's notes now runs attacker bytes; the block ends in one tick or
+       is never enforced. Without a block: pipe Change::Quit returns Ok when not locked and the
+       service stops; the SYSTEM "Lockdown Watchdog" task runs `ensure` the next minute and
+       StartServiceW executes the replaced bytes as SYSTEM. Either way the protection is void
+       and a SYSTEM foothold is gained.
+  Evidence: install.rs:351-385 (create_service/create_from_scm, no folder check), install-service.cmd lines
+    10-17, portable-README.txt "Install the service (admin)" section; contrast the NSIS path
+    which always lands in $PROGRAMFILES64\Lockdown (lockdown.nsi, InstallDir line).
+  Proposed fix (one-two sentences): in install() verify the exe folder is not writable by
+    Users/Authenticated Users (AccessCheck for FILE_WRITE_DATA on the folder and the exe;
+    refuse with a plain message), and add "keep the folder in Program Files" to the portable
+    README and install-service.cmd echo.
+  Note: the same condition also voids the R45 exactness of "Lockdown's own files" (exempt.rs
+    is_system_exempt marks everything under install_dir exempt) - with the fix above (or an
+    admin folder install) it holds.
+
+RT5W-04  LOW  The UI watchdog's running-check matches by a bare prefix of the install folder,
+              with no boundary: any process named lockdown.exe whose path merely STARTS with
+              the install folder (without a separator after it) counts as "the UI is running".
+  Breaks: R36 hardening only. Reach: the sibling folder C:\Program Files\LockdownX\ needs
+    admin to create, so a normal user cannot use it today; a folder-matching modulo would
+    also stop the watchdog from restarting after an intended replacement.
+  Evidence: service.rs:449-453 (p.path.get(..folder.len()) + eq_ignore_ascii_case(&folder))
+    - "C:\Program Files\Lockdown" is a prefix of "C:\Program Files\Lockdown-Evil\...".
+  Fix: require folder + '\' as the prefix (the same under_dir rule the core already has,
+    exempt.rs under_dir), and require the exe to exist (it already returns when it does not).
+
+  HELD (Area C), one line each:
+  - "Lockdown Watchdog" (every minute) and "Lockdown Boot" (at startup) run as SYSTEM with
+    /RL HIGHEST (install.rs:489-513); tasks in the root folder get the default task DACL, so
+    a normal user can read but not disable, replace or delete them, and cannot create a same-
+    named task (unique names). Not run on the laptop; the SchTasks default security is the OS
+    contract.
+  - The watchdog starts the UI only when a schedule is alive (any_schedule_alive fails closed
+    without trusted time - service.rs:396-430, tests r36_watchdog_*), and never in session 0.
+  - Creating lockdown.exe in the console session goes through WTSQueryUserToken of the session
+    owner - it runs as the logged-on user only, no elevation.
+  - HKLM Run "Lockdown" (lockdown.nsi) is written by the admin installer; a normal user has no
+    write right on HKLM; the watchdog/service re-arm does not depend on it.
+  - Killing the UI harmlessly changes only notices (DECISIONS 19 Nov; the backend reconnects
+    every 2 s, backend.rs:85-120; R37 tested by rt1's UI-less scenarios).
+  - Safe Mode: the service is registered for SafeBoot Minimal and Network (install.rs:436-487);
+    the keys live under HKLM\SYSTEM\...\SafeBoot, which normal users cannot write or delete,
+    so they cannot un-register the service from safe mode.
+
+---------------------------------------------------------------- AREA D (NSIS uninstaller; uninstall-check)
+READ: packaging/windows/lockdown.nsi (144), crates/lockdown-service/src/platform/windows/
+      install.rs:179-260 (uninstall, uninstall-check, ask_uninstall, has_saved_state).
+
+RT5W-05  LOW  A non-elevated `lockdownd uninstall` still stops the service (cleanly, through
+              the pipe) when no block is active, even though every later removal step then
+              fails; the folder-local DB and tasks stay behind in a mixed state.
+  Reach check first: this is NOT an escape. While locked (active or
+    scheduled; lock.rs is_locked covers schedules too) ask_uninstall returns Some(false) and
+    the uninstaller returns 3 (install.rs:204-291). The service stops only on an OK answer,
+    and the SYSTEM `ensure` task rescues a stopped service within a minute; a normal user
+    cannot delete tasks, service or data dir (owner is the installing admin; Users have GRGX
+    only on the folder). The mixed state self-heals.
+  Steps (what a normal user CAN do): run lockdownd.exe uninstall un-elevated while not
+    locked: Quit/Uninstall returns Ok (lock.rs:320), pipe_loop sets the stop flag
+    (service.rs:401-427) and the service exits cleanly; the uninstaller then fails on every
+    privileged step and prints errors; ensure restarts the service a minute later.
+  Breaks: nothing in the spec text; it is a hardening note (a non-admin should not be able
+    to drive the uninstall path at all while the service then needs admin to finish).
+  Fix: in ask_uninstall, require an elevated caller (or check for admin token like
+    install-service.cmd does) before sending Change::Uninstall.
+
+  HELD (Area D), one line each:
+  - NSIS uninstall refuses while locked, and fails closed on ANY unexpected exit code,
+    including lockdownd not runnable (lockdown.nsi, Uninstall section, Abort on other codes).
+  - uninstall-check answers 0/3/4 and the NSIS UI maps 3 and 4 to distinct refuse messages.
+  - Uninstall is fail-closed against the kill-and-swap race: an UNREACHABLE service is started
+    again and asked for 30 s; only a machine with NO state.lds/state.bak.lds at all may be
+    cleaned (install.rs:204-291 has_saved_state).
+  - The locked service DACL is defeated only through SeTakeOwnershipPrivilege by the
+    uninstaller (install.rs:559-633) - admin-only, by design ("Nothing else can undo the
+    protection, which is the point").
+  - The uninstaller rewrites the data dir DACL before remove_dir_all (SDDL_UNINSTALL_DIR,
+    install.rs:294-345) - the owner admin can always clean up; users cannot.
+
+---------------------------------------------------------------- AREA E (state files: ACLs, rollback)
+READ: crates/lockdown-service/src/store.rs (226), install.rs (SDDL_DATA_DIR, SDDL_KEY,
+      prepare_key_file, set_dir_acl), crates/lockdown-core/src/state.rs (pick/open).
+
+  HELD (Area E), one line each (no new finding):
+  - %ProgramData%\Lockdown gets a protected OICI DACL at install.rs:97 BEFORE the service
+    starts (install order: prepare_key_file then set_dir_acl then create/start), and the
+    service re-applies it at every start (service.rs build_engine) - Users/Admins keep GRGX
+    only; SYSTEM keeps everything.
+  - A normal user can READ everything in the folder (GRGX) but cannot write, delete,
+    replace or rename key/state.lds/state.bak.lds/service.log - so edit, delete,
+    restore-older-copy and rollback-to-loosening-copy all fail with access denied; the
+    state-machine side also rejects rollbacks by generation (state.rs:55-72) and any MAC
+    mismatch turns tampered and fail-closed (r35_* tests).
+  - The key file is created empty with the SYSTEM-only DACL before any random content is
+    written (install.rs:730-741; the service mints the key at first open, store.rs:37-45);
+    the install-time TOCTOU window (between fs::write and set_path_acl, and remember the
+    dir is not group-writable to users) gives no write path to a normal user (the new dir
+    inherits only Users-read + CREATOR-OWNER-for-admins).
+  - A user-created junction at C:\ProgramData\Lockdown before install does not survive: set_
+    dir_acl follows the junction and rewrites the TARGET dir to the same protected DACL, so
+    the attacker's folder stops being writable before the key or the state land there.
+  - Untrusted-time fail-closed shape covers state semantics too: list_in_use fails closed
+    with unknown time (lock.rs:94), and the stricter-only rule (RT pass decisions) holds.
+
+---------------------------------------------------------------- AREA F (trusted time)
+READ: crates/lockdown-service/src/timesrc.rs (284; OS-neutral std::net), service.rs:295-323
+      (time_loop: GetTickCount64 as monotonic, set_anchor), plus the pass-1/3 engine re-reads.
+
+  HELD (Area F), one line each (no new finding):
+  - Windows glue matches the core's clock scale: the anchor's monotonic side is GetTickCount64
+    (service.rs:297-299), which counts sleep; the engine reads anchor+mono only, never the
+    wall clock (RT3's r24-r27 tests; grep confirms no GetSystemTime/SystemTimeToFileTime in
+    any service path).
+  - A fake time server on the LAN: combine() needs >= 3 survivors AND >= 1 NTP AND >= 1
+    HTTPS sample; the HTTPS half needs a trusted TLS certificate (timesrc.rs:21-27 pinned
+    sites) that a LAN attacker cannot mint; best case is seconds of skew, never an early end.
+  - NTP replies are checked against the server actually asked (timesrc.rs:46-49 from==addr).
+  - No trusted time at all: schedule fails closed to now_unknown_enforcing; StopNow cannot be
+    reached; blocks cannot even be started (RT1-verified; policy.rs:33-46).
+  - Sleep/resume: >= 30 s tick jump triggers a needs_time re-sync; the last-trusted floor
+    holds the last-trusted instant so nothing rolls back past it (RT3 deep read;
+    GetTickCount64 counts sleep as elapsed, so a resume never looks like a jump backwards).
+
+---------------------------------------------------------------- AREA G (Chrome R28/R29)
+READ: crates/lockdown-core/src/chrome.rs (52), policy.rs decide step 4, engine.rs:94
+      (chrome_hashes one scan), windows/procs.rs:554-570 (chrome_hashes paths).
+
+RT5W-06  LOW  chrome_is_allowed matches the allowed Chrome install by PATH ONLY (no SHA-256,
+              no user-writable rule), so a content swap at the allowed path passes the R28
+              check while the pass-1 decision demands the hash for allow entries in exactly
+              this position.
+  Breaks: R28's "that exact install" promise and the DECISIONS 19 Nov rule "An allow entry
+    for a file the user can write ... matches only when the file's SHA-256 equals the stored
+    one" - the chrome_allowed entry stores an AppEntry (with sha) that is then ignored
+    (chrome.rs:24-33 never reads e.sha256; policy.rs step 4).
+  Steps: 1. While no block is active, add your own portable copy as the allowed Chrome
+    install (settings window; it is user-writable - allowed by design). 2. Replace the file
+    at that path with other bytes while keeping the file name chrome.exe (and, for
+    is_chrome to agree, a Chrome file name or PE strings). 3. During a blocklist block: the
+    decide sequence still applies steps 3-6 afterwards, so a BLOCKED app swapped in is
+    re-caught by its stored sha (the engine hashes every new process of a user-writable exe
+    - windows/procs.rs:141-180) and an allowlist block still requires a list match. What
+    actually escapes: only bytes that also dodge the rest of policy - the RT1-03 known
+    limit - so the swap gains nothing a plain RT1-03 attempt would not. Hence LOW.
+  Fix: reuse the R43 allow-matching rule for chrome_allowed (require the stored sha equal
+    when the file is user-writable) instead of the bare path compare.
+
+RT5W-07  LOW  chrome_hashes cannot see per-user Chrome on Windows: the scan reads
+              %LOCALAPPDATA% in the SERVICE's environment, which under SYSTEM resolves to
+              C:\Windows\System32\config\systemprofile\AppData\Local, never to the logged-on
+              user's profile (procs.rs:554-570).
+  Breaks: R44's fourth detection lane (SHA-256 equals an installed Chrome binary) is empty
+    for a Chrome installed "for me only" (the default for a non-admin download). Reach is
+    narrow as RT5W-06's: name and PE strings still catch real copies; only renamed and
+    resource-stripped copies go unseen, which is the RT1-03/RT3-04 known-limit class.
+  Evidence: procs.rs:558 std::env::var("LOCALAPPDATA") inside the SYSTEM service; grep shows
+    no per-user token or console-session profile resolution.
+  Fix: resolve the console user's profile (ProfilesDirectory + the WTS session's user name)
+    or read the user's shell folders for the scan; or document "install Chrome for all
+    users".
+
+  HELD (Area G), one line each:
+  - chrome.exe by file name, OriginalFilename chrome.exe or ProductName "Google Chrome", on
+    any profile switch (--profile-directory/--user-data-dir), is blocked by step 4 of decide
+    in EVERY enforcing list (chrome.rs:7-21; r28/r29/r44 engine tests).
+  - A byte-identical renamed/portable copy is caught by the PE strings; a portable copy in a
+    scanned install tree is caught by its hash.
+  - chrome_is_allowed is exact-path (case/separator-normalised, chrome.rs:35-41), so an
+    allowed install cannot whitelist a different folder.
+  - Chrome allowance helps an attacker only where the rest of the policy already allows the
+    swap (see RT5W-06 reach) - no path from it to ending or skipping a block was found.
+
+---------------------------------------------------------------- AREA H (system-exempt list R45 lookalikes)
+READ: crates/lockdown-core/src/exempt.rs (170), policy.rs step 2, service.rs (install_dir +
+      session handling), windows procs.rs session source.
+
+RT5W-08  LOW  Lockdown's own install folder is exempt as a whole (exempt.rs:8-15, under_dir
+              on install_dir) with no user-writable check - inconsistent with the pass-1
+              rule that user-writable locations may only count with an equal hash. Alone it is a
+              deployment choice (the NSIS install is Program Files); it becomes the R45
+              widening described in RT5W-01 exactly when the service lives in a folder the
+              user can write.
+  Breaks: R45 hardening (and R1's spirit: an allowlist can never block anything under the
+    install dir). A normal user at a standard install has no write path under
+    C:\Program Files\Lockdown, so nothing to run today.
+  Fix: apply the same folder-writability test as the allow matching (or accept only an
+    admin-protected install dir) before exempting the whole tree; see RT5W-01's fix.
+
+  HELD (Area H), one line each:
+  - Lookalike paths: every Windows entry either needs an exact path under C:\Windows
+    (explorer.exe) or a name from the fixed list under C:\Windows\System32\ or SystemApps -
+    all admin-owned roots; the under_dir boundary rule rejects sibling lookalikes
+    (exempt.rs:157-166: 'a\b' one level below, never a neighbour). No user-writable path
+    reaches an exemption (except through RT5W-01's install dir).
+  - dwm.exe in C:\Windows\System32\X\dwm.exe does NOT match (strip_prefix then exact name
+    incl. the wbem\ subfolder form).
+  - Session 0 processes are never enforced (exempt.rs:6-9): a normal user cannot create a
+    process in session 0 (no TCB rights), and the service's own UI start runs in session 1.
+  - Task Manager / settings-app switches are name-based (RT1-10's known class on Windows
+    too): a renamed copy of taskmgr.exe escapes the R10 switch - but it also grants no new
+    power (killing the SYSTEM service needs admin anyway); noted, not re-filed.
+  - Lockdown's own exes are exempt so lists stay editable while locked; that shortcuts the
+    R1's allow-strictness only inside the trusted install tree (see RT5W-08).
+
+================================================================ SUMMARY
+8 findings: NONE high, ONE medium (RT5W-01), the other seven low/hardening:
+  RT5W-01 (MEDIUM) service ImagePath accepted from a user-writable folder
+                   (portable install-service.cmd path) - the block's own re-arm then
+                   runs attacker bytes as SYSTEM; R33/R36/R45.
+  RT5W-02 (LOW)    extra pipe instances are creatable by any authenticated user
+                   (AU GRGW carries the create-instance bit) - UI connection hijack.
+  RT5W-03 (LOW)    transport never checks the caller's user (doc claims it does).
+  RT5W-04 (LOW)    UI watchdog prefix match has no folder boundary.
+  RT5W-05 (LOW)    un-elevated lockdownd uninstall stops the service when not locked.
+  RT5W-06 (LOW)    chrome_is_allowed ignores the stored sha (path-only).
+  RT5W-07 (LOW)    per-user Chrome invisible to chrome_hashes under SYSTEM.
+  RT5W-08 (LOW)    exempt install dir has no user-writable check (part of RT5W-01's fix).
+
+METHOD: code read only on this machine, per the task - no attacks run on the laptop;
+        no cargo run at all (the readings rest on the code plus the OS DACL/service
+        contracts; each cited pinned test r34_/r35_/r36_/r28_/r29_/r44_ exists in the
+        tree from earlier passes). TASK.txt, RT1-FINDINGS.txt, RT2-FINDINGS.txt,
+        RT3-FINDINGS.txt, RT2-PROBE.sh, RT3-PROBE.sh left uncommitted; no product
+        code changed; nothing merged.
+
+VERDICT: NOT CLEAN (one medium: RT5W-01)
+NOT CLEAN

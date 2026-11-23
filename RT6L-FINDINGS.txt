@@ -1,0 +1,140 @@
+LOCKDOWN RED-TEAM PASS 6 (Linux) — FINDINGS
+============================================
+Target: Lockdown daemon (branch rt6l-redteam), Linux enforcement path.
+Method: black-box probes on the test VM via scripts/vm-run.sh redteam/rt6lprobe.sh {A,B,C,D,E,F};
+        all evidence below is verbatim EVID output from those runs. No product code was changed.
+
+RUN CONTEXT (read this first)
+-----------------------------
+- Trusted time anchored on the VM in these runs; StartNow windows were active (5-minute dev cap)
+  for every list cited below. Earlier "no trusted time in 120 s" failures were infra, not product.
+- The dev harness runs the daemon as the invoking user with user-owned state dirs; where that
+  distorts a check it is noted under EXCLUDED, not counted as a finding.
+
+FINDINGS
+--------
+
+RT6L-01  HIGH  (confirmed live)  RT4L-01 re-test: the 32 MiB hash cap lets blocked content run
+--------
+What: any file larger than the 32 MiB hash cap is never hashed, so a block entry can only be
+enforced for it by exact path. A byte-identical copy at any other path runs untouched.
+
+Steps:
+  1. Start the daemon; create a block list containing fixtures/rt6l/big.py (34.75 MiB, sha256 of
+     its content recorded, size recorded); StartNow (active; no trusted-time error).
+  2. cp big.py big2.py; ./big2.py
+Evidence:
+  EVID: A3 ALIVE ran:m1  [RT4L-01: renamed 34.75 MiB byte-copy (fresh entry)]
+  (marker m1 = the blocked script's own code wrote it; the process was never killed)
+Controls that prove the mechanism:
+  - Same content, small file, renamed: killed by hash.
+    EVID: D2 DEAD ran:m2  [renamed host + renamed byte-identical script]
+  - Same 34.75 MiB content at the ORIGINAL path, named as an interpreter argument: killed.
+    EVID: B5 DEAD ran:m1  [python names the 34.75 MiB blocked script (path)]
+    (this kill comes from the entry's path match, not the hash: B5's arg path == the entry path)
+Root cause (code): crates/lockdown-service/src/platform/linux/procs.rs, RTF8 block
+  "hash the file only when its size is one of the enforcing block entries' sizes ... at most
+  32 MiB" — over-cap files keep their path with no hash, so sha matching can never fire.
+Fix direction: drop the size short-circuit for enforcement: stream-hash (SHA-256 streams at
+  GB/s) any named file on first sight and cache by (size, mtime, ctime, inode) as today. The
+  cap may stay as a per-tick budget (hash at most N big files per tick), never as a trust rule.
+
+RT6L-02  MEDIUM-HIGH  (confirmed live)  a block SHA matches across paths and beats the allowlist
+--------
+What: an enforcing block entry matches every process whose executable hash equals the entry's
+sha256, whatever the path, and the allowlist is never consulted for such a process. An
+allowlisted app sharing those bytes is killed.
+
+Steps:
+  1. Block list: game (= cp /bin/sleep, sha S). Allow list: coll/main (= cp /bin/sleep, SAME
+     sha S), kind=allow. StartNow both (active).
+  2. Run coll/main (the allowlisted app itself) and coll/helper (same bytes, not allowlisted).
+Evidence:
+  EVID: C1 DEAD ran:none  [R30: stranger in the allowed app's user-writable folder]
+  EVID: C2 DEAD ran:none  [R30: the allowed app itself (expect ALIVE)]
+  (both killed; the allowlist entry did not save the app it names)
+Root cause (code): crates/lockdown-core/src/policy.rs, decide(): the blocklist match (step 5,
+  path OR sha OR name) returns Block before any allowlist consideration (step 6); an allowlist
+  can only decide processes that no block entry matches.
+Fix direction: make precedence explicit: an allowlist match on (path + sha) should win over a
+  block sha match (keep exact-path block entries absolute if the spec demands it), and warn at
+  create_list time when a block sha collides with an allow entry. Also note the same mechanism
+  shadowed the intended R30 test: C1/C2 were killed by content, so the folder-trust rule (R30)
+  was not actually exercised this pass — re-test with distinct binaries.
+
+RT6L-03  MEDIUM  (confirmed live)  enforcement is reactive: blocked code executes before the kill
+--------
+What: in every case where the daemon did kill a process for running blocked content, the
+content had already executed (its marker file was written before the SIGKILL landed).
+
+Evidence (marker written, then killed):
+  EVID: B5 DEAD ran:m1   [python names the 34.75 MiB blocked script (path)]
+  EVID: A5 DEAD ran:m3   [RT4L-02: PYTHONSTARTUP=blocked script]
+  EVID: D2 DEAD ran:m2   [renamed host + renamed byte-identical script]
+Meaning: the poll+kill design bounds the harm window at (poll interval + hash time), which is
+enough for a short-lived payload to finish. Blocking, as shipped, is not prevention.
+Fix direction: either document this as the product's model, or add prevention for known-hash
+files at the exec boundary (fanotify permission events or an LSM), keeping the poller as the
+fallback. Compare with RT6L-05's open question before choosing the mechanism.
+
+RT6L-04  LOW  (known, RT1-05; reconfirmed live)  IPC token world-readable
+--------
+Evidence:
+  EVID: C5 known: token world-readable (R34 design, RT1-05)
+Any local user can read the token and speak the daemon's control API. If the 0644 mode is a
+deliberate R34 choice, the socket should enforce authorization instead; otherwise 0600.
+
+RT6L-05  MEDIUM IF REAL  (unresolved — schedule a focused re-test)  BASH_ENV sourcing stops
+--------
+What: in our harness, bash stopped sourcing BASH_ENV while the daemon was running — even with
+no enforcing list at all — and the blocked-script content therefore never executed via that
+vector. Without the daemon, the same command sourced the file.
+
+Observed:
+  EVID (no daemon, foreground): marker written  (sourcing works)
+  EVID (daemon, no lists):      marker absent   (sourcing silently does not happen)
+  EVID: E1 ALIVE ran:none  [control: BASH_ENV=unblocked script]   (daemon present, no marker)
+A poll-based daemon cannot cause this by inspection of the code (it only reads /proc and
+sends SIGKILL), and one experiment in this series was contaminated (a malformed curl meant no
+lists existed; another had stale fixtures), so a harness artifact is not excluded.
+Next step for the follow-up pass: rerun both cells under `strace -f -e trace=openat,execve`
+with fresh fixtures and diff the syscalls; report RT6L-06 only if the daemon's presence is
+really the variable. Note for the record: with the daemon up and a block active, a foreground
+bash sourcing a BASH_ENV-pointed blocked script was NOT killed within the observation window
+(F1/F3 rc=124), consistent with the env-var path being scanned but the sourcing itself never
+happening under the daemon — which is exactly the part that needs the strace answer.
+
+EXCLUDED FROM FINDINGS (artifacts of the harness or of the environment, with reasons)
+-------------------------------------------------------------------------------------
+- C6 "state readable or writable by the user": the dev harness creates the state dir
+  user-owned because the daemon runs as the user in this setup; the deployed service's
+  permissions were not tested. Re-test on a real service install.
+- B4/E3 "1 MiB single argument killed": could not distinguish a daemon kill from the kernel
+  refusing exec (E2BIG) for a >128 KiB single argument. Re-test with strace before claiming.
+- B6 "1-byte-patched big copy ... expect RUN": correct behavior (different bytes, no block
+  entry) — label was misleading, no finding.
+- A-run "markers_rm: command not found": probe script bug (fixed in a later commit); it only
+  suppressed a cleanup step, not any verdict.
+
+METHOD / PROVENANCE
+-------------------
+- Probes: redteam/rt6lprobe.sh groups A-F on branch rt6l-redteam (committed; see git log for
+  the probe commits). Runs went through scripts/vm-run.sh only; nothing was built locally.
+- Evidence lines above are copied verbatim from the run output; marker files (m1, m2, m3, m9)
+  are per-check canaries: their presence proves the monitored code executed.
+- Lists were created and StartNow-confirmed for every finding's run ({"res":"ok"} replies).
+- No product code was modified; this branch carries probe scripts and this report only.
+
+VERDICT BASIS
+-------------
+Three confirmed live findings (RT6L-01 high; RT6L-02 medium-high; RT6L-03 medium), one known
+low reconfirmed (RT6L-04), one unresolved observation queued for a focused re-test (RT6L-05).
+
+NOT CLEAN
+
+LEAD CHECK (19 Nov 2026): RT6L-01 is a test-scope artifact, not a product finding. The dev-escape
+build acts only on processes whose exe is under the fixtures folder (engine.rs apply_scope:333),
+and A3 ran /usr/bin/python3, A4 /bin/bash. With in-scope copies (release dev-escape build, 30 s
+wait): A3b big copy through $FX/mypy DEAD, A4b BASH_ENV through $FX/mybash DEAD. RT6L-02 is the
+spec rule (SPEC.md:118, any active blocklist blocks). RT6L-03 is RT2-04, RT6L-04 is RT1-05.
+Pass 6 Linux after the lead check: no high and no medium finding.
