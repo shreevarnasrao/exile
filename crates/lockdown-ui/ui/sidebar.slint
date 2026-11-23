@@ -1,4 +1,5 @@
-// The sidebar: the app's name, the pages in the R42 order, and the lock state at the foot.
+// The sidebar: the app's name, the pages (Now, Lists, Schedules, Settings), and the lock
+// state at the foot.
 
 import { Theme } from "theme.slint";
 import { AppState } from "state.slint";
@@ -34,10 +35,11 @@ export component Sidebar inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        NavItem { compact: root.compact; label: "New block"; icon: Icons.plus; selected: AppState.tab-index >= 2 && AppState.tab-index <= 4; clicked => { root.go(4); } }
+        // Now first (owner, 23 Nov 2026): the block that holds and the blocks to come. New block
+        // opens from Now, so Now stays marked while it is open.
+        NavItem { compact: root.compact; label: "Now"; icon: Icons.pulse; selected: AppState.tab-index == 6 || (AppState.tab-index >= 2 && AppState.tab-index <= 4); clicked => { root.go(6); } }
         NavItem { compact: root.compact; label: "Lists"; icon: Icons.list; selected: AppState.tab-index == 1; clicked => { root.go(1); } }
         NavItem { compact: root.compact; label: "Schedules"; icon: Icons.calendar; selected: AppState.tab-index == 5; clicked => { root.go(5); } }
-        NavItem { compact: root.compact; label: "Status"; icon: Icons.pulse; selected: AppState.tab-index == 6; clicked => { root.go(6); } }
         Rectangle { vertical-stretch: 1; }
         NavItem { compact: root.compact; label: "Settings"; icon: Icons.gear; selected: AppState.tab-index == 0; clicked => { root.go(0); } }
         // The lock state, in words: quiet when free, amber while a block holds.

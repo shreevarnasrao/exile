@@ -1,12 +1,13 @@
-// Status (R42): the block that holds now, big, with its countdown and what you said you
-// would do; the focus numbers; then what else is active, what is scheduled, and what was
-// blocked. With no block, it offers Focus again.
+// Now (R42 addendum, owner, 23 Nov 2026): the page the window opens on. The block that holds
+// now, big, with its countdown and what you said you would do; what else is active; the
+// allowance; the blocks to come; and the New block button. Nothing from the past: the focus
+// numbers, Recently blocked, Health, Restart and Notices live on Settings.
 
 import { Theme } from "../theme.slint";
 import { AppState } from "../state.slint";
 import {
-    Body, Button, ButtonKind, Caption, Card, Display, Dot, InfoBar, InfoKind, Note,
-    SectionHeader, Stat, Strong, Subtitle
+    Body, Button, ButtonKind, Caption, Card, Display, Dot, Icons, InfoBar, InfoKind, Note,
+    SectionHeader, Strong, Subtitle
 } from "../components.slint";
 import { PageScroll } from "page.slint";
 
@@ -65,7 +66,7 @@ component Hero inherits Card {
 component Idle inherits Card {
     pad: Theme.s5;
     gap: Theme.s2;
-    Subtitle { text: "Not locked"; }
+    Subtitle { text: "No block is running"; }
     Note {
         text: AppState.can-focus-again ? "Nothing is blocked now. Repeat your last block: " + AppState.focus-again-words + "." : "Nothing is blocked now.";
     }
@@ -80,6 +81,8 @@ component Idle inherits Card {
         }
         Button {
             text: "New block";
+            icon: Icons.plus;
+            kind: AppState.can-focus-again ? ButtonKind.standard : ButtonKind.accent;
             clicked => {
                 AppState.tab-index = 4;
                 AppState.tab-picked(4);
@@ -89,7 +92,7 @@ component Idle inherits Card {
 }
 
 export component StatusPage inherits PageScroll {
-    title: "Status";
+    title: "Now";
 
     if AppState.status-row.tampered: InfoBar {
         kind: InfoKind.error;
@@ -98,15 +101,6 @@ export component StatusPage inherits PageScroll {
     if AppState.status-row.tampered: Rectangle { height: Theme.s2; }
     if AppState.hero.shown: Hero { }
     if !AppState.hero.shown: Idle { }
-
-    Card {
-        HorizontalLayout {
-            spacing: Theme.s5;
-            Stat { label: "Focus today"; value: AppState.stats.today; }
-            Stat { label: "This week"; value: AppState.stats.week; }
-            Stat { label: "Blocks done this week"; value: AppState.stats.done; }
-        }
-    }
 
     if AppState.block-rows.length > 0: SectionHeader { text: "Also active"; }
     if AppState.block-rows.length > 0: Card {
@@ -150,10 +144,10 @@ export component StatusPage inherits PageScroll {
         }
     }
 
-    SectionHeader { text: "Scheduled"; }
+    SectionHeader { text: "Upcoming"; }
     Card {
         gap: Theme.s1;
-        if AppState.scheduled-next.length == 0: Note { text: "Nothing is scheduled."; }
+        if AppState.scheduled-next.length == 0: Note { text: "Nothing is coming up."; }
         for next in AppState.scheduled-next: HorizontalLayout {
             spacing: Theme.s3;
             min-height: Theme.control;
@@ -167,80 +161,21 @@ export component StatusPage inherits PageScroll {
                 clicked => { AppState.tighten-block(next.id, false, 15); }
             }
         }
-        if AppState.scheduled-can-change: Caption { text: "A scheduled block with these buttons can start sooner or end later. It cannot be moved later, made shorter or removed."; }
+        if AppState.scheduled-can-change: Caption { text: "Start now or +15 min only make a block stricter."; }
     }
 
-    SectionHeader { text: "Recently blocked"; }
-    Card {
-        gap: Theme.s1;
-        if AppState.blocked-rows.length == 0: Note { text: "Nothing blocked yet."; }
-        for b in AppState.blocked-rows: HorizontalLayout {
-            spacing: Theme.s3;
-            min-height: Theme.control;
-            Body { text: b.name; vertical-alignment: center; wrap: no-wrap; }
-            Caption { text: b.reason; vertical-alignment: center; horizontal-stretch: 1; wrap: no-wrap; overflow: elide; }
-            Caption { text: b.at; vertical-alignment: center; wrap: no-wrap; }
-        }
-    }
-
-    if AppState.enforcing-apps.length > 0: SectionHeader { text: "Restart a frozen app"; }
-    if AppState.enforcing-apps.length > 0: Card {
-        gap: Theme.s1;
-        Caption { text: "If an allowed app stops answering, start it again here."; }
-        for a[i] in AppState.enforcing-apps: HorizontalLayout {
-            spacing: Theme.s3;
-            min-height: Theme.control;
-            Body { text: a; vertical-alignment: center; horizontal-stretch: 1; wrap: no-wrap; overflow: elide; }
-            Button { text: "Restart"; clicked => { AppState.restart-app(i); } }
-        }
-    }
-
-    SectionHeader { text: "Health"; }
-    Card {
-        gap: Theme.s1;
-        for h in AppState.health-rows: HorizontalLayout {
-            spacing: Theme.s3;
-            min-height: Theme.control - Theme.s2;
-            VerticalLayout { alignment: center; Dot { tint: h.ok ? Theme.accent : Theme.danger; } }
-            Body { text: h.text; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; color: h.ok ? Theme.text : Theme.danger; }
-        }
-        HorizontalLayout {
-            padding-top: Theme.s2;
-            spacing: Theme.s3;
-            alignment: start;
-            Button {
-                text: AppState.check-running ? "Checking…" : "Run check";
-                enabled: !AppState.check-running;
-                clicked => {
-                    AppState.check-running = true;
-                    AppState.run-check();
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                Caption {
-                    text: AppState.check-text != "" ? AppState.check-text : "Blocks a harmless test app for a few seconds and confirms Lockdown closes it. Nothing else is blocked.";
-                    color: AppState.check-text == "" ? Theme.text-secondary : (AppState.check-ok ? Theme.accent : Theme.danger);
-                    wrap: word-wrap;
-                }
+    // The way to a new block. With no block, the Idle card above already offers it.
+    if AppState.hero.shown: HorizontalLayout {
+        padding-top: Theme.s4;
+        alignment: end;
+        Button {
+            text: "New block";
+            icon: Icons.plus;
+            kind: ButtonKind.accent;
+            clicked => {
+                AppState.tab-index = 4;
+                AppState.tab-picked(4);
             }
         }
-    }
-
-    SectionHeader { text: "Notices"; }
-    Card {
-        gap: Theme.s1;
-        if AppState.notice-rows.length == 0: Note { text: "No notices yet."; }
-        for n in AppState.notice-rows: HorizontalLayout {
-            spacing: Theme.s3;
-            min-height: Theme.control - Theme.s2;
-            Body { text: n.text; vertical-alignment: center; horizontal-stretch: 1; wrap: no-wrap; overflow: elide; }
-            Caption { text: n.at; vertical-alignment: center; wrap: no-wrap; }
-        }
-    }
-
-    Rectangle { height: Theme.s4; }
-    Caption {
-        text: AppState.status-row.trusted == "" ? AppState.status-row.time-label + "." : AppState.status-row.time-label + ". The time now: " + AppState.status-row.trusted + " IST.";
     }
 }
