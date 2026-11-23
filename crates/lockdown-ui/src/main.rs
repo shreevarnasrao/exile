@@ -609,6 +609,17 @@ fn wire(ui: &LockdownUI, hub: &Hub) {
 
     // Schedules (R16, R18, R46).
     on!(on_sched_end_changed, |vm, i| vm.set_sched_end_kind(i));
+    on!(on_sched_break_mode_changed, |vm, i| vm.set_sched_break_mode(i));
+    on!(on_sched_work_min_changed, |vm, s| {
+        let brk = vm.sched_break_min.clone();
+        vm.set_sched_breaks(s.to_string(), brk);
+    });
+    on!(on_sched_break_min_changed, |vm, s| {
+        let work = vm.sched_work_min.clone();
+        vm.set_sched_breaks(work, s.to_string());
+    });
+    on!(on_sched_allowance_min_changed, |vm, s| vm
+        .set_sched_allowance_min(s.to_string()));
     on!(on_sched_lasts_h_changed, |vm, s| vm
         .set_sched_lasts_h(s.to_string()));
     on!(on_sched_lasts_m_changed, |vm, s| vm

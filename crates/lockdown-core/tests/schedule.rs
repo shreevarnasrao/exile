@@ -107,7 +107,12 @@ fn r08_until_restart() {
         },
         ..block("t8", start, start)
     };
-    assert_eq!(schedule::validate(&s, true), Ok(()));
+    // Owner, 23 Nov 2026: no new Until-restart block is saved (a restart was too easy a
+    // bypass). One already stored still runs as before, checked below.
+    assert_eq!(
+        schedule::validate(&s, true),
+        Err(ScheduleError::UntilRestartGone)
+    );
     // Sleep is not a restart: still enforcing 60 days later on the same boot id.
     let later = start + 60 * DAY;
     assert!(schedule::is_enforcing(&s, later, "boot-a"));
@@ -117,13 +122,10 @@ fn r08_until_restart() {
     assert!(schedule::has_ended(&s, later, "boot-b"));
     // Not enforcing before the start.
     assert!(!schedule::is_enforcing(&s, start - 1, "boot-a"));
-    // A repeat on an UntilRestart rule is rejected.
+    // A repeat on an UntilRestart rule is rejected too.
     let mut r = s.clone();
     r.repeat = Some(Repeat::Daily { until: start + DAY });
-    assert_eq!(
-        schedule::validate(&r, true),
-        Err(ScheduleError::RepeatNeedsEnd)
-    );
+    assert!(schedule::validate(&r, true).is_err());
 }
 
 #[test]

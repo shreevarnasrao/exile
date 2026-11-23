@@ -544,12 +544,11 @@ mod tests {
         assert_eq!(e.platform.killed, vec![61]);
     }
 
-    /// R8, R52 (UX3 finding): an Until-restart schedule sent with an empty or foreign boot id
-    /// gets the service's boot id, so it enforces until this boot ends. Before the fix the
-    /// Windows UI sent "" and the block counted as already ended.
+    /// R8 (owner, 23 Nov 2026): a new Until-restart schedule is refused, whatever boot id it
+    /// carries, because a restart was too easy a way out. Nothing is stored and nothing is
+    /// blocked by it.
     #[test]
-    #[cfg(not(feature = "dev-escape"))] // a debug build refuses blocks over 5 minutes (R40)
-    fn r08_until_restart_gets_service_boot_id() {
+    fn r08_until_restart_is_refused() {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
@@ -566,18 +565,11 @@ mod tests {
                     change: Change::AddSchedule { schedule },
                 },
             );
-            assert_eq!(r, Response::Ok);
+            assert!(matches!(r, Response::Error { .. }), "{r:?}");
         }
-        for s in &e.state.schedules {
-            assert_eq!(
-                s.end,
-                EndRule::UntilRestart {
-                    boot_id: BOOT1.to_string()
-                }
-            );
-        }
+        assert!(e.state.schedules.is_empty());
         e.tick();
-        assert_eq!(e.platform.killed, vec![51]);
+        assert!(e.platform.killed.is_empty());
     }
 
     /// R31: a test-mode block starts via handle, enforces, and a CancelTest stops it.

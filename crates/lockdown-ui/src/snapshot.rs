@@ -144,6 +144,11 @@ pub struct Snapshot {
     pub sched_date: (i32, i32, i32),
     pub sched_time: (i32, i32),
     pub sched_end_kind: i32,
+    pub sched_break_mode: i32,
+    pub sched_work_min: String,
+    pub sched_break_min: String,
+    pub sched_allowance_min: String,
+    pub sched_breaks_words: String,
     pub sched_lasts_h: String,
     pub sched_lasts_m: String,
     pub sched_end_date_words: String,
@@ -359,7 +364,7 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
     out.start_until = vm.start_until_text();
     out.breaks_words = match vm.break_mode {
         1 => "A short break after every work span. The end does not move.",
-        2 => "Free minutes you spend from Status, in pieces.",
+        2 => "Free minutes you spend from Now, in pieces. At most 1 free to 3 locked.",
         _ => "The block holds from start to end.",
     }
     .to_string();
@@ -388,6 +393,11 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
     out.sched_date = ymd(&vm.sched_date);
     out.sched_time = hm(&vm.sched_time);
     out.sched_end_kind = vm.sched_end_kind as i32;
+    out.sched_break_mode = vm.sched_break_mode as i32;
+    out.sched_work_min = vm.sched_work_min.clone();
+    out.sched_break_min = vm.sched_break_min.clone();
+    out.sched_allowance_min = vm.sched_allowance_min.clone();
+    out.sched_breaks_words = vm.sched_breaks_words();
     out.sched_lasts_h = vm.sched_lasts_h.clone();
     out.sched_lasts_m = vm.sched_lasts_m.clone();
     out.sched_end_date_words = focus::date_button_words(&vm.sched_end_date, now);
@@ -858,6 +868,11 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
     g.set_sched_date(date(new.sched_date));
     g.set_sched_time(time(new.sched_time));
     val!(get_sched_end_kind, set_sched_end_kind, new.sched_end_kind);
+    val!(get_sched_break_mode, set_sched_break_mode, new.sched_break_mode);
+    text!(get_sched_work_min, set_sched_work_min, new.sched_work_min);
+    text!(get_sched_break_min, set_sched_break_min, new.sched_break_min);
+    text!(get_sched_allowance_min, set_sched_allowance_min, new.sched_allowance_min);
+    text!(get_sched_breaks_words, set_sched_breaks_words, new.sched_breaks_words);
     text!(get_sched_lasts_h, set_sched_lasts_h, new.sched_lasts_h);
     text!(get_sched_lasts_m, set_sched_lasts_m, new.sched_lasts_m);
     text!(
