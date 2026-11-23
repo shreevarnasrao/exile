@@ -28,37 +28,49 @@ component Hero inherits Card {
     if AppState.hero.intention != "": Subtitle {
         text: AppState.hero.intention;
     }
-    Display { text: AppState.hero.countdown; }
-    Note {
-        text: AppState.hero.until + (AppState.hero.phase == "" ? "" : " · " + AppState.hero.phase);
-    }
-    if AppState.hero.is-test: HorizontalLayout {
-        padding-top: Theme.s3;
-        alignment: start;
-        Button {
-            text: "End test";
-            clicked => { AppState.end-test(AppState.hero.id); }
-        }
-    }
-    if !AppState.hero.is-test && AppState.hero.can-extend: HorizontalLayout {
-        padding-top: Theme.s3;
-        spacing: Theme.s2;
-        alignment: start;
-        Button {
-            text: "+15 min";
-            clicked => { AppState.tighten-block(AppState.hero.id, false, 15); }
-        }
-        Button {
-            text: "+1 hour";
-            clicked => { AppState.tighten-block(AppState.hero.id, false, 60); }
-        }
-        VerticalLayout {
+    // The countdown, with the buttons that make the block longer beside it.
+    HorizontalLayout {
+        spacing: Theme.s3;
+        Display { text: AppState.hero.countdown; }
+        Rectangle { horizontal-stretch: 1; }
+        if !AppState.hero.is-test && AppState.hero.can-extend: VerticalLayout {
             alignment: center;
-            Caption { text: "A block can be made longer, never shorter."; }
+            HorizontalLayout {
+                spacing: Theme.s2;
+                Button {
+                    text: "+15 min";
+                    clicked => { AppState.tighten-block(AppState.hero.id, false, 15); }
+                }
+                Button {
+                    text: "+1 hour";
+                    clicked => { AppState.tighten-block(AppState.hero.id, false, 60); }
+                }
+            }
         }
+    }
+    Note {
+        text: AppState.hero.until + (AppState.hero.phase == "" ? "" : " · " + AppState.hero.phase)
+            + (!AppState.hero.is-test && AppState.hero.can-extend ? " · it can be made longer, never shorter" : "");
     }
     if !AppState.hero.is-test && AppState.status-row.locked-text != "": Caption {
         text: AppState.status-row.locked-text;
+    }
+    HorizontalLayout {
+        padding-top: Theme.s3;
+        spacing: Theme.s2;
+        if AppState.hero.is-test: Button {
+            text: "End test";
+            clicked => { AppState.end-test(AppState.hero.id); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Button {
+            text: "New block";
+            icon: Icons.plus;
+            clicked => {
+                AppState.tab-index = 4;
+                AppState.tab-picked(4);
+            }
+        }
     }
 }
 
@@ -162,20 +174,5 @@ export component StatusPage inherits PageScroll {
             }
         }
         if AppState.scheduled-can-change: Caption { text: "Start now or +15 min only make a block stricter."; }
-    }
-
-    // The way to a new block. With no block, the Idle card above already offers it.
-    if AppState.hero.shown: HorizontalLayout {
-        padding-top: Theme.s4;
-        alignment: end;
-        Button {
-            text: "New block";
-            icon: Icons.plus;
-            kind: ButtonKind.accent;
-            clicked => {
-                AppState.tab-index = 4;
-                AppState.tab-picked(4);
-            }
-        }
     }
 }
