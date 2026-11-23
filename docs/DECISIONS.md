@@ -300,3 +300,10 @@ The owner chose to keep FileCoAuth.exe open during allow blocks. It has no windo
 - Cost: after a Squirrel update the app runs from a new folder, so its list entry stops matching until the user adds it again. This is the same rule as for every user-writable app (R43): a path plus a hash, failing closed. The service and the matching rules do not change.
 - What changes if we choose otherwise: listing `Update.exe` would add a program that never runs as the app, so the entry would never match. Leaving it as before hides these apps from the picker.
 - Live bug (22 Nov 2026, 13:49 IST, Test mode on the laptop): FileCoAuth.exe still closed. OneDrive.Sync.Service.exe in the same version folder is not listed, so it closed, and the R30 folder tie ("a background part in a blocked app's folder goes with it") closed FileCoAuth.exe too. The platform fields were right (signed, no window, read as the user and as SYSTEM). Decision: the folder tie does not apply to the signed FileCoAuth.exe; a blocked parent still closes it. OneDrive's sync service still closes under an allow list, as before.
+## 23 Nov 2026: the window opens on Now; New block is short (R42 addendum)
+
+- Owner: the window opened on New block, which listed every app, the breaks and the allowance and needed scrolling, and Status mixed the present with history. "first thing when i open is to see the current status of block and i dont care about the history i want the present and future block."
+- Decision (from an HTML mockup the owner approved): the window opens on Now (present and upcoming blocks only). The menu is Now, Lists, Schedules, Settings. New block opens from Now and shows only the list, the length and Start; the rest sits behind one closed "More options" line. History and checks (focus numbers, Recently blocked, Restart, Health, Notices) move to Settings. Focus again stays on Now and in the tray, not on New block.
+- Nothing is removed: every control still exists in one place. No blocking rule changes.
+- What changes if we choose otherwise: the first view stays a long form, and the present block sits behind a click.
+

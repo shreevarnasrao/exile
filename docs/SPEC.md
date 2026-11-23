@@ -347,6 +347,8 @@ The window has the tabs Settings, Lists, Duration, Breaks, and Start, in that or
 
 Test: `r42_ui_tabs`.
 
+Addendum (23 Nov 2026, owner's redesign): the window opens on **Now** (the former Status tab), which shows only the present and the future: the block that holds now (countdown, intention, break state, +15 min and +1 hour, End test), the other active blocks, the allowance, and the upcoming blocks (with Start now and +15 min where R18 allows them). The sidebar shows Now, Lists, Schedules and Settings; New block opens from a button on Now and keeps Now marked. With no list yet, the window opens on New block, which makes the first list. New block shows, with no scrolling, the list (its name, kind and app count; the apps are edited on Lists) and the length (30 min, 1 h, 2 h, 4 h, Ends at…); one closed "More options" line holds the other lengths (15 min, 8 h, until restart, an exact length), the breaks, "What will you do?" and Test mode. The Start bar keeps the R55 summary. Settings now holds the focus numbers (R56), Recently blocked (R57), Restart a frozen app (R32), Health with Run check, Notices (R14) and the trusted-time line. No rule of what is blocked changes. Test: `r42_ui_tabs`.
+
 Addendum (22 Nov 2026): the Add apps picker shows one row per program file. Two programs that share a display name — a desktop install and its Store package, say — both stay, told apart by the path each row shows; no row hides behind another's name. Tests: `the_picker_keeps_same_name_apps_of_different_files`, `tidy_keeps_one_row_per_file_two_rows_for_two_files_of_one_name`.
 
 Addendum (22 Nov 2026, Squirrel apps): apps that the Squirrel installer puts in the user's AppData (Discord, Slack, GitHub Desktop) show in the picker as their real program. Their Start menu shortcut starts `Update.exe --processStart <app>.exe`, and their Uninstall key names `Update.exe --uninstall`. The picker lists `<app>.exe` from the newest `app-<version>` folder next to `Update.exe` (newest by version numbers). `Update.exe` itself never shows. When Squirrel updates the app, it moves to a new folder: the list entry then no longer matches, as for any user-writable app (R43), and the user adds the app again. Tests: `lnk_arguments_read_after_the_link_info`, `squirrel_start_names`, `squirrel_app_is_the_newest_copy`.
@@ -477,7 +479,7 @@ Test: `focus_intention_rides_the_block_and_shows_on_status`.
 
 ### R54 Focus again
 
-One button repeats the last real block that has started: the same list, the same length, the same breaks and the same intention. It is on New block and on Status (when no real block holds). It asks for the same confirm as Start block (R19).
+One button repeats the last real block that has started: the same list, the same length, the same breaks and the same intention. It is on Now (when no real block holds) and in the tray menu (23 Nov 2026: no longer on New block). It asks for the same confirm as Start block (R19).
 
 Test: `focus_again_repeats_the_last_block_after_the_confirm`.
 
@@ -493,13 +495,13 @@ Addendum (22 Nov 2026): the open apps come from the ApplicationFrameHost-aware d
 
 ### R56 Focus numbers
 
-Status shows the focus time today, the focus time this week (from Monday, IST), and the blocks done this week. Focus time is the held time of real blocks that were not cancelled, without their breaks. There is no streak.
+Settings shows (23 Nov 2026; before, Status) the focus time today, the focus time this week (from Monday, IST), and the blocks done this week. Focus time is the held time of real blocks that were not cancelled, without their breaks. There is no streak.
 
 Test: `focus_stats_count_held_time_without_breaks`.
 
 ### R57 Status during a block
 
-Status shows the block that holds now with a big countdown, "until 3:40 PM", the intention, and the break state. Recently blocked shows the app's name and a reason ("Not on Coding", "On Focus", "Chrome", "Settings lock"), not the full path, and leaves out parts of Windows the user never opened.
+Now (the former Status) shows the block that holds now with a big countdown, "until 3:40 PM", the intention, and the break state. Recently blocked (on Settings since 23 Nov 2026) shows the app's name and a reason ("Not on Coding", "On Focus", "Chrome", "Settings lock"), not the full path, and leaves out parts of Windows the user never opened.
 
 Tests: `focus_status_hero_countdown_and_break_words`, `focus_recently_blocked_names_the_reason`.
 
