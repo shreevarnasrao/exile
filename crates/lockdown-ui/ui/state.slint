@@ -225,6 +225,12 @@ export global AppState {
     in property <DateValue> sched-date;
     in property <TimeValue> sched-time;
     in-out property <int> sched-end-kind;
+    // The Schedules form's own breaks (owner, 23 Nov 2026): set where the schedule is made.
+    in-out property <int> sched-break-mode;
+    in-out property <string> sched-work-min;
+    in-out property <string> sched-break-min;
+    in-out property <string> sched-allowance-min;
+    in property <string> sched-breaks-words;
     in-out property <string> sched-lasts-h;
     in-out property <string> sched-lasts-m;
     in property <string> sched-end-date-words;
@@ -309,6 +315,10 @@ export global AppState {
     callback date-picked(string, int, int, int);
     callback time-picked(string, int, int);
     callback sched-end-changed(int);
+    callback sched-break-mode-changed(int);
+    callback sched-work-min-changed(string);
+    callback sched-break-min-changed(string);
+    callback sched-allowance-min-changed(string);
     callback sched-lasts-h-changed(string);
     callback sched-lasts-m-changed(string);
     callback repeat-kind-changed(int);

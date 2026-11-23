@@ -202,17 +202,18 @@ fn r18_saved_schedule_is_fixed() {
     };
     let mut probe = base_state();
     assert!(!lock::is_locked(&probe, None, BOOT));
-    assert_eq!(
-        lock::apply(
-            &mut probe,
-            Change::AddSchedule {
-                schedule: past_boot
-            },
-            None,
-            BOOT
-        ),
-        Ok(())
-    );
+    // Owner, 23 Nov 2026: no new Until-restart schedule is saved, so these stand for ones
+    // stored before the change; the lock still judges them as before.
+    assert!(lock::apply(
+        &mut probe,
+        Change::AddSchedule {
+            schedule: past_boot.clone()
+        },
+        None,
+        BOOT
+    )
+    .is_err());
+    probe.schedules.push(past_boot);
     assert!(!lock::is_locked(&probe, None, BOOT));
     assert_eq!(
         lock::apply(
@@ -225,17 +226,7 @@ fn r18_saved_schedule_is_fixed() {
         ),
         Ok(())
     );
-    assert_eq!(
-        lock::apply(
-            &mut probe,
-            Change::AddSchedule {
-                schedule: this_boot
-            },
-            None,
-            BOOT
-        ),
-        Ok(())
-    );
+    probe.schedules.push(this_boot);
     assert!(lock::is_locked(&probe, Some(T), BOOT));
     assert!(lock::is_locked(&probe, None, BOOT));
     assert_eq!(
