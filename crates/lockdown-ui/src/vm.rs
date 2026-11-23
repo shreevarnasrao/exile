@@ -229,10 +229,19 @@ fn allowance_of(mode: usize, text: &str) -> Option<u32> {
 
 /// The breaks part of a summary line: the Pomodoro span, the allowance with its cap for a
 /// block of `block_min` minutes, or none.
-fn breaks_line_of(mode: usize, work: &str, brk: &str, allow: &str, block_min: Option<u64>) -> String {
+fn breaks_line_of(
+    mode: usize,
+    work: &str,
+    brk: &str,
+    allow: &str,
+    block_min: Option<u64>,
+) -> String {
     match mode {
         1 => breaks_words(work, brk),
-        2 => match (allowance_of(mode, allow), block_min.map(schedule::max_allowance_min)) {
+        2 => match (
+            allowance_of(mode, allow),
+            block_min.map(schedule::max_allowance_min),
+        ) {
             (Some(m), Some(max)) if m > max => format!(
                 " Allowance: {} is too much. This block allows at most {} (1 free to 3 locked).",
                 free_minutes(m),
@@ -1626,9 +1635,9 @@ impl AppVM {
     pub fn breaks_line(&self) -> String {
         let block = match self.start_end_kind {
             0 => self.start_lasts_minutes().map(u64::from),
-            _ => self.start_end_instant().map(|end| {
-                (end.saturating_sub(self.clock_now()).max(0) / 60_000) as u64
-            }),
+            _ => self
+                .start_end_instant()
+                .map(|end| (end.saturating_sub(self.clock_now()).max(0) / 60_000) as u64),
         };
         breaks_line_of(
             self.break_mode,
@@ -1946,10 +1955,9 @@ impl AppVM {
             return;
         };
         let breaks = match self.sched_break_mode {
-            1 => match self.parse_breaks_of(
-                &self.sched_work_min.clone(),
-                &self.sched_break_min.clone(),
-            ) {
+            1 => match self
+                .parse_breaks_of(&self.sched_work_min.clone(), &self.sched_break_min.clone())
+            {
                 Some(b) => Some(b),
                 None => return,
             },
@@ -4325,7 +4333,8 @@ mod tests {
         vm.set_sched_lasts_m("0".into());
         vm.set_sched_allowance_min("61".into());
         assert!(
-            vm.schedule_summary_text().contains("at most 60 free minutes"),
+            vm.schedule_summary_text()
+                .contains("at most 60 free minutes"),
             "got {}",
             vm.schedule_summary_text()
         );

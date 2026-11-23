@@ -609,7 +609,8 @@ fn wire(ui: &LockdownUI, hub: &Hub) {
 
     // Schedules (R16, R18, R46).
     on!(on_sched_end_changed, |vm, i| vm.set_sched_end_kind(i));
-    on!(on_sched_break_mode_changed, |vm, i| vm.set_sched_break_mode(i));
+    on!(on_sched_break_mode_changed, |vm, i| vm
+        .set_sched_break_mode(i));
     on!(on_sched_work_min_changed, |vm, s| {
         let brk = vm.sched_break_min.clone();
         vm.set_sched_breaks(s.to_string(), brk);

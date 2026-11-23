@@ -868,11 +868,27 @@ pub fn apply(ui: &LockdownUI, new: &Snapshot, old: Option<&Snapshot>) {
     g.set_sched_date(date(new.sched_date));
     g.set_sched_time(time(new.sched_time));
     val!(get_sched_end_kind, set_sched_end_kind, new.sched_end_kind);
-    val!(get_sched_break_mode, set_sched_break_mode, new.sched_break_mode);
+    val!(
+        get_sched_break_mode,
+        set_sched_break_mode,
+        new.sched_break_mode
+    );
     text!(get_sched_work_min, set_sched_work_min, new.sched_work_min);
-    text!(get_sched_break_min, set_sched_break_min, new.sched_break_min);
-    text!(get_sched_allowance_min, set_sched_allowance_min, new.sched_allowance_min);
-    text!(get_sched_breaks_words, set_sched_breaks_words, new.sched_breaks_words);
+    text!(
+        get_sched_break_min,
+        set_sched_break_min,
+        new.sched_break_min
+    );
+    text!(
+        get_sched_allowance_min,
+        set_sched_allowance_min,
+        new.sched_allowance_min
+    );
+    text!(
+        get_sched_breaks_words,
+        set_sched_breaks_words,
+        new.sched_breaks_words
+    );
     text!(get_sched_lasts_h, set_sched_lasts_h, new.sched_lasts_h);
     text!(get_sched_lasts_m, set_sched_lasts_m, new.sched_lasts_m);
     text!(
