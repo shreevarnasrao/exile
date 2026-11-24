@@ -392,10 +392,15 @@ fn parse(args: &[String]) -> Result<Command, String> {
             if rest.len() < 3 {
                 return Err(bad(rest));
             }
+            // Owner, 24 Nov 2026: one list, and it is an allow list.
             let kind = match rest[1].as_str() {
                 "allow" => ListKind::Allow,
-                "block" => ListKind::Block,
-                other => return Err(format!("bad kind {other:?}: use allow or block")),
+                "block" => {
+                    return Err(
+                        "Lockdown has one list, and it is an allow list: use allow".to_string()
+                    )
+                }
+                other => return Err(format!("bad kind {other:?}: use allow")),
             };
             Ok(Command::CreateList {
                 name: rest[0].clone(),
@@ -679,12 +684,8 @@ mod tests {
         assert_eq!(name, "Games");
         assert_eq!(kind, ListKind::Allow);
         assert_eq!(paths, vec!["C:/a/my game.exe", "C:/b/second.exe"]);
-        let cmd =
-            parse(&args(&["create-list", "Code", "block", "/usr/bin/code"])).expect("create-list");
-        let Command::CreateList { kind, .. } = cmd else {
-            panic!("expected create-list");
-        };
-        assert_eq!(kind, ListKind::Block);
+        // Owner, 24 Nov 2026: no block lists.
+        assert!(parse(&args(&["create-list", "Code", "block", "/usr/bin/code"])).is_err());
         assert!(parse(&args(&["create-list", "Games", "maybe", "/a"])).is_err());
         assert!(parse(&args(&["create-list", "Games", "allow"])).is_err());
     }

@@ -33,6 +33,8 @@ While a blocklist block is active, a checked app is blocked. Every other app may
 
 Test: `r02_blocklist_allows_other_apps`.
 
+Addendum (24 Nov 2026, owner: "just 1 list being allowed and i cant add another list and also remove the option of the list being to block these apps"): the user cannot make a block list. The window has no Block choice; the service and `lockdownctl` refuse one. A real block never runs on a block list, even one left in an old state file. Only the Health check's hidden test list (id `check-…`) is a block list, and it carries only its 5-minute test block. The owner also said to refuse any later request to bring block lists back. Test: `one_allow_list_only`.
+
 ### R3 Recent apps
 
 The user can add an app from a list of apps opened in the last session.
@@ -130,6 +132,8 @@ Test: `r14_notifications`.
 The user can save any number of lists. Each list has a name. Example names: Coding, Study, Deep work.
 
 Test: `r15_named_lists`.
+
+Addendum (24 Nov 2026, owner): there is exactly one list, an allow list. New list shows only while there is none; a second list is refused by the window and by the service. New block and Schedules always use that list and offer no list choice. The list can be deleted only when no block uses it, and then one new list can be made. Tests: `one_allow_list_only`, `ux_list_edits`.
 
 Addendum (22 Nov 2026): the Delete button of one list waits only when that list is used by a running or scheduled block — the service's own rule (`list_in_use`) — not while any block on another list runs.
 

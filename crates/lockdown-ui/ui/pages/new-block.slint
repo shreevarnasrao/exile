@@ -12,42 +12,28 @@ import {
 } from "../components.slint";
 import { PageScroll } from "page.slint";
 
-// The first list, when there is none yet: a name and the kind.
+// The one list, when there is none yet: its name. It is always an allow list (owner,
+// 24 Nov 2026): only its apps run during a block.
 component FirstList inherits Card {
     SettingRow {
         icon: Icons.list;
-        title: "Make your first list";
-        description: "A list holds the apps a block works on.";
+        title: "Make your list";
+        description: "Only the apps on it can run during a block. Lockdown closes every other app.";
     }
     SubRow {
         alignment: stretch;
         TextField {
             horizontal-stretch: 1;
             text <=> AppState.new-list-name;
-            placeholder: "Name, for example Games";
-            accepted => { AppState.do-new-list(AppState.new-list-name, AppState.new-list-kind); }
-        }
-    }
-    SubRow {
-        alignment: stretch;
-        Radio {
-            title: "Block these apps";
-            help: "The apps on the list cannot run.";
-            selected: AppState.new-list-kind == 1;
-            picked => { AppState.new-list-kind = 1; }
-        }
-        Radio {
-            title: "Allow only these apps";
-            help: "Every other app closes.";
-            selected: AppState.new-list-kind == 0;
-            picked => { AppState.new-list-kind = 0; }
+            placeholder: "Name, for example Coding";
+            accepted => { AppState.do-new-list(AppState.new-list-name, 0); }
         }
     }
     SubRow {
         Button {
             text: "Make the list";
             kind: ButtonKind.accent;
-            clicked => { AppState.do-new-list(AppState.new-list-name, AppState.new-list-kind); }
+            clicked => { AppState.do-new-list(AppState.new-list-name, 0); }
         }
     }
 }
@@ -80,13 +66,9 @@ export component NewBlockPage inherits VerticalLayout {
                 icon: Icons.list;
                 title: "List";
                 description: AppState.chosen-kind + " · " + (AppState.app-model.length == 1 ? "1 app" : AppState.app-model.length + " apps");
-                Select {
-                    model: AppState.list-names;
-                    current-index <=> AppState.start-index;
-                    selected(i) => { AppState.start-picked(i); }
-                }
+                Strong { text: AppState.list-names.length > 0 ? AppState.list-names[0] : ""; vertical-alignment: center; }
                 Button {
-                    text: "Edit lists";
+                    text: "Edit list";
                     kind: ButtonKind.subtle;
                     clicked => {
                         AppState.tab-index = 1;
