@@ -1,5 +1,6 @@
 // Lists (R15, R3 to R6): the lists on the left; the chosen list's apps, its name, sharing and
-// removal on the right. A new list asks for its name and its kind.
+// removal on the right. Lockdown has one list, an allow list (owner, 24 Nov 2026): New list
+// shows only while there is none.
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
@@ -21,32 +22,12 @@ component NewListForm inherits Card {
             text <=> AppState.new-list-name;
             placeholder: "For example Games, or Work apps";
             accepted => {
-                AppState.do-new-list(AppState.new-list-name, AppState.new-list-kind);
+                AppState.do-new-list(AppState.new-list-name, 0);
                 AppState.new-list-open = false;
             }
         }
     }
-    SubRow {
-        inset: false;
-        alignment: stretch;
-        FieldLabel { text: "It does"; }
-        VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: Theme.s1;
-            Radio {
-                title: "Block these apps";
-                help: "These apps cannot run during a block. Every other app can.";
-                selected: AppState.new-list-kind == 1;
-                picked => { AppState.new-list-kind = 1; }
-            }
-            Radio {
-                title: "Allow only these apps";
-                help: "Only these apps can run during a block. Lockdown closes every other app.";
-                selected: AppState.new-list-kind == 0;
-                picked => { AppState.new-list-kind = 0; }
-            }
-        }
-    }
+    Caption { text: "Only the apps on this list can run during a block. Lockdown closes every other app."; }
     HorizontalLayout {
         spacing: Theme.s2;
         alignment: start;
@@ -54,7 +35,7 @@ component NewListForm inherits Card {
             text: "Make the list";
             kind: ButtonKind.accent;
             clicked => {
-                AppState.do-new-list(AppState.new-list-name, AppState.new-list-kind);
+                AppState.do-new-list(AppState.new-list-name, 0);
                 AppState.new-list-open = false;
             }
         }
@@ -96,7 +77,7 @@ export component ListsPage inherits VerticalLayout {
                     Rectangle { vertical-stretch: 1; }
                 }
             }
-            HorizontalLayout {
+            if AppState.lists.length == 0: HorizontalLayout {
                 padding-bottom: Theme.s5;
                 alignment: start;
                 Button {
@@ -104,7 +85,6 @@ export component ListsPage inherits VerticalLayout {
                     icon: Icons.plus;
                     clicked => {
                         AppState.new-list-name = "";
-                        AppState.new-list-kind = 1;
                         AppState.new-list-open = true;
                     }
                 }
