@@ -96,6 +96,27 @@ pub enum LockError {
     Invalid(String),
 }
 
+/// The refusal of a second list or a block list (owner, 24 Nov 2026).
+const ONE_ALLOW_LIST: &str =
+    "Lockdown has one list, and it is an allow list. Edit that list on Lists.";
+
+/// True for the Health check's hidden list, the only list beside the user's one allow list.
+fn is_check_list(id: &str) -> bool {
+    id.starts_with(crate::model::SELF_CHECK_ID_PREFIX)
+}
+
+/// A real block (Start now, a schedule) runs only on the user's allow list: never on the
+/// Health check's list, never on a block list left in an old state file.
+fn require_the_allow_list(state: &State, list_id: &str) -> Result<(), LockError> {
+    match state.lists.iter().find(|l| l.id == list_id) {
+        Some(l) if l.kind == ListKind::Allow && !is_check_list(&l.id) => Ok(()),
+        Some(_) => Err(LockError::Invalid(
+            "a block runs only on your allow list".to_string(),
+        )),
+        None => Err(LockError::NotFound),
+    }
+}
+
 /// True when the schedule may still enforce: it has not ended. With trusted time unknown every
 /// schedule that is not provably over counts, fail closed (R26, R27); an `UntilRestart` end from
 /// an older boot is provably over, an `At` end is not.
@@ -199,6 +220,16 @@ pub fn apply(
             if list.name.trim().is_empty() {
                 return Err(LockError::Invalid("the list name is empty".to_string()));
             }
+            // Owner, 24 Nov 2026: Lockdown has one list, and it is an allow list. Only the
+            // Health check's hidden list (its id starts with "check-") stands beside it.
+            if !is_check_list(&list.id) {
+                if list.kind != ListKind::Allow {
+                    return Err(LockError::Invalid(ONE_ALLOW_LIST.to_string()));
+                }
+                if state.lists.iter().any(|l| !is_check_list(&l.id)) {
+                    return Err(LockError::Invalid(ONE_ALLOW_LIST.to_string()));
+                }
+            }
             if state.lists.iter().any(|l| l.id == list.id) {
                 return Err(LockError::Invalid(
                     "a list with this id already exists".to_string(),
@@ -210,6 +241,9 @@ pub fn apply(
             let Some(pos) = state.lists.iter().position(|l| l.id == list.id) else {
                 return Err(LockError::NotFound);
             };
+            if !is_check_list(&list.id) && list.kind != ListKind::Allow {
+                return Err(LockError::Invalid(ONE_ALLOW_LIST.to_string()));
+            }
             if list_in_use(state, &list.id, now, boot_id) {
                 let old = &state.lists[pos];
                 if old.kind != list.kind {
@@ -245,6 +279,7 @@ pub fn apply(
                     "a test-mode block must use StartTest".to_string(),
                 ));
             }
+            require_the_allow_list(state, &s.list_id)?;
             // A real block turns protection on (22 Nov 2026): with protection off it would
             // lock the machine and close nothing.
             state.settings.protection_on = true;
@@ -331,6 +366,7 @@ pub fn apply(
             if !state.lists.iter().any(|l| l.id == list_id) {
                 return Err(LockError::NotFound);
             }
+            require_the_allow_list(state, &list_id)?;
             let Some(end) = end_after(t, minutes) else {
                 return Err(LockError::Invalid("minutes too large".to_string()));
             };
