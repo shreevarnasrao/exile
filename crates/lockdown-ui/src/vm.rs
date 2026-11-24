@@ -3612,15 +3612,14 @@ mod tests {
             vm.state.lists[0].name, "Deep work",
             "an empty name changes nothing"
         );
-        // A new list is a block list by default and becomes the chosen one.
+        // Owner, 24 Nov 2026: one list only. A second list is refused and nothing is sent.
         vm.new_list("Games");
-        assert_eq!(vm.state.lists.len(), 2);
-        assert_eq!(vm.state.lists[1].kind, ListKind::Block);
-        assert_eq!(vm.list_index, 1);
-        assert_eq!(vm.start_index, 1);
-        assert_eq!(vm.start_list_line(), "Games · Block list");
-        vm.delete_list();
         assert_eq!(vm.state.lists.len(), 1);
+        assert_eq!(
+            vm.message.as_deref(),
+            Some("Lockdown has one list, and it is an allow list. Edit that list on Lists.")
+        );
+        vm.message = None;
         // An unknown bare name adds nothing and says so.
         vm.add_by_name("no-such-app-xyz");
         assert!(matches!(vm.message.as_deref(), Some(m) if m.contains("cannot find")));
