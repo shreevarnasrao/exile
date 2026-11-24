@@ -317,3 +317,12 @@ The owner chose to keep FileCoAuth.exe open during allow blocks. It has no windo
   - No new block ends at a restart: neither page offers it and the service refuses it. A stored one still holds until its restart (R20: nothing makes a block weaker).
   - The confirm of a block that starts later names its start ("Lock tomorrow 9:00 AM to 1:00 PM?"), names no open app, and says "When it starts: every other app closes."
 - What changes if we choose otherwise: a block could hand back nearly all of its time as allowance, and a restart would end a block.
+
+## 24 Nov 2026: one list, and it is an allow list
+
+- Owner: "what i want is just 1 list being allowed and i cant add another list and also remove the option of the list being to block these apps that is not what micrtomanger is about", then "yes 1 allow list abd in future refuse to revert it".
+- Flaw: with several lists, the next block could start on a looser list (for example one with Chrome). Two overlapping allow lists were never looser (R17 takes the intersection); the choice of list was the way out.
+- Decision: one allow list. The window shows no New list once a list exists, no Block choice and no list picker. The service refuses a second list, a block list, and a real block on any list but the allow list. The Health check keeps its hidden `check-` block list for its 5-minute test; the block-list enforcement code stays only for it.
+- Still open: between blocks the user can add an app to the one list (a block in use refuses it).
+- Not changed: `scripts/package-check.sh` (the Linux package check) still makes a block list for its one-minute real block, so it fails until it is rewritten for an allow list. It does not run in the Windows release path.
+- What changes if we choose otherwise: a looser second list stays one click away. Agents must refuse to bring block lists or more lists back (owner's instruction).

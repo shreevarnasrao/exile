@@ -30,12 +30,9 @@ Press **New block** on Now. The page shows the list (its name and how many apps;
 
 ### 1. Lists and apps
 
-A list is the set of apps a block works on.
+Lockdown has one list, and it is an allow list: only its apps run during a block. Every other app closes. Windows itself keeps running. There is no second list and no block list, so you cannot start a block on a looser list.
 
-- **Block these apps** (a block list): these apps cannot run during the block. Everything else runs.
-- **Allow only these apps** (an allow list): only these apps run during the block. Every other app closes. Windows itself keeps running.
-
-The first time, the page asks for a name and the kind, then **Make the list**. Later, pick a list in the **List** box. **Edit lists** opens the Lists page, where you make, rename, delete, import and export lists.
+The first time, the page asks for a name, then **Make the list**. **Edit list** opens the Lists page, where you add and remove apps, rename the list, and export it.
 
 To add apps, press **Add apps**. Lockdown shows the apps installed on this computer: the Start menu apps, the Store apps, and the apps that run now.
 
@@ -136,7 +133,7 @@ While a block is active or scheduled:
 
 - The block cannot be ended or made shorter.
 - Lockdown cannot be closed, stopped or uninstalled.
-- A list in use cannot lose apps (a block list) or gain apps (an allow list).
+- The list cannot gain apps while a block uses it.
 - Changing the PC clock does not help. Lockdown keeps its own trusted time.
 - Restarting the computer does not help. The block continues after the restart.
 

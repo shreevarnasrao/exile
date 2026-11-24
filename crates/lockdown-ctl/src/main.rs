@@ -397,7 +397,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 "allow" => ListKind::Allow,
                 "block" => {
                     return Err(
-                        "Lockdown has one list, and it is an allow list: use allow".to_string(),
+                        "Lockdown has one list, and it is an allow list: use allow".to_string()
                     )
                 }
                 other => return Err(format!("bad kind {other:?}: use allow")),

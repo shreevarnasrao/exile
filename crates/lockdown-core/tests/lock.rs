@@ -328,7 +328,12 @@ fn r20_stricter_only() {
         lock::apply(
             &mut state,
             Change::UpdateList {
-                list: list("allow", "Coding evening", ListKind::Allow, &["C:/Tools/code.exe"])
+                list: list(
+                    "allow",
+                    "Coding evening",
+                    ListKind::Allow,
+                    &["C:/Tools/code.exe"]
+                )
             },
             Some(T),
             BOOT
@@ -393,7 +398,12 @@ fn one_allow_list_only() {
         lock::apply(
             &mut state,
             Change::CreateList {
-                list: list("check-1", "Lockdown self-check", ListKind::Block, &["C:/x.exe"])
+                list: list(
+                    "check-1",
+                    "Lockdown self-check",
+                    ListKind::Block,
+                    &["C:/x.exe"]
+                )
             },
             Some(T),
             BOOT
@@ -418,9 +428,12 @@ fn one_allow_list_only() {
         );
     }
     // A block list left in an old state file cannot carry a real block either.
-    state
-        .lists
-        .push(list("old", "Games", ListKind::Block, &["C:/Games/game.exe"]));
+    state.lists.push(list(
+        "old",
+        "Games",
+        ListKind::Block,
+        &["C:/Games/game.exe"],
+    ));
     assert!(lock::apply(
         &mut state,
         Change::StartNow {
