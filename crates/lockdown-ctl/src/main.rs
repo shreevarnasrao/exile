@@ -583,7 +583,10 @@ fn ist(s: &str, bad: &dyn Fn() -> String) -> Result<i64, String> {
 /// rule (25 Nov 2026): always refused. Pure, so the exact words carry tests.
 fn uninstall_check_reply() -> (i32, &'static str) {
     // Owner rule (25 Nov 2026): never, with or without a block.
-    (3, "Lockdown cannot be stopped or uninstalled, with or without a block")
+    (
+        3,
+        "Lockdown cannot be stopped or uninstalled, with or without a block",
+    )
 }
 
 /// `uninstall-check`: one short line on stdout, never the whole status JSON, and its exit

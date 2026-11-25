@@ -101,7 +101,11 @@ pub enum LockError {
 /// Owner rule (25 Nov 2026): Lockdown is never stopped or uninstalled, with or without a
 /// block. Only a dev-escape test build (never shipped, R40) keeps the old rule, so CI can
 /// remove its test service when nothing is locked.
-pub fn quit_or_uninstall(state: &State, now: Option<Millis>, boot_id: &str) -> Result<(), LockError> {
+pub fn quit_or_uninstall(
+    state: &State,
+    now: Option<Millis>,
+    boot_id: &str,
+) -> Result<(), LockError> {
     if !cfg!(feature = "dev-escape") {
         return Err(LockError::Permanent);
     }
