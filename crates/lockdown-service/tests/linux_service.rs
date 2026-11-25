@@ -46,7 +46,7 @@ fn r37_enforce_without_ui() {
     let blocked_app = fixture.path().join("blocked-app");
     fs::copy(sleep_bin(), &blocked_app).expect("copying sleep into the fixture dir works");
     let list = AppList {
-        id: "r37l".to_string(),
+        id: "check-r37l".to_string(),
         name: "t21b blocked".to_string(),
         kind: ListKind::Block,
         apps: vec![lockdown_client::app_entry(&blocked_app.to_string_lossy())
@@ -73,7 +73,7 @@ fn r37_enforce_without_ui() {
         client
             .call(&Request::Change {
                 change: Change::StartTest {
-                    list_id: "r37l".to_string(),
+                    list_id: "check-r37l".to_string(),
                     minutes: 5,
                     id: "r37t".to_string(),
                 }
@@ -139,7 +139,7 @@ fn r22_locked_actions_fail() {
                     list: AppList {
                         id: "r22l".to_string(),
                         name: "t21b locked".to_string(),
-                        kind: ListKind::Block,
+                        kind: ListKind::Allow,
                         apps: vec![lockdown_client::app_entry(&dummy.to_string_lossy())
                             .expect("the dummy file exists")],
                     }

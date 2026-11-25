@@ -777,7 +777,7 @@ mod tests {
             st.schedules
                 .push(at_schedule("young", "l1", T0 - 4 * MIN, T0 + 26 * MIN));
             st.schedules
-                .push(at_schedule("old", "lb", T0 - 6 * MIN, T0 + 24 * MIN));
+                .push(at_schedule("old", "check-lb", T0 - 6 * MIN, T0 + 24 * MIN));
         });
         let mut e = engine_with(&dir, BOOT1, vec![proc(31, "/opt/games/game")]);
         anchor_now(&mut e, T0);

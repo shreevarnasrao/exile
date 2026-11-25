@@ -119,7 +119,7 @@ fn r02_blocklist_allows_other_apps() {
         &mut client,
         Change::CreateList {
             list: AppList {
-                id: "r02l".to_string(),
+                id: "check-r02l".to_string(),
                 name: "t23 block".to_string(),
                 kind: ListKind::Block,
                 apps: vec![app_entry_of(&app_a)],
@@ -129,7 +129,7 @@ fn r02_blocklist_allows_other_apps() {
     ok(
         &mut client,
         Change::StartTest {
-            list_id: "r02l".to_string(),
+            list_id: "check-r02l".to_string(),
             minutes: 5,
             id: "r02t".to_string(),
         },
@@ -200,7 +200,7 @@ fn r02_blocked_script_by_arg_files_killed() {
         &mut client,
         Change::CreateList {
             list: AppList {
-                id: "rtf5l".to_string(),
+                id: "check-rtf5l".to_string(),
                 name: "t23 rtf5 arg files".to_string(),
                 kind: ListKind::Block,
                 apps: vec![app_entry_of(&script)],
@@ -210,7 +210,7 @@ fn r02_blocked_script_by_arg_files_killed() {
     ok(
         &mut client,
         Change::StartTest {
-            list_id: "rtf5l".to_string(),
+            list_id: "check-rtf5l".to_string(),
             minutes: 5,
             id: "rtf5t".to_string(),
         },
@@ -278,7 +278,7 @@ fn rtf8_blocked_script_by_env_killed() {
         &mut client,
         Change::CreateList {
             list: AppList {
-                id: "rtf8l".to_string(),
+                id: "check-rtf8l".to_string(),
                 name: "t23 rtf8 env".to_string(),
                 kind: ListKind::Block,
                 apps: vec![app_entry_of(&script)],
@@ -288,7 +288,7 @@ fn rtf8_blocked_script_by_env_killed() {
     ok(
         &mut client,
         Change::StartTest {
-            list_id: "rtf8l".to_string(),
+            list_id: "check-rtf8l".to_string(),
             minutes: 5,
             id: "rtf8t".to_string(),
         },
@@ -351,7 +351,7 @@ fn r12_minimize_or_close() {
         &mut client,
         Change::CreateList {
             list: AppList {
-                id: "r12l".to_string(),
+                id: "check-r12l".to_string(),
                 name: "t23 close".to_string(),
                 kind: ListKind::Block,
                 apps: vec![app_entry_of(&app)],
@@ -361,7 +361,7 @@ fn r12_minimize_or_close() {
     ok(
         &mut client,
         Change::StartTest {
-            list_id: "r12l".to_string(),
+            list_id: "check-r12l".to_string(),
             minutes: 5,
             id: "r12t".to_string(),
         },
@@ -406,7 +406,7 @@ fn r30_multiprocess_and_no_window() {
         &mut client,
         Change::CreateList {
             list: AppList {
-                id: "r30b".to_string(),
+                id: "check-r30b".to_string(),
                 name: "t23 block app1".to_string(),
                 kind: ListKind::Block,
                 apps: vec![app_entry_of(&app1)],
@@ -416,7 +416,7 @@ fn r30_multiprocess_and_no_window() {
     ok(
         &mut client,
         Change::StartTest {
-            list_id: "r30b".to_string(),
+            list_id: "check-r30b".to_string(),
             minutes: 5,
             id: "r30t1".to_string(),
         },
@@ -652,6 +652,7 @@ fn r31_test_mode_cancel() {
     wait_time_ok(&mut client);
 
     let app = fixture_copy("app", "blocked-app");
+    let allowed = fixture_copy("allowed", "allowed-app");
     let mut kids = Children::default();
 
     ok(
@@ -660,8 +661,8 @@ fn r31_test_mode_cancel() {
             list: AppList {
                 id: "r31l".to_string(),
                 name: "t23 test".to_string(),
-                kind: ListKind::Block,
-                apps: vec![app_entry_of(&app)],
+                kind: ListKind::Allow,
+                apps: vec![app_entry_of(&allowed)],
             },
         },
     );
@@ -750,6 +751,7 @@ fn r25_clock_change_ignored() {
     wait_time_ok(&mut client);
 
     let app = fixture_copy("app", "blocked-app");
+    let allowed = fixture_copy("allowed", "allowed-app");
     let mut kids = Children::default();
 
     ok(
@@ -758,8 +760,8 @@ fn r25_clock_change_ignored() {
             list: AppList {
                 id: "r25l".to_string(),
                 name: "t23 clock".to_string(),
-                kind: ListKind::Block,
-                apps: vec![app_entry_of(&app)],
+                kind: ListKind::Allow,
+                apps: vec![app_entry_of(&allowed)],
             },
         },
     );
