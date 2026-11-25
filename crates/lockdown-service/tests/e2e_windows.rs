@@ -605,7 +605,7 @@ fn r02_blocklist_allows_other_apps() {
         &mut client,
         Change::CreateList {
             list: AppList {
-                id: "r02l".to_string(),
+                id: "check-r02l".to_string(),
                 name: "t23 block".to_string(),
                 kind: ListKind::Block,
                 apps: vec![app_entry_of(&app_a)],
@@ -615,7 +615,7 @@ fn r02_blocklist_allows_other_apps() {
     ok(
         &mut client,
         Change::StartTest {
-            list_id: "r02l".to_string(),
+            list_id: "check-r02l".to_string(),
             minutes: 5,
             id: "r02t".to_string(),
         },
@@ -675,7 +675,7 @@ fn r12_minimize_or_close() {
         &mut client,
         Change::CreateList {
             list: AppList {
-                id: "r12cl".to_string(),
+                id: "check-r12cl".to_string(),
                 name: "t23 close".to_string(),
                 kind: ListKind::Block,
                 apps: vec![app_entry_of(&app)],
@@ -685,7 +685,7 @@ fn r12_minimize_or_close() {
     ok(
         &mut client,
         Change::StartTest {
-            list_id: "r12cl".to_string(),
+            list_id: "check-r12cl".to_string(),
             minutes: 5,
             id: "r12t1".to_string(),
         },
@@ -743,7 +743,7 @@ fn r12_minimize_or_close() {
         &mut client,
         Change::CreateList {
             list: AppList {
-                id: "r12ml".to_string(),
+                id: "check-r12ml".to_string(),
                 name: "t23 minimize".to_string(),
                 kind: ListKind::Block,
                 apps: vec![app_entry_of(&win_app)],
@@ -753,7 +753,7 @@ fn r12_minimize_or_close() {
     ok(
         &mut client,
         Change::StartTest {
-            list_id: "r12ml".to_string(),
+            list_id: "check-r12ml".to_string(),
             minutes: 5,
             id: "r12t2".to_string(),
         },
@@ -814,7 +814,7 @@ fn r30_multiprocess_and_no_window() {
         &mut client,
         Change::CreateList {
             list: AppList {
-                id: "r30b".to_string(),
+                id: "check-r30b".to_string(),
                 name: "t23 block app1".to_string(),
                 kind: ListKind::Block,
                 apps: vec![app_entry_of(&app1)],
@@ -824,7 +824,7 @@ fn r30_multiprocess_and_no_window() {
     ok(
         &mut client,
         Change::StartTest {
-            list_id: "r30b".to_string(),
+            list_id: "check-r30b".to_string(),
             minutes: 5,
             id: "r30t1".to_string(),
         },
@@ -1052,6 +1052,7 @@ fn r31_test_mode_cancel() {
     let _cleanup = Cleanup;
     let token = install_service();
     let app = fixture_copy("app", "blocked-app");
+    let allowed = fixture_copy("allowed", "allowed-app");
     let mut kids = Children::default();
     assert_runs_on_its_own(&mut kids, &app, &["nowindow"]);
 
@@ -1063,8 +1064,8 @@ fn r31_test_mode_cancel() {
             list: AppList {
                 id: "r31l".to_string(),
                 name: "t23 test".to_string(),
-                kind: ListKind::Block,
-                apps: vec![app_entry_of(&app)],
+                kind: ListKind::Allow,
+                apps: vec![app_entry_of(&allowed)],
             },
         },
     );

@@ -48,6 +48,8 @@ const FIXTURE_DIR: &str = r"C:\lockdown-test";
 /// The blocked app: a copy of the ld-fixture binary (R47).
 const BLOCKED_EXE: &str = r"C:\lockdown-test\fixtures\blocked-app.exe";
 const LIST_ID: &str = "l-test";
+/// A test block may run on a hidden check list, the only kind of block list left (R2 addendum).
+const CHECK_LIST_ID: &str = "check-l-test";
 /// One reply line may not be longer than 1 MiB (R34).
 const MAX_LINE: usize = 1024 * 1024;
 
@@ -307,13 +309,24 @@ fn make_fixture() {
     std::fs::copy(target_exe("ld-fixture.exe"), BLOCKED_EXE).expect("the fixture copy works");
 }
 
-/// Create the block list and start one block on it.
+/// Create a list and start one block on it. A test block runs on a hidden check list that
+/// blocks the fixture. A real block runs only on the one allow list (R2 addendum, 24 Nov
+/// 2026); here it allows nothing, so the fixture in the test scope is killed too (R47).
 fn start_block(client: &mut PipeClient, change: Change) {
-    let list = AppList {
-        id: LIST_ID.to_string(),
-        name: "integration".to_string(),
-        kind: ListKind::Block,
-        apps: vec![blocked_entry()],
+    let list = if matches!(change, Change::StartNow { .. }) {
+        AppList {
+            id: LIST_ID.to_string(),
+            name: "integration".to_string(),
+            kind: ListKind::Allow,
+            apps: vec![],
+        }
+    } else {
+        AppList {
+            id: CHECK_LIST_ID.to_string(),
+            name: "integration".to_string(),
+            kind: ListKind::Block,
+            apps: vec![blocked_entry()],
+        }
     };
     assert_eq!(
         client.call(&Request::Change {
@@ -479,7 +492,7 @@ fn r33_service_enforces() {
     start_block(
         &mut client,
         Change::StartTest {
-            list_id: LIST_ID.to_string(),
+            list_id: CHECK_LIST_ID.to_string(),
             minutes: 5,
             id: "t33".to_string(),
         },
@@ -503,7 +516,7 @@ fn r36_watchdog_restarts() {
     start_block(
         &mut client,
         Change::StartTest {
-            list_id: LIST_ID.to_string(),
+            list_id: CHECK_LIST_ID.to_string(),
             minutes: 5,
             id: "t36".to_string(),
         },
