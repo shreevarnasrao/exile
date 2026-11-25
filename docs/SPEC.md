@@ -202,6 +202,18 @@ Test: `r22_locked_actions_fail`.
 
 Addendum (22 Nov 2026): the Settings page banner says a change that makes Lockdown weaker is refused until every block ends. Nothing waits and nothing is applied later.
 
+Addendum (25 Nov 2026, owner's words: "i shouldn't be able to uninstall the app under any circumastance either during the block or when no block is running and throiugh any fucking method"):
+
+- Quit and uninstall fail at all times, with or without a block, and with trusted time known or not.
+- The Windows service never accepts a Stop control. `lockdownd uninstall` and `uninstall-check` exit 3 without asking the service, so a stopped or killed service opens nothing.
+- Windows Settings and Control Panel show no Uninstall button (`NoRemove`). The Start menu has no Uninstall shortcut.
+- On Linux, `apt remove` and `apt purge` are refused. An upgrade still works, and the new package restarts the service.
+- An update from a new installer still works. It renames the running files, and the service restarts into the new `lockdownd.exe`.
+- Only a dev-escape test build, which is never shipped (R40), keeps the old rule, so CI can remove its test service.
+- Limit: an administrator account can still force any program off (Windows or BIOS settings, offline disk access). That is closed on the machine, not in the app (DECISIONS, 25 Nov 2026).
+
+Tests: `never_quit_or_uninstall`, `r22_locked_actions_fail`, `part5_uninstall_check_lines`.
+
 ## Time
 
 Addendum (22 Nov 2026): saving a real block (a schedule or Start now, not a test) turns protection on. A block with protection off would lock the machine and close nothing. Test: `add_schedule_bounds_and_protection`.

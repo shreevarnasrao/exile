@@ -8,7 +8,9 @@ systemctl daemon-reload
 
 # Enable and start the enforcer (R36: if the service or the UI stops during a
 # block, the watchdog starts it again).
-systemctl enable --now lockdownd
+systemctl enable lockdownd
+# A fresh install starts the service; an upgrade restarts it into the new binary.
+systemctl restart lockdownd
 
 echo "Lockdown service installed and started."
 exit 0

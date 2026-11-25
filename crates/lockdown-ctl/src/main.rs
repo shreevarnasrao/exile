@@ -1,8 +1,8 @@
 //! lockdownctl: the scriptable client of the pipe, for tests and UI automation. Same rules as the UI.
 //!
 //! Every subcommand is turned into a `lock::Change` inside `Request::Change` and the JSON of the
-//! `Response` goes to stdout. Exit 0 on `Ok`/`Status`/`Recent` and on `uninstall-check` when
-//! nothing is locked, 3 on `Error` and on `uninstall-check` while locked, 2 on bad usage, 4
+//! `Response` goes to stdout. Exit 0 on `Ok`/`Status`/`Recent`, 3 on `Error` and always on
+//! `uninstall-check` (owner, 25 Nov 2026), 2 on bad usage, 4
 //! when the pipe cannot be opened (part 5). Argument parsing uses only std. Ids are random 16 hex
 //! characters. IST times use a local parser (the `ist` crate belongs to another worker):
 //! `days_from_civil*86400000 + h*3600000 + m*60000 - 19800000`. `add-app`/`remove-app` read the
@@ -579,22 +579,19 @@ fn ist(s: &str, bad: &dyn Fn() -> String) -> Result<i64, String> {
     )
 }
 
-/// The `uninstall-check` outcome for one status: the line an uninstall script prints, and
-/// the exit code: 3 while locked, 0 when not (R22). Pure, so the exact words carry tests.
-fn uninstall_check_reply(locked: bool) -> (i32, &'static str) {
-    if locked {
-        (3, "locked: a block is active or scheduled")
-    } else {
-        (0, "not locked")
-    }
+/// The `uninstall-check` outcome: the line an uninstall script prints, and exit 3. Owner
+/// rule (25 Nov 2026): always refused. Pure, so the exact words carry tests.
+fn uninstall_check_reply() -> (i32, &'static str) {
+    // Owner rule (25 Nov 2026): never, with or without a block.
+    (3, "Lockdown cannot be stopped or uninstalled, with or without a block")
 }
 
 /// `uninstall-check`: one short line on stdout, never the whole status JSON, and its exit
-/// code for the package's prerm: 3 while locked, 0 when not, 4 on any pipe failure (R22).
+/// code: 3 when the service answers (always refused), 4 on any pipe failure.
 fn uninstall_check(mut client: Client) -> i32 {
     match fetch_status(&mut client) {
-        Ok(status) => {
-            let (code, line) = uninstall_check_reply(status.locked);
+        Ok(_) => {
+            let (code, line) = uninstall_check_reply();
             println!("{line}");
             code
         }
@@ -901,15 +898,14 @@ mod tests {
         assert!(parse(&args(&["settings"])).is_err());
     }
 
-    /// Part 5: `uninstall-check` prints one short line and exits 3 while a block is active
-    /// or scheduled, 0 when not, never the whole status JSON which misled a test.
+    /// Part 5: `uninstall-check` prints one short line, never the whole status JSON which
+    /// misled a test. Owner rule (25 Nov 2026): it always exits 3, with or without a block.
     #[test]
     fn part5_uninstall_check_lines() {
         assert_eq!(
-            uninstall_check_reply(true),
-            (3, "locked: a block is active or scheduled")
+            uninstall_check_reply(),
+            (3, "Lockdown cannot be stopped or uninstalled, with or without a block")
         );
-        assert_eq!(uninstall_check_reply(false), (0, "not locked"));
     }
 
     #[test]

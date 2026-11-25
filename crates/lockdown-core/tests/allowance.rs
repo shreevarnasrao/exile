@@ -137,7 +137,7 @@ fn start_is_allowed_while_locked_and_the_block_stays_locked() {
     for change in [Change::Quit, Change::Uninstall] {
         assert_eq!(
             lock::apply(&mut s, change, Some(T + 2 * MIN), BOOT),
-            Err(LockError::Locked)
+            Err(LockError::Permanent)
         );
     }
 }
