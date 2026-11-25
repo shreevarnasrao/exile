@@ -68,13 +68,8 @@ export component SchedulesPage inherits PageScroll {
         SettingRow {
             icon: Icons.list;
             title: "List";
-            Select {
-                model: AppState.list-names;
-                current-index <=> AppState.schedule-list-index;
-                // The pick rides to the view-model at once, so the 2 s poll writes the same
-                // index back and Save blocks the list the user sees here.
-                selected(i) => { AppState.schedule-list-picked(i); }
-            }
+            description: "Your one allow list.";
+            Note { text: AppState.list-names.length > 0 ? AppState.list-names[0] : "No list yet"; color: Theme.text; vertical-alignment: center; }
         }
     }
     Card {

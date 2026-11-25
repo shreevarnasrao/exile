@@ -15,6 +15,7 @@ use lockdown_core::{
     lock::Change,
     model::{
         AppEntry, AppList, Breaks, EndRule, ListKind, Millis, Repeat, Schedule, Settings, State,
+        SELF_CHECK_ID_PREFIX,
     },
     schedule,
 };
@@ -489,8 +490,8 @@ impl AppVM {
             sched_lasts_m: "0".to_string(),
             sched_end_date: format!("{ey:04}-{emo:02}-{ed:02}"),
             sched_end_time: format!("{:02}:{:02}", etod / 3_600_000, (etod % 3_600_000) / 60_000),
-            // A new list is a block list unless the user picks Allow.
-            new_list_kind: 1,
+            // The one list is an allow list (owner, 24 Nov 2026).
+            new_list_kind: 0,
             sched_break_mode: break_mode,
             sched_work_min: work_min.clone(),
             sched_break_min: break_min.clone(),
@@ -1343,11 +1344,24 @@ impl AppVM {
         }
     }
 
-    /// R15: a new list, allow or block by the picker.
+    /// R15 (owner, 24 Nov 2026): the one list, always an allow list. A second list is
+    /// refused here, before the service refuses it too.
     pub fn new_list(&mut self, name: &str) {
         let n = name.trim();
         if n.is_empty() {
             self.message = Some("Name the new list".to_string());
+            return;
+        }
+        if self
+            .state
+            .lists
+            .iter()
+            .any(|l| !l.id.starts_with(SELF_CHECK_ID_PREFIX))
+        {
+            self.message = Some(
+                "Lockdown has one list, and it is an allow list. Edit that list on Lists."
+                    .to_string(),
+            );
             return;
         }
         let now = now_millis();
@@ -1356,11 +1370,7 @@ impl AppVM {
                 list: AppList {
                     id: format!("list-{now}"),
                     name: n.to_string(),
-                    kind: if self.new_list_kind >= 1 {
-                        ListKind::Block
-                    } else {
-                        ListKind::Allow
-                    },
+                    kind: ListKind::Allow,
                     apps: Vec::new(),
                 },
             },
@@ -1378,8 +1388,9 @@ impl AppVM {
             (i.clamp(0, 512) as usize).min(self.state.lists.len().saturating_sub(1));
     }
 
-    pub fn set_new_list_kind(&mut self, i: i32) {
-        self.new_list_kind = (i >= 1) as usize;
+    /// The kind of a new list: always Allow (owner, 24 Nov 2026), whatever is passed.
+    pub fn set_new_list_kind(&mut self, _i: i32) {
+        self.new_list_kind = 0;
     }
 
     // ---- Duration (R7, R8) ----
@@ -3601,15 +3612,14 @@ mod tests {
             vm.state.lists[0].name, "Deep work",
             "an empty name changes nothing"
         );
-        // A new list is a block list by default and becomes the chosen one.
+        // Owner, 24 Nov 2026: one list only. A second list is refused and nothing is sent.
         vm.new_list("Games");
-        assert_eq!(vm.state.lists.len(), 2);
-        assert_eq!(vm.state.lists[1].kind, ListKind::Block);
-        assert_eq!(vm.list_index, 1);
-        assert_eq!(vm.start_index, 1);
-        assert_eq!(vm.start_list_line(), "Games · Block list");
-        vm.delete_list();
         assert_eq!(vm.state.lists.len(), 1);
+        assert_eq!(
+            vm.message.as_deref(),
+            Some("Lockdown has one list, and it is an allow list. Edit that list on Lists.")
+        );
+        vm.message = None;
         // An unknown bare name adds nothing and says so.
         vm.add_by_name("no-such-app-xyz");
         assert!(matches!(vm.message.as_deref(), Some(m) if m.contains("cannot find")));

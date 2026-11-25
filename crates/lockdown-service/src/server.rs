@@ -772,12 +772,12 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
             st.lists.push(allow_list("l1", &["/home/u/ide"]));
-            st.lists.push(block_list("lb", &["/opt/games/game"]));
+            st.lists.push(block_list("check-lb", &["/opt/games/game"]));
             // Two long blocks: one started 4 minutes ago, one 6 minutes ago.
             st.schedules
                 .push(at_schedule("young", "l1", T0 - 4 * MIN, T0 + 26 * MIN));
             st.schedules
-                .push(at_schedule("old", "lb", T0 - 6 * MIN, T0 + 24 * MIN));
+                .push(at_schedule("old", "check-lb", T0 - 6 * MIN, T0 + 24 * MIN));
         });
         let mut e = engine_with(&dir, BOOT1, vec![proc(31, "/opt/games/game")]);
         anchor_now(&mut e, T0);
@@ -835,7 +835,8 @@ mod tests {
     }
 
     /// A Block list created with a hash-less, size-less entry stores the real sha256 and
-    /// size from the file, with the given path and name kept (RT6W-03).
+    /// size from the file, with the given path and name kept (RT6W-03). Since 24 Nov 2026
+    /// the only block list is the Health check's own ("check-" id), so these tests use one.
     #[test]
     fn rt6w03_create_list_backfills_hash_and_size() {
         let tmp = tempfile::tempdir().expect("temp dir");
@@ -843,7 +844,7 @@ mod tests {
         let file = tmp.path().join("kg.exe");
         std::fs::write(&file, b"lockdown backfill bytes").expect("written");
         save_seed(&dir, |_st| {});
-        let mut list = block_list("lb", &[]);
+        let mut list = block_list("check-lb", &[]);
         list.apps = vec![entry_for(&file, "kg.exe")];
         let mut e = engine_with(&dir, BOOT1, vec![]);
 
@@ -885,11 +886,11 @@ mod tests {
         stored.sha256 = Some("stored-sha-0123456789abcdef".to_string());
         stored.size = Some(12345);
         save_seed(&dir, |st| {
-            let mut l = block_list("lb", &[]);
+            let mut l = block_list("check-lb", &[]);
             l.apps = vec![stored.clone()];
             st.lists.push(l);
             st.schedules
-                .push(at_schedule("s1", "lb", T0, T0 + 10 * MIN));
+                .push(at_schedule("s1", "check-lb", T0, T0 + 10 * MIN));
             st.last_trusted = Some(T0);
         });
         let mut e = engine_with(&dir, BOOT1, vec![]);
@@ -898,7 +899,7 @@ mod tests {
         // The update carries the same game path with its hash lost, plus one new real app.
         let friend = tmp.path().join("friend.exe");
         std::fs::write(&friend, b"friend bytes").expect("written");
-        let mut updated = block_list("lb", &[]);
+        let mut updated = block_list("check-lb", &[]);
         updated.apps = vec![
             entry_for(&game, "game.exe"),
             entry_for(&friend, "friend.exe"),
@@ -919,7 +920,7 @@ mod tests {
             .state
             .lists
             .iter()
-            .find(|l| l.id == "lb")
+            .find(|l| l.id == "check-lb")
             .expect("the list is stored");
         assert_eq!(
             now_stored.apps[0], stored,
@@ -967,7 +968,7 @@ mod tests {
             assert!(free, "the engine is locked while the file is read");
             Ok(read_as(path))
         };
-        let mut list = block_list("lb", &[]);
+        let mut list = block_list("check-lb", &[]);
         list.apps = vec![AppEntry {
             name: "big-game".to_string(),
             sha256: None,
@@ -1000,7 +1001,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().to_path_buf();
         save_seed(&dir, |st| {
-            st.lists.push(block_list("lb", &[]));
+            st.lists.push(block_list("check-lb", &[]));
         });
         let engine = std::sync::Mutex::new(engine_with(&dir, BOOT1, vec![]));
         let lock = || engine.lock().expect("not poisoned");
@@ -1017,7 +1018,7 @@ mod tests {
             e.state.lists[0].apps = vec![stored_meanwhile.clone()];
             Ok(read_as(path))
         };
-        let mut list = block_list("lb", &[]);
+        let mut list = block_list("check-lb", &[]);
         list.apps = vec![AppEntry {
             sha256: None,
             size: None,
@@ -1046,7 +1047,7 @@ mod tests {
         save_seed(&dir, |_st| {});
         let engine = std::sync::Mutex::new(engine_with(&dir, BOOT1, vec![]));
         let missing = tmp.path().join("gone.exe");
-        let mut list = block_list("lb", &[]);
+        let mut list = block_list("check-lb", &[]);
         list.apps = vec![entry_for(&missing, "gone.exe")];
         let r = handle_shared(
             || engine.lock().expect("not poisoned"),
@@ -1134,7 +1135,7 @@ mod tests {
         });
         let mut e = engine_with(&dir, BOOT1, vec![]);
 
-        let mut list = block_list("lb", &[]);
+        let mut list = block_list("check-lb", &[]);
         list.apps = vec![entry_for(&file, "kg.exe")];
         assert_eq!(
             handle(
@@ -1160,7 +1161,7 @@ mod tests {
         let mut e = engine_with(&dir, BOOT1, vec![]);
         let gone = tmp.path().join("gone.exe");
 
-        let mut list = block_list("lb", &[]);
+        let mut list = block_list("check-lb", &[]);
         list.apps = vec![entry_for(&gone, "gone.exe")];
         assert_eq!(
             handle(
@@ -1193,18 +1194,18 @@ mod tests {
             stored
         };
         save_seed(&dir, |st| {
-            let mut l = block_list("lb", &[]);
+            let mut l = block_list("check-lb", &[]);
             l.apps = vec![stored.clone()];
             st.lists.push(l);
             st.schedules
-                .push(at_schedule("s1", "lb", T0, T0 + 10 * MIN));
+                .push(at_schedule("s1", "check-lb", T0, T0 + 10 * MIN));
             st.last_trusted = Some(T0);
         });
         let mut e = engine_with(&dir, BOOT1, vec![]);
         anchor_now(&mut e, T0);
         let gone = tmp.path().join("gone.exe");
 
-        let mut updated = block_list("lb", &[]);
+        let mut updated = block_list("check-lb", &[]);
         updated.apps = vec![entry_for(&game, "game.exe"), entry_for(&gone, "gone.exe")];
         assert_eq!(
             handle(
@@ -1219,7 +1220,7 @@ mod tests {
             .state
             .lists
             .iter()
-            .find(|l| l.id == "lb")
+            .find(|l| l.id == "check-lb")
             .expect("the list");
         assert_eq!(
             now_stored.apps,
@@ -1243,18 +1244,18 @@ mod tests {
             stored
         };
         save_seed(&dir, |st| {
-            let mut l = block_list("lb", &[]);
+            let mut l = block_list("check-lb", &[]);
             l.apps = vec![stored.clone()];
             st.lists.push(l);
             st.schedules
-                .push(at_schedule("s1", "lb", T0, T0 + 10 * MIN));
+                .push(at_schedule("s1", "check-lb", T0, T0 + 10 * MIN));
             st.last_trusted = Some(T0);
         });
         let mut e = engine_with(&dir, BOOT1, vec![]);
         anchor_now(&mut e, T0);
         std::fs::remove_file(&game).expect("the file is gone");
 
-        let mut updated = block_list("lb", &[]);
+        let mut updated = block_list("check-lb", &[]);
         updated.apps = vec![entry_for(&game, "game.exe")];
         assert_eq!(
             handle(
@@ -1269,7 +1270,7 @@ mod tests {
             .state
             .lists
             .iter()
-            .find(|l| l.id == "lb")
+            .find(|l| l.id == "check-lb")
             .expect("the list");
         assert_eq!(
             now_stored.apps,

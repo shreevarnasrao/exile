@@ -51,20 +51,17 @@ fn sched(id: &str, list_id: &str, start: Millis, end: Millis) -> Schedule {
     }
 }
 
-/// One blocklist and one allowlist, no schedules, generation 0.
+/// The one allow list (owner, 24 Nov 2026), no schedules, generation 0.
 fn base_state() -> State {
     State {
         generation: 0,
         settings: Settings::default(),
-        lists: vec![
-            list("block", "Games", ListKind::Block, &["C:/Games/game.exe"]),
-            list(
-                "allow",
-                "Coding",
-                ListKind::Allow,
-                &["C:/Tools/code.exe", "C:/Tools/git.exe"],
-            ),
-        ],
+        lists: vec![list(
+            "allow",
+            "Coding",
+            ListKind::Allow,
+            &["C:/Tools/code.exe", "C:/Tools/git.exe"],
+        )],
         schedules: Vec::new(),
         recent: Vec::new(),
         last_trusted: None,
@@ -79,7 +76,7 @@ fn active_locked() -> State {
         lock::apply(
             &mut state,
             Change::StartNow {
-                list_id: "block".to_string(),
+                list_id: "allow".to_string(),
                 minutes: 30,
                 id: "now".to_string()
             },
@@ -98,7 +95,7 @@ fn future_locked() -> State {
         lock::apply(
             &mut state,
             Change::AddSchedule {
-                schedule: sched("later", "block", T + 10 * MIN, T + 40 * MIN)
+                schedule: sched("later", "allow", T + 10 * MIN, T + 40 * MIN)
             },
             Some(T),
             BOOT
@@ -111,9 +108,9 @@ fn future_locked() -> State {
 #[test]
 fn r18_saved_schedule_is_fixed() {
     let mut state = base_state();
-    let future = sched("future", "block", T + 10 * MIN, T + 40 * MIN);
-    let active = sched("active", "block", T - 5 * MIN, T + 20 * MIN);
-    let mut repeat = sched("repeat", "block", T, T + 60 * MIN);
+    let future = sched("future", "allow", T + 10 * MIN, T + 40 * MIN);
+    let active = sched("active", "allow", T - 5 * MIN, T + 20 * MIN);
+    let mut repeat = sched("repeat", "allow", T, T + 60 * MIN);
     repeat.repeat = Some(Repeat::Daily { until: T + 2 * DAY });
     for s in [&future, &active, &repeat] {
         assert_eq!(
@@ -192,13 +189,13 @@ fn r18_saved_schedule_is_fixed() {
         end: EndRule::UntilRestart {
             boot_id: "old-boot".to_string(),
         },
-        ..sched("past", "block", T, T)
+        ..sched("past", "allow", T, T)
     };
     let this_boot = Schedule {
         end: EndRule::UntilRestart {
             boot_id: BOOT.to_string(),
         },
-        ..sched("cur", "block", T, T)
+        ..sched("cur", "allow", T, T)
     };
     let mut probe = base_state();
     assert!(!lock::is_locked(&probe, None, BOOT));
@@ -262,7 +259,7 @@ fn r20_stricter_only() {
         lock::apply(
             &mut state,
             Change::StartNow {
-                list_id: "block".to_string(),
+                list_id: "allow".to_string(),
                 minutes: 30,
                 id: "now".to_string()
             },
@@ -316,91 +313,26 @@ fn r20_stricter_only() {
         ),
         Err(LockError::Locked)
     );
-    // In use: a larger blocklist (stricter) passes, a smaller one fails.
-    assert_eq!(
-        lock::apply(
-            &mut state,
-            Change::UpdateList {
-                list: list(
-                    "block",
-                    "Games",
-                    ListKind::Block,
-                    &["C:/Games/game.exe", "C:/Games/game2.exe"]
-                )
-            },
-            Some(T),
-            BOOT
-        ),
-        Ok(())
-    );
-    assert_eq!(
-        lock::apply(
-            &mut state,
-            Change::UpdateList {
-                list: list("block", "Games", ListKind::Block, &["C:/Games/game2.exe"])
-            },
-            Some(T),
-            BOOT
-        ),
-        Err(LockError::Locked)
-    );
-    // In use: the kind may not change.
-    assert_eq!(
-        lock::apply(
-            &mut state,
-            Change::UpdateList {
-                list: list(
-                    "block",
-                    "Games",
-                    ListKind::Allow,
-                    &["C:/Games/game.exe", "C:/Games/game2.exe"]
-                )
-            },
-            Some(T),
-            BOOT
-        ),
-        Err(LockError::Locked)
-    );
+    // In use: the kind may not change, and a block list is never allowed (24 Nov 2026).
+    assert!(lock::apply(
+        &mut state,
+        Change::UpdateList {
+            list: list("allow", "Coding", ListKind::Block, &["C:/Tools/code.exe"])
+        },
+        Some(T),
+        BOOT
+    )
+    .is_err());
     // In use: a name change is allowed.
     assert_eq!(
         lock::apply(
             &mut state,
             Change::UpdateList {
                 list: list(
-                    "block",
-                    "Games evening",
-                    ListKind::Block,
-                    &["C:/Games/game.exe", "C:/Games/game2.exe"]
-                )
-            },
-            Some(T),
-            BOOT
-        ),
-        Ok(())
-    );
-
-    // A list no schedule uses can be edited freely, also while locked, and a new list can be
-    // created while locked.
-    assert_eq!(
-        lock::apply(
-            &mut state,
-            Change::CreateList {
-                list: list("spare", "Spare", ListKind::Block, &[])
-            },
-            Some(T),
-            BOOT
-        ),
-        Ok(())
-    );
-    assert_eq!(
-        lock::apply(
-            &mut state,
-            Change::UpdateList {
-                list: list(
-                    "spare",
-                    "Spare time",
+                    "allow",
+                    "Coding evening",
                     ListKind::Allow,
-                    &["C:/Anything/x.exe"]
+                    &["C:/Tools/code.exe"]
                 )
             },
             Some(T),
@@ -408,28 +340,17 @@ fn r20_stricter_only() {
         ),
         Ok(())
     );
-    // A list in use cannot be deleted; a free list can.
+    // A list in use cannot be deleted.
     assert_eq!(
         lock::apply(
             &mut state,
             Change::DeleteList {
-                id: "block".to_string()
+                id: "allow".to_string()
             },
             Some(T),
             BOOT
         ),
         Err(LockError::Locked)
-    );
-    assert_eq!(
-        lock::apply(
-            &mut state,
-            Change::DeleteList {
-                id: "spare".to_string()
-            },
-            Some(T),
-            BOOT
-        ),
-        Ok(())
     );
     assert_eq!(
         state
@@ -437,7 +358,116 @@ fn r20_stricter_only() {
             .iter()
             .map(|l| l.id.as_str())
             .collect::<Vec<_>>(),
-        vec!["block", "allow"]
+        vec!["allow"]
+    );
+}
+
+/// Owner, 24 Nov 2026: one list, and it is an allow list. A second list and a block list are
+/// refused, locked or not; only the Health check's hidden list may stand beside it, and no
+/// real block runs on that one.
+#[test]
+fn one_allow_list_only() {
+    let mut state = base_state();
+    for kind in [ListKind::Allow, ListKind::Block] {
+        assert_eq!(
+            lock::apply(
+                &mut state,
+                Change::CreateList {
+                    list: list("second", "Second", kind, &["C:/Web/chrome.exe"])
+                },
+                Some(T),
+                BOOT
+            ),
+            Err(LockError::Invalid(
+                "Lockdown has one list, and it is an allow list. Edit that list on Lists."
+                    .to_string()
+            ))
+        );
+    }
+    assert!(lock::apply(
+        &mut state,
+        Change::UpdateList {
+            list: list("allow", "Coding", ListKind::Block, &[])
+        },
+        Some(T),
+        BOOT
+    )
+    .is_err());
+    // The Health check's list may exist, but a real block never runs on it.
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::CreateList {
+                list: list(
+                    "check-1",
+                    "Lockdown self-check",
+                    ListKind::Block,
+                    &["C:/x.exe"]
+                )
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    for change in [
+        Change::StartNow {
+            list_id: "check-1".to_string(),
+            minutes: 30,
+            id: "n1".to_string(),
+        },
+        Change::AddSchedule {
+            schedule: sched("s1", "check-1", T + MIN, T + 31 * MIN),
+        },
+    ] {
+        assert_eq!(
+            lock::apply(&mut state, change, Some(T), BOOT),
+            Err(LockError::Invalid(
+                "a block runs only on your allow list".to_string()
+            ))
+        );
+    }
+    // A block list left in an old state file cannot carry a real block either.
+    state.lists.push(list(
+        "old",
+        "Games",
+        ListKind::Block,
+        &["C:/Games/game.exe"],
+    ));
+    assert!(lock::apply(
+        &mut state,
+        Change::StartNow {
+            list_id: "old".to_string(),
+            minutes: 30,
+            id: "n2".to_string(),
+        },
+        Some(T),
+        BOOT
+    )
+    .is_err());
+    // With the one list gone (nothing uses it), a new one may be made.
+    let mut fresh = base_state();
+    assert_eq!(
+        lock::apply(
+            &mut fresh,
+            Change::DeleteList {
+                id: "allow".to_string()
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        lock::apply(
+            &mut fresh,
+            Change::CreateList {
+                list: list("new", "Study", ListKind::Allow, &[])
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
     );
 }
 
@@ -449,7 +479,7 @@ fn r21_start_now() {
         lock::apply(
             &mut state,
             Change::StartNow {
-                list_id: "block".to_string(),
+                list_id: "allow".to_string(),
                 minutes: 30,
                 id: "n1".to_string()
             },
@@ -464,7 +494,7 @@ fn r21_start_now() {
             lock::apply(
                 &mut state,
                 Change::StartNow {
-                    list_id: "block".to_string(),
+                    list_id: "allow".to_string(),
                     minutes,
                     id: "n1".to_string()
                 },
@@ -495,7 +525,7 @@ fn r21_start_now() {
         lock::apply(
             &mut state,
             Change::StartNow {
-                list_id: "block".to_string(),
+                list_id: "allow".to_string(),
                 minutes: 30,
                 id: "n1".to_string()
             },
@@ -510,7 +540,7 @@ fn r21_start_now() {
         added,
         &Schedule {
             id: "n1".to_string(),
-            list_id: "block".to_string(),
+            list_id: "allow".to_string(),
             start: T,
             end: EndRule::At { end: T + 30 * MIN },
             repeat: None,
@@ -528,7 +558,7 @@ fn r21_start_now() {
         lock::apply(
             &mut state,
             Change::StartNow {
-                list_id: "block".to_string(),
+                list_id: "allow".to_string(),
                 minutes: 30,
                 id: "n1".to_string()
             },
@@ -557,7 +587,12 @@ fn r22_locked_actions_fail() {
             },
         }),
         Box::new(move |_: &State| Change::UpdateList {
-            list: list("block", "Games", ListKind::Block, &[]),
+            list: list(
+                "allow",
+                "Coding",
+                ListKind::Allow,
+                &["C:/Tools/code.exe", "C:/Tools/git.exe", "C:/Web/chrome.exe"],
+            ),
         }),
         Box::new(move |s: &State| Change::UpdateSettings {
             settings: Settings {
@@ -646,9 +681,9 @@ fn r22_locked_actions_fail() {
         state
             .lists
             .iter()
-            .find(|l| l.id == "block")
+            .find(|l| l.id == "allow")
             .map(|l| l.apps.len()),
-        Some(0),
+        Some(3),
         "the loosened list edit went through when nothing was scheduled"
     );
     assert_eq!(
@@ -667,7 +702,7 @@ fn r28_chrome_blocked_by_default() {
         lock::apply(
             &mut state,
             Change::StartTest {
-                list_id: "block".to_string(),
+                list_id: "allow".to_string(),
                 minutes: 5,
                 id: "t".to_string()
             },
@@ -750,7 +785,7 @@ fn r28_chrome_blocked_by_default() {
         lock::apply(
             &mut empty,
             Change::StartTest {
-                list_id: "block".to_string(),
+                list_id: "allow".to_string(),
                 minutes: 5,
                 id: "t2".to_string()
             },
@@ -793,7 +828,7 @@ fn r31_test_mode_cancel() {
             lock::apply(
                 &mut state,
                 Change::StartTest {
-                    list_id: "block".to_string(),
+                    list_id: "allow".to_string(),
                     minutes,
                     id: "t1".to_string()
                 },
@@ -810,7 +845,7 @@ fn r31_test_mode_cancel() {
         lock::apply(
             &mut state,
             Change::StartTest {
-                list_id: "block".to_string(),
+                list_id: "allow".to_string(),
                 minutes: 5,
                 id: "t1".to_string()
             },
@@ -824,7 +859,7 @@ fn r31_test_mode_cancel() {
         lock::apply(
             &mut state,
             Change::StartTest {
-                list_id: "block".to_string(),
+                list_id: "allow".to_string(),
                 minutes: 5,
                 id: "t1".to_string()
             },
@@ -895,7 +930,7 @@ fn r31_test_mode_cancel() {
         lock::apply(
             &mut state,
             Change::StartNow {
-                list_id: "block".to_string(),
+                list_id: "allow".to_string(),
                 minutes: 30,
                 id: "n1".to_string()
             },
@@ -964,43 +999,28 @@ fn r52_in_use_list_edit_compares_whole_entries() {
     // Regression (lead review): a same-path entry with fewer stored identity fields loosens the
     // match, so it must count as an edit that is not stricter.
     let mut state = base_state();
-    state.lists[1].apps[0].product_name = Some("Visual Studio Code".to_string());
-    state.lists[0].apps[0].sha256 = Some("ab".repeat(32));
-    for list_id in ["allow", "block"] {
-        assert_eq!(
-            lock::apply(
-                &mut state,
-                Change::StartNow {
-                    list_id: list_id.to_string(),
-                    minutes: 30,
-                    id: format!("now-{list_id}"),
-                },
-                Some(T),
-                BOOT
-            ),
-            Ok(())
-        );
-    }
+    state.lists[0].apps[0].product_name = Some("Visual Studio Code".to_string());
+    assert_eq!(
+        lock::apply(
+            &mut state,
+            Change::StartNow {
+                list_id: "allow".to_string(),
+                minutes: 30,
+                id: "now-allow".to_string(),
+            },
+            Some(T),
+            BOOT
+        ),
+        Ok(())
+    );
     let before = state.clone();
 
-    let mut allow = state.lists[1].clone();
+    let mut allow = state.lists[0].clone();
     allow.apps[0].product_name = None;
     assert_eq!(
         lock::apply(
             &mut state,
             Change::UpdateList { list: allow },
-            Some(T + 60_000),
-            BOOT
-        ),
-        Err(LockError::Locked)
-    );
-
-    let mut block = state.lists[0].clone();
-    block.apps[0].sha256 = None;
-    assert_eq!(
-        lock::apply(
-            &mut state,
-            Change::UpdateList { list: block },
             Some(T + 60_000),
             BOOT
         ),
@@ -1078,16 +1098,16 @@ fn r18_scheduled_block_can_start_now_and_end_later() {
 #[test]
 fn r18_tighten_refuses_what_it_cannot_do() {
     let mut state = base_state();
-    let mut repeat = sched("repeat", "block", T, T + 60 * MIN);
+    let mut repeat = sched("repeat", "allow", T, T + 60 * MIN);
     repeat.repeat = Some(Repeat::Daily { until: T + 2 * DAY });
-    let mut restart = sched("restart", "block", T, T + 60 * MIN);
+    let mut restart = sched("restart", "allow", T, T + 60 * MIN);
     restart.end = EndRule::UntilRestart {
         boot_id: BOOT.to_string(),
     };
     for s in [
         repeat,
         restart,
-        sched("over", "block", T - 60 * MIN, T - MIN),
+        sched("over", "allow", T - 60 * MIN, T - MIN),
     ] {
         state.schedules.push(s);
     }
@@ -1095,7 +1115,7 @@ fn r18_tighten_refuses_what_it_cannot_do() {
         lock::apply(
             &mut state,
             Change::StartTest {
-                list_id: "block".to_string(),
+                list_id: "allow".to_string(),
                 minutes: 5,
                 id: "test".to_string()
             },
@@ -1143,7 +1163,7 @@ fn add_schedule_bounds_and_protection() {
 
     // A weekday outside 0..=6 never matches a day, so the repeat would never enforce.
     let mut state = base_state();
-    let mut s = sched("w", "block", T + MIN, T + 31 * MIN);
+    let mut s = sched("w", "allow", T + MIN, T + 31 * MIN);
     s.repeat = Some(Repeat::Weekdays {
         days: vec![7],
         until: T + 30 * DAY,
@@ -1153,29 +1173,29 @@ fn add_schedule_bounds_and_protection() {
 
     // One block lasts at most one year (R18 addendum, R21), as for StartNow and tighten.
     let year = 525_600 * MIN;
-    let s = sched("y", "block", T + MIN, T + MIN + year + MIN);
+    let s = sched("y", "allow", T + MIN, T + MIN + year + MIN);
     assert!(invalid(add(&mut state, s)), "over a year");
-    let s = sched("y", "block", T + MIN, T + MIN + year);
+    let s = sched("y", "allow", T + MIN, T + MIN + year);
     assert_eq!(add(&mut state, s), Ok(()), "exactly a year");
 
     // R53: the intention holds at most 80 characters.
-    let mut s = sched("i", "block", T + MIN, T + 31 * MIN);
+    let mut s = sched("i", "allow", T + MIN, T + 31 * MIN);
     s.intention = Some("x".repeat(81));
     assert!(invalid(add(&mut state, s)), "81 characters");
-    let mut s = sched("i", "block", T + MIN, T + 31 * MIN);
+    let mut s = sched("i", "allow", T + MIN, T + 31 * MIN);
     s.intention = Some("é".repeat(80));
     assert_eq!(add(&mut state, s), Ok(()), "80 characters, not bytes");
 
     // Schedule ids are 1 to 64 characters.
-    let s = sched(&"a".repeat(65), "block", T + MIN, T + 31 * MIN);
+    let s = sched(&"a".repeat(65), "allow", T + MIN, T + 31 * MIN);
     assert!(invalid(add(&mut state, s)), "65-character id");
-    let s = sched("", "block", T + MIN, T + 31 * MIN);
+    let s = sched("", "allow", T + MIN, T + 31 * MIN);
     assert!(invalid(add(&mut state, s)), "empty id");
 
     // A real block switches protection on; with it off the block would close nothing.
     let mut state = base_state();
     state.settings.protection_on = false;
-    let s = sched("p", "block", T + MIN, T + 31 * MIN);
+    let s = sched("p", "allow", T + MIN, T + 31 * MIN);
     assert_eq!(add(&mut state, s), Ok(()));
     assert!(state.settings.protection_on, "AddSchedule");
     let mut state = base_state();
@@ -1183,7 +1203,7 @@ fn add_schedule_bounds_and_protection() {
     let r = lock::apply(
         &mut state,
         Change::StartNow {
-            list_id: "block".to_string(),
+            list_id: "allow".to_string(),
             minutes: 30,
             id: "now-1".to_string(),
         },
