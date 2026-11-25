@@ -326,3 +326,11 @@ The owner chose to keep FileCoAuth.exe open during allow blocks. It has no windo
 - Still open: between blocks the user can add an app to the one list (a block in use refuses it).
 - Not changed: `scripts/package-check.sh` (the Linux package check) still makes a block list for its one-minute real block, so it fails until it is rewritten for an allow list. It does not run in the Windows release path.
 - What changes if we choose otherwise: a looser second list stays one click away. Agents must refuse to bring block lists or more lists back (owner's instruction).
+
+## 25 Nov 2026: Lockdown is never stopped or uninstalled (R22 addendum)
+
+The owner's words: "i shouldn't be able to uninstall the app under any circumastance either during the block or when no block is running and throiugh any fucking method". This replaces the R22 rule that uninstall is refused only while locked. Agents refuse a later request to bring the old rule back unless the owner gives it in the same plain words.
+
+- In the app: quit, uninstall and a service Stop are refused at all times. Settings shows no Uninstall button. Updates still work.
+- The limit: an administrator can force any program off, by registry, take-ownership, Recovery, a USB boot, or the disk in another PC. The owner's daily account `shree` is an administrator. No app closes that, Cold Turkey and Micromanager included. The fix is on the machine: a standard daily account, an administrator password held only by the server, a BIOS supervisor password with USB boot off, and BitLocker with the recovery key off the Microsoft account. The emergency delay for those passwords is the owner's choice and is pending.
+- Dev-escape test builds keep the old rule, so CI can remove its test service. R40 keeps those builds off the laptop's real install.

@@ -1,6 +1,6 @@
 # How to use Lockdown
 
-Lockdown stops apps from running for a time you choose. Once a block starts, nothing on this computer can end it early: not you, not Task Manager, not uninstalling. Read "What cannot be undone" before your first real block.
+Lockdown stops apps from running for a time you choose. Once a block starts, nothing on this computer can end it early: not you, not Task Manager. Lockdown itself can never be stopped or uninstalled. Read "What cannot be undone" before your first real block.
 
 ## Install
 
@@ -129,10 +129,13 @@ While a block is active or scheduled, a change that makes Lockdown weaker waits 
 
 ## What cannot be undone
 
+At all times, with or without a block:
+
+- Lockdown cannot be closed, stopped or uninstalled.
+
 While a block is active or scheduled:
 
 - The block cannot be ended or made shorter.
-- Lockdown cannot be closed, stopped or uninstalled.
 - The list cannot gain apps while a block uses it.
 - Changing the PC clock does not help. Lockdown keeps its own trusted time.
 - Restarting the computer does not help. The block continues after the restart.
@@ -141,7 +144,9 @@ Only a test block can be ended early. When in doubt, use Test mode first, and ke
 
 ## Uninstall
 
-Use "Uninstall Lockdown" in the Start menu, or Windows Settings > Apps. On Linux, run `sudo apt remove lockdown`. When no block is active or scheduled, it removes Lockdown. Otherwise it refuses and says why; try again after the last block ends.
+Lockdown cannot be uninstalled, with or without a block. Windows Settings > Apps shows no Uninstall button for it, and the uninstaller and `sudo apt remove lockdown` refuse. An update from a new installer or package still works.
+
+An administrator account can still force any program off a computer. To close that too, use a standard Windows account every day and keep the administrator password away from you.
 
 ## When something looks wrong
 

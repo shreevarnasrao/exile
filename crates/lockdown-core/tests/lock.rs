@@ -660,7 +660,8 @@ fn r22_locked_actions_fail() {
     assert!(work.settings.chrome_allowed.is_empty());
     assert_eq!(work.generation, 2);
 
-    // When nothing is scheduled, all the same actions succeed.
+    // When nothing is scheduled, the same actions succeed, except Quit and Uninstall: they
+    // are refused at all times (owner, 25 Nov 2026).
     let mut state = base_state();
     assert_eq!(
         state.generation, 0,
@@ -668,7 +669,11 @@ fn r22_locked_actions_fail() {
     );
     for op in &loosening_ops {
         let change = op(&state);
-        assert_eq!(lock::apply(&mut state, change, Some(T), BOOT), Ok(()));
+        let expected = match change {
+            Change::Quit | Change::Uninstall => Err(LockError::Permanent),
+            _ => Ok(()),
+        };
+        assert_eq!(lock::apply(&mut state, change, Some(T), BOOT), expected);
     }
     assert!(!state.settings.protection_on);
     assert!(!state.settings.block_task_manager);
@@ -690,6 +695,30 @@ fn r22_locked_actions_fail() {
         state.generation, 6,
         "Quit and Uninstall do not bump the generation"
     );
+}
+
+/// Owner rule (25 Nov 2026): Lockdown is never stopped or uninstalled, with or without a
+/// block, and with trusted time known or not.
+#[test]
+fn never_quit_or_uninstall() {
+    let setups = [
+        (base_state(), "nothing scheduled"),
+        (active_locked(), "active block"),
+        (future_locked(), "future schedule"),
+    ];
+    for (setup, label) in setups {
+        for now in [Some(T), None] {
+            for change in [Change::Quit, Change::Uninstall] {
+                let mut work = setup.clone();
+                assert_eq!(
+                    lock::apply(&mut work, change, now, BOOT),
+                    Err(LockError::Permanent),
+                    "{label}, now {now:?}"
+                );
+                assert_eq!(work, setup, "{label}: nothing changes");
+            }
+        }
+    }
 }
 
 #[test]
@@ -875,8 +904,8 @@ fn r31_test_mode_cancel() {
     assert!(!lock::is_locked(&state, Some(T), BOOT));
     assert_eq!(
         lock::apply(&mut state, Change::Quit, Some(T), BOOT),
-        Ok(()),
-        "a test-mode block does not lock Quit"
+        Err(LockError::Permanent),
+        "a test block does not lock the machine, but Quit is refused at all times (owner, 25 Nov 2026)"
     );
     assert_eq!(state.generation, 1, "Quit changes nothing");
 

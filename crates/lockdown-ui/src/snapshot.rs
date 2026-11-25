@@ -458,7 +458,7 @@ pub fn build(vm: &AppVM, icons: &mut IconCache, seq: u64) -> Snapshot {
         tampered_text: vm.tampered_banner().unwrap_or_default().to_string(),
         locked_text: vm
             .locked_banner()
-            .map(|_| "Lockdown cannot be closed, stopped or uninstalled until every block ends.")
+            .map(|_| "Until every block ends, nothing can be loosened. Lockdown can never be stopped or uninstalled.")
             .unwrap_or_default()
             .to_string(),
         side_title,

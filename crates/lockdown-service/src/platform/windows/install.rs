@@ -8,9 +8,11 @@
 //! SYSTEM-only key file, and then starts the service.
 //!
 //! `ensure` is the watchdog's job (R36): it starts the service when it exists and is not
-//! running. `uninstall` asks the service through the pipe (R22: refused while locked), then
+//! running. A release `uninstall` always refuses (owner, 25 Nov 2026). A dev-escape test build
+//! asks the service through the pipe (R22: refused while locked), then
 //! deletes the tasks, the SafeBoot keys, the service and the data directory.
-//! `uninstall-check` answers: 0 not locked, 3 locked, 4 unreachable.
+//! `uninstall-check` answers 3 in a release build; in a test build 0 not locked, 3 locked,
+//! 4 unreachable.
 
 use std::io::{self, Read as _, Write as _};
 use std::os::windows::ffi::OsStrExt;
@@ -275,6 +277,10 @@ pub fn ensure() -> i32 {
 /// saved state exists at all (a fresh or never-started install) may an unreachable service be
 /// removed.
 pub fn uninstall() -> i32 {
+    if !cfg!(feature = "dev-escape") {
+        eprintln!("lockdownd uninstall: {NEVER_REMOVED}");
+        return 3;
+    }
     let deadline = Instant::now() + UNINSTALL_WAIT;
     loop {
         match ask_uninstall() {
@@ -298,6 +304,11 @@ pub fn uninstall() -> i32 {
     println!("uninstalled {SERVICE_NAME}");
     0
 }
+
+/// Owner rule (25 Nov 2026): a release build is never removed, with or without a block. It
+/// does not ask the service, so a stopped or killed service opens nothing either. Only a
+/// dev-escape test build (never shipped, R40) keeps the R22 path for CI's test service.
+const NEVER_REMOVED: &str = "Lockdown cannot be stopped or uninstalled, with or without a block.";
 
 /// How long `uninstall` waits for an unreachable service to come back.
 const UNINSTALL_WAIT: Duration = Duration::from_secs(30);
@@ -326,6 +337,10 @@ fn has_saved_state(dir: &Path) -> bool {
 
 /// `lockdownd uninstall-check`: 0 when not locked, 3 when locked, 4 when unreachable.
 pub fn uninstall_check() -> i32 {
+    if !cfg!(feature = "dev-escape") {
+        println!("{NEVER_REMOVED}");
+        return 3;
+    }
     let token = match read_token() {
         Ok(token) => token,
         Err(err) => {
