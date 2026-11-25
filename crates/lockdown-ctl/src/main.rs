@@ -904,7 +904,10 @@ mod tests {
     fn part5_uninstall_check_lines() {
         assert_eq!(
             uninstall_check_reply(),
-            (3, "Lockdown cannot be stopped or uninstalled, with or without a block")
+            (
+                3,
+                "Lockdown cannot be stopped or uninstalled, with or without a block"
+            )
         );
     }
 

@@ -904,8 +904,8 @@ fn r31_test_mode_cancel() {
     assert!(!lock::is_locked(&state, Some(T), BOOT));
     assert_eq!(
         lock::apply(&mut state, Change::Quit, Some(T), BOOT),
-        Ok(()),
-        "a test-mode block does not lock Quit"
+        Err(LockError::Permanent),
+        "a test block does not lock the machine, but Quit is refused at all times (owner, 25 Nov 2026)"
     );
     assert_eq!(state.generation, 1, "Quit changes nothing");
 

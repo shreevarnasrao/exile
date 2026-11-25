@@ -43,7 +43,7 @@ pub const TAMPERED_TEXT: &str = "The saved state was changed outside Lockdown. O
 
 /// The locked banner (R22): what is locked now.
 pub const LOCKED_TEXT: &str =
-    "Locked now: turn protection off, and edits that loosen an active list. Quit and uninstall are never allowed.";
+    "Locked now: turn protection off, and edits that loosen an active list. You can never quit or uninstall Lockdown.";
 
 /// The v1 list file format: `{"format":"lockdown-list/1","list":AppList}` (R5, R6).
 pub const LIST_FORMAT: &str = "lockdown-list/1";
