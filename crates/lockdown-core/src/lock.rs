@@ -94,6 +94,25 @@ pub enum LockError {
     NotFound,
     #[error("invalid: {0}")]
     Invalid(String),
+    #[error("Lockdown cannot be stopped or uninstalled, with or without a block")]
+    Permanent,
+}
+
+/// Owner rule (25 Nov 2026): Lockdown is never stopped or uninstalled, with or without a
+/// block. Only a dev-escape test build (never shipped, R40) keeps the old rule, so CI can
+/// remove its test service when nothing is locked.
+pub fn quit_or_uninstall(
+    state: &State,
+    now: Option<Millis>,
+    boot_id: &str,
+) -> Result<(), LockError> {
+    if !cfg!(feature = "dev-escape") {
+        return Err(LockError::Permanent);
+    }
+    if is_locked(state, now, boot_id) {
+        return Err(LockError::Locked);
+    }
+    Ok(())
 }
 
 /// The refusal of a second list or a block list (owner, 24 Nov 2026).
@@ -208,7 +227,8 @@ pub fn can_tighten(s: &Schedule) -> bool {
 }
 
 /// Apply one change. On error the state is unchanged. On success `generation` grows by one.
-/// `Quit` and `Uninstall` change nothing; they return Ok only when not locked.
+/// `Quit` and `Uninstall` change nothing; a release build always refuses them (see
+/// [`quit_or_uninstall`]).
 pub fn apply(
     state: &mut State,
     change: Change,
@@ -535,13 +555,8 @@ pub fn apply(
                 state.settings.chrome_allowed.push(entry);
             }
         }
-        // Locked while locked; otherwise no state change and no generation bump (R22).
-        Change::Quit | Change::Uninstall => {
-            if is_locked(state, now, boot_id) {
-                return Err(LockError::Locked);
-            }
-            return Ok(());
-        }
+        // Never in a release build (owner, 25 Nov 2026); no state change, no generation bump.
+        Change::Quit | Change::Uninstall => return quit_or_uninstall(state, now, boot_id),
     }
     state.generation += 1;
     Ok(())

@@ -4,7 +4,7 @@
 # Steps:
 #   1. /usr/lib/lockdown/lockdownd uninstall-check
 #        exit 0: nothing enforced, the removal may go ahead.
-#        exit 3: a block is active or scheduled. Print the R22 message, and
+#        exit 3: refused (always in a release build, owner 25 Nov 2026). Print the message, and
 #                exit 1 so dpkg refuses the removal (dpkg then keeps the package).
 #        exit 4: the service does not answer. Allowed only when the state dir
 #                /var/lib/lockdown has no saved state file; otherwise exit 1.
@@ -13,7 +13,13 @@ set -e
 
 LOCKDOWN=/usr/lib/lockdown/lockdownd
 STATE_DIR=/var/lib/lockdown
-R22="A block is active or scheduled. Lockdown cannot be removed until every block has ended."
+R22="Lockdown cannot be removed, with or without a block."
+
+# An upgrade is not a removal: the new package's postinst restarts the service into the new
+# binary. A remove or a purge always asks the service, which refuses it (owner, 25 Nov 2026).
+if [ "${1:-}" = "upgrade" ]; then
+  exit 0
+fi
 
 rc=0
 if [ -x "$LOCKDOWN" ]; then

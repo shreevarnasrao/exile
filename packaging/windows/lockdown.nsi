@@ -107,7 +107,8 @@ Section "Install"
   CreateDirectory "$SMPROGRAMS\Lockdown"
   CreateShortCut "$SMPROGRAMS\Lockdown\Lockdown.lnk" "$INSTDIR\lockdown.exe"
   CreateShortCut "$SMPROGRAMS\Lockdown\Lockdown control (lockdownctl).lnk" "$INSTDIR\lockdownctl.exe"
-  CreateShortCut "$SMPROGRAMS\Lockdown\Uninstall Lockdown.lnk" "$INSTDIR\uninstall.exe"
+  ; No "Uninstall Lockdown" shortcut (owner, 25 Nov 2026); an old one goes.
+  Delete "$SMPROGRAMS\Lockdown\Uninstall Lockdown.lnk"
 
   ; Add/Remove Programs (R49).
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Lockdown" \
@@ -126,9 +127,12 @@ Section "Install"
     "QuietUninstallString" "$INSTDIR\uninstall.exe /S"
   WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Lockdown" "NoModify" 1
   WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Lockdown" "NoRepair" 1
+  ; Owner rule (25 Nov 2026): never removed. Settings and Control Panel show no Uninstall
+  ; button; the uninstaller itself refuses too (lockdownd uninstall exits 3).
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Lockdown" "NoRemove" 1
 SectionEnd
 
-; --- Uninstall section: ask the service first, refuse while locked (R22) ---
+; --- Uninstall section: a release lockdownd always refuses (owner, 25 Nov 2026) ---
 Section "Uninstall"
   SetShellVarContext all
   DetailPrint "Asking lockdownd to uninstall itself..."
@@ -143,7 +147,7 @@ Section "Uninstall"
     Abort
   un_locked:
     MessageBox MB_ICONSTOP \
-      "A block is active or scheduled. Lockdown cannot be removed until every block has ended." /SD IDOK
+      "Lockdown cannot be removed, with or without a block." /SD IDOK
     Abort
   un_unreachable:
     MessageBox MB_ICONSTOP \

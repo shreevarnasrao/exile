@@ -402,7 +402,7 @@ type Reporter = Box<dyn FnMut(ServiceControlAccept) -> Result<(), String> + Send
 const REPORT_LOG_EVERY: Duration = Duration::from_secs(60);
 
 /// The tick loop (R33): one engine step every 500 ms, log the events, and refresh the
-/// accepted controls each tick — Stop only when the machine is not locked (R22). Service
+/// accepted controls each tick — never Stop in a release build (owner, 25 Nov 2026). Service
 /// finding 5 (22 Nov 2026): a failed status report never ends the loop. The SCM can refuse
 /// one report (a busy or locked service database); the loop logs it, keeps enforcing, and
 /// reports again on the next tick. Only `stop` ends the loop.
@@ -423,7 +423,9 @@ fn tick_loop(engine: EngineRef, stop: Arc<AtomicBool>, reporter: Option<Reporter
         let controls = {
             let guard = lock_engine(&engine);
             let boot = guard.platform.boot_id();
-            if lock::is_locked(&guard.state, guard.trusted_now(), &boot) {
+            // Owner rule (25 Nov 2026): a release build never accepts Stop, with or without
+            // a block. A dev-escape test build accepts it when nothing is locked.
+            if lock::quit_or_uninstall(&guard.state, guard.trusted_now(), &boot).is_err() {
                 ServiceControlAccept::SHUTDOWN
             } else {
                 ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
@@ -766,10 +768,12 @@ fn slot_locked(slot: &OnceLock<EngineRef>) -> bool {
     }
 }
 
+/// True when a Stop must be refused: always in a release build (owner, 25 Nov 2026); in a
+/// dev-escape test build only while locked (R22).
 fn engine_locked(engine: &EngineRef) -> bool {
     let guard = lock_engine(engine);
     let boot = guard.platform.boot_id();
-    lock::is_locked(&guard.state, guard.trusted_now(), &boot)
+    lock::quit_or_uninstall(&guard.state, guard.trusted_now(), &boot).is_err()
 }
 
 /// Lock the engine, keeping the service alive when a worker panicked mid-update.
