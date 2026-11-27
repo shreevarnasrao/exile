@@ -99,6 +99,7 @@ fn entry_pe_names_match(entry: &AppEntry, p: &ProcessInfo) -> bool {
 /// - the entry names a product (a non-empty `ProductName`), and the caller then checks that
 ///   the PE names are equal (they sit inside the signed part of the file), and
 /// - when the entry recorded its publisher, the publisher is the same.
+///
 /// An unsigned file keeps the RT1-11 rule: only the exact file matches.
 fn signed_update(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
     if os != Os::Windows {
@@ -107,7 +108,11 @@ fn signed_update(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
     let Some(now) = p.signer.as_deref().filter(|s| !s.is_empty()) else {
         return false;
     };
-    if !entry.product_name.as_deref().is_some_and(|n| !n.trim().is_empty()) {
+    if !entry
+        .product_name
+        .as_deref()
+        .is_some_and(|n| !n.trim().is_empty())
+    {
         return false;
     }
     match entry.signer.as_deref() {
@@ -229,9 +234,7 @@ pub fn allow_entry_matches_in(
         // RT1-11: when the running file is user-writable, the stored SHA-256 must equal the
         // process's SHA-256 on both systems. A missing hash on either side means no match
         // (fail closed); `sha_eq` is false unless both sides hold one.
-        if p.file_user_writable
-            && !sha_eq(&entry.sha256, &p.sha256)
-            && !signed_update(entry, p, os)
+        if p.file_user_writable && !sha_eq(&entry.sha256, &p.sha256) && !signed_update(entry, p, os)
         {
             return false;
         }

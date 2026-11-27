@@ -628,7 +628,13 @@ pub fn trusted_signer(path: &str) -> Option<String> {
                 return None;
             }
             let mut buf = vec![0u16; len as usize];
-            let got = CertNameToStrW(X509_ASN_ENCODING, blob, CERT_X500_NAME_STR, buf.as_mut_ptr(), len);
+            let got = CertNameToStrW(
+                X509_ASN_ENCODING,
+                blob,
+                CERT_X500_NAME_STR,
+                buf.as_mut_ptr(),
+                len,
+            );
             if got <= 1 {
                 return None;
             }

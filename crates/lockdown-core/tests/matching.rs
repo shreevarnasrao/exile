@@ -411,9 +411,14 @@ fn r43_user_writable_allow_needs_sha() {
 /// is the same. An unsigned app, another publisher, another product, or Linux do not.
 #[test]
 fn r43_signed_app_update_keeps_the_allow_entry() {
-    const MS: &str = "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US";
+    const MS: &str =
+        "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US";
     let path = "C:\\Users\\shree\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe";
-    let old = pe(sha(entry(path), "1172"), "electron.exe", "Visual Studio Code");
+    let old = pe(
+        sha(entry(path), "1172"),
+        "electron.exe",
+        "Visual Studio Code",
+    );
     let updated = |signer: Option<&str>, product: &str| {
         let mut p = writable(with_sha(
             with(proc(path), Some("electron.exe"), Some(product)),
@@ -425,27 +430,54 @@ fn r43_signed_app_update_keeps_the_allow_entry() {
 
     // An entry saved before this rule has no publisher: a trusted signature and equal PE
     // names are enough.
-    assert!(allow_entry_matches(&old, &updated(Some(MS), "Visual Studio Code"), WIN));
+    assert!(allow_entry_matches(
+        &old,
+        &updated(Some(MS), "Visual Studio Code"),
+        WIN
+    ));
     // Unsigned new file: only the exact file matches (RT1-11).
-    assert!(!allow_entry_matches(&old, &updated(None, "Visual Studio Code"), WIN));
-    assert!(!allow_entry_matches(&old, &updated(Some(""), "Visual Studio Code"), WIN));
+    assert!(!allow_entry_matches(
+        &old,
+        &updated(None, "Visual Studio Code"),
+        WIN
+    ));
+    assert!(!allow_entry_matches(
+        &old,
+        &updated(Some(""), "Visual Studio Code"),
+        WIN
+    ));
     // Signed, but another product in its place.
-    assert!(!allow_entry_matches(&old, &updated(Some(MS), "Some Game"), WIN));
+    assert!(!allow_entry_matches(
+        &old,
+        &updated(Some(MS), "Some Game"),
+        WIN
+    ));
 
     // An entry that recorded its publisher needs the same publisher.
     let mut recorded = old.clone();
     recorded.signer = Some(MS.to_string());
-    assert!(allow_entry_matches(&recorded, &updated(Some(MS), "Visual Studio Code"), WIN));
+    assert!(allow_entry_matches(
+        &recorded,
+        &updated(Some(MS), "Visual Studio Code"),
+        WIN
+    ));
     assert!(!allow_entry_matches(
         &recorded,
-        &updated(Some("CN=Someone Else, O=Someone Else, C=US"), "Visual Studio Code"),
+        &updated(
+            Some("CN=Someone Else, O=Someone Else, C=US"),
+            "Visual Studio Code"
+        ),
         WIN
     ));
 
     // An entry without a product name never takes a new file by signature.
     let mut nameless = old.clone();
     nameless.product_name = None;
-    assert!(!allow_entry_matches(&nameless, &updated(Some(MS), "Visual Studio Code"), WIN));
+    assert!(!allow_entry_matches(
+        &nameless,
+        &updated(Some(MS), "Visual Studio Code"),
+        WIN
+    ));
 
     // Linux keeps the exact-file rule.
     let lin = sha(entry("/home/u/apps/code"), "1172");

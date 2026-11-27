@@ -1881,7 +1881,10 @@ mod tests {
     fn r43_trusted_signer_reads_the_publisher() {
         let me = std::env::current_exe().expect("the test binary path");
         assert_eq!(lockdown_client::trusted_signer(&me.to_string_lossy()), None);
-        assert_eq!(lockdown_client::trusted_signer(r"C:\no\such\file.exe"), None);
+        assert_eq!(
+            lockdown_client::trusted_signer(r"C:\no\such\file.exe"),
+            None
+        );
         let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
         let mut candidates = vec![
             r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".to_string(),
