@@ -232,6 +232,7 @@ fn restart_app<P: Platform>(e: &Engine<P>, entry: AppEntry) -> Response {
         cmdline: Vec::new(),
         arg_files: Vec::new(),
         arg_overflow: false,
+        signer: None,
     };
     match decide(&input, &p) {
         Verdict::Allow => Response::Ok,
@@ -831,6 +832,7 @@ mod tests {
             product_name: None,
             sha256: None,
             size: None,
+            signer: None,
         }
     }
 
@@ -946,6 +948,7 @@ mod tests {
             product_name: None,
             sha256: Some("fake-sha".to_string()),
             size: Some(7),
+            signer: None,
         }
     }
 

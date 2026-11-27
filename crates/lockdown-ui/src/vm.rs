@@ -1061,6 +1061,7 @@ impl AppVM {
                     product_name: None,
                     sha256: None,
                     size: None,
+                    signer: None,
                 }
             }
         };
@@ -2487,6 +2488,7 @@ mod tests {
             product_name: None,
             sha256: None,
             size: None,
+            signer: None,
         };
         let scheduled_once = Schedule {
             id: "sch".into(),
@@ -2723,6 +2725,7 @@ mod tests {
                     product_name: None,
                     sha256: None,
                     size: None,
+                    signer: None,
                 },
                 AppEntry {
                     path: "C:\\apps\\game.exe".into(),
@@ -2731,6 +2734,7 @@ mod tests {
                     product_name: None,
                     sha256: None,
                     size: None,
+                    signer: None,
                 },
             ],
             ..State::default()
@@ -2984,6 +2988,7 @@ mod tests {
                     product_name: None,
                     sha256: None,
                     size: None,
+                    signer: None,
                 }],
             }],
             ..State::default()
@@ -3580,6 +3585,7 @@ mod tests {
                 product_name: Some("Alpha App".into()),
                 sha256: None,
                 size: None,
+                signer: None,
             },
             AppEntry {
                 path: "/opt/b".into(),
@@ -3588,6 +3594,7 @@ mod tests {
                 product_name: None,
                 sha256: None,
                 size: None,
+                signer: None,
             },
         ];
         assert_eq!(entry_label(&state.lists[0].apps[0]), "Alpha App");
@@ -4127,6 +4134,7 @@ mod tests {
             product_name: None,
             sha256: None,
             size: None,
+            signer: None,
         }];
         state.lists[0].apps.push(state.recent[0].clone());
         let mut vm = AppVM::new(Box::new(FakeBackend::default()), state);
@@ -4150,6 +4158,7 @@ mod tests {
             product_name: None,
             sha256: None,
             size: None,
+            signer: None,
         };
         state.lists[0].apps = vec![dup.clone(), dup];
         let mut vm = AppVM::new(Box::new(FakeBackend::default()), state);

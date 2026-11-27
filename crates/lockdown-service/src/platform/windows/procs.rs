@@ -149,6 +149,10 @@ struct FileNames {
     /// R1 addendum (22 Nov 2026): see [`microsoft_signed`]; checked only when
     /// [`needs_signature`] holds.
     microsoft_signed: bool,
+    /// R43 addendum (27 Nov 2026): the publisher of a user-writable file, so an allowed
+    /// app that updated itself still matches (`lockdown_client::trusted_signer`); read only
+    /// for user-writable files, `None` for every other file.
+    signer: Option<String>,
 }
 
 /// Cache key of a `FileNames` entry: (path, size, last write time, salt). The salt is the
@@ -277,6 +281,11 @@ impl WinPlatform {
             sha256: file_sha256(path),
             user_writable,
             microsoft_signed: needs_signature(path) && microsoft_signed(path),
+            signer: if user_writable {
+                lockdown_client::trusted_signer(path)
+            } else {
+                None
+            },
         };
         // Guard the cache so a long session with moving files cannot grow it forever.
         if self.name_cache.len() >= 20_000 {
@@ -677,6 +686,7 @@ impl Platform for WinPlatform {
                     cmdline: Vec::new(),
                     arg_files: Vec::new(),
                     arg_overflow: false,
+                    signer: None,
                 }
             })
             .collect();
@@ -696,6 +706,7 @@ impl Platform for WinPlatform {
             p.sha256 = n.sha256;
             p.file_user_writable = n.user_writable;
             p.microsoft_signed = n.microsoft_signed;
+            p.signer = n.signer;
             p.cmdline = self.cached_cmdline(p.pid);
             // RTF5, RTF9 (RT6W-02): arg files only while a block can act, and a scan
             // bound hit flags the process, so a cut-off scan cannot hide a blocked
@@ -1860,6 +1871,44 @@ mod tests {
         }
         if found.is_empty() {
             println!("no Edge or OneDrive here: the positive check is skipped");
+        }
+    }
+
+    /// R43 addendum (27 Nov 2026): `trusted_signer` names the publisher of a file Microsoft
+    /// signs inside the file (Edge, OneDrive's FileCoAuth, VS Code when installed), and
+    /// nothing for the unsigned test binary or a missing file.
+    #[test]
+    fn r43_trusted_signer_reads_the_publisher() {
+        let me = std::env::current_exe().expect("the test binary path");
+        assert_eq!(lockdown_client::trusted_signer(&me.to_string_lossy()), None);
+        assert_eq!(lockdown_client::trusted_signer(r"C:\no\such\file.exe"), None);
+        let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+        let mut candidates = vec![
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".to_string(),
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe".to_string(),
+            format!(r"{local}\Programs\Microsoft VS Code\Code.exe"),
+        ];
+        if let Ok(dirs) = fs::read_dir(format!(r"{local}\Microsoft\OneDrive")) {
+            for d in dirs.flatten() {
+                candidates.push(format!(r"{}\FileCoAuth.exe", d.path().display()));
+            }
+        }
+        let found: Vec<&String> = candidates
+            .iter()
+            .filter(|c| Path::new(c.as_str()).is_file())
+            .collect();
+        for file in &found {
+            let signer = lockdown_client::trusted_signer(file);
+            println!("{file}: {signer:?}");
+            assert!(
+                signer
+                    .as_deref()
+                    .is_some_and(|s| s.contains("O=Microsoft Corporation")),
+                "{file} is signed by Microsoft: {signer:?}"
+            );
+        }
+        if found.is_empty() {
+            println!("no Edge, OneDrive or VS Code here: the positive check is skipped");
         }
     }
 

@@ -20,6 +20,7 @@ fn make(path: &str, name: &str, session: u32) -> ProcessInfo {
         cmdline: Vec::new(),
         arg_files: Vec::new(),
         arg_overflow: false,
+        signer: None,
     }
 }
 

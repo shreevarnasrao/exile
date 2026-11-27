@@ -92,6 +92,30 @@ fn entry_pe_names_match(entry: &AppEntry, p: &ProcessInfo) -> bool {
     true
 }
 
+/// R43 addendum (27 Nov 2026): a user-writable allowed app that updated itself. Its new
+/// file has a new SHA-256, but it is still the same app when, on Windows:
+/// - the running file has a valid signature whose root is in the machine store
+///   (`ProcessInfo::signer`, set by the platform), and
+/// - the entry names a product (a non-empty `ProductName`), and the caller then checks that
+///   the PE names are equal (they sit inside the signed part of the file), and
+/// - when the entry recorded its publisher, the publisher is the same.
+/// An unsigned file keeps the RT1-11 rule: only the exact file matches.
+fn signed_update(entry: &AppEntry, p: &ProcessInfo, os: Os) -> bool {
+    if os != Os::Windows {
+        return false;
+    }
+    let Some(now) = p.signer.as_deref().filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if !entry.product_name.as_deref().is_some_and(|n| !n.trim().is_empty()) {
+        return false;
+    }
+    match entry.signer.as_deref() {
+        Some(was) => was == now,
+        None => true,
+    }
+}
+
 /// A blocklist pair value: `Some`, non-empty on both sides, and equal case-insensitive.
 fn pe_pair_eq(a: &Option<String>, b: &Option<String>) -> bool {
     match (a, b) {
@@ -205,7 +229,10 @@ pub fn allow_entry_matches_in(
         // RT1-11: when the running file is user-writable, the stored SHA-256 must equal the
         // process's SHA-256 on both systems. A missing hash on either side means no match
         // (fail closed); `sha_eq` is false unless both sides hold one.
-        if p.file_user_writable && !sha_eq(&entry.sha256, &p.sha256) {
+        if p.file_user_writable
+            && !sha_eq(&entry.sha256, &p.sha256)
+            && !signed_update(entry, p, os)
+        {
             return false;
         }
         // Not user-writable keeps today's rule: PE names on Windows, the path alone on Linux.

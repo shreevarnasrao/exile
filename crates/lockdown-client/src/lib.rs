@@ -469,6 +469,10 @@ pub fn app_entry(path: &str) -> std::io::Result<AppEntry> {
     let (original_filename, product_name) = pe_strings(path);
     #[cfg(not(windows))]
     let (original_filename, product_name) = (None, None);
+    #[cfg(windows)]
+    let signer = trusted_signer(path);
+    #[cfg(not(windows))]
+    let signer = None;
     Ok(AppEntry {
         path: path.to_string(),
         name,
@@ -476,7 +480,162 @@ pub fn app_entry(path: &str) -> std::io::Result<AppEntry> {
         product_name,
         sha256: Some(sha256),
         size,
+        signer,
     })
+}
+
+/// R43 addendum (27 Nov 2026): the publisher of `path`, when the file has a valid embedded
+/// Authenticode signature and the signer's chain ends in a root of the machine's own Root
+/// store. A normal user can add a root only to the user's store, so a self-made "Microsoft
+/// Corporation" certificate never passes. The answer is the signer certificate's full
+/// subject (`CN=..., O=..., L=..., S=..., C=...`). No revocation check and no network fetch,
+/// so the service's snapshot never waits on the network. `None` for an unsigned file, a bad
+/// signature, or a root outside the machine store.
+#[cfg(windows)]
+pub fn trusted_signer(path: &str) -> Option<String> {
+    use windows_sys::Win32::Foundation::{FALSE, HWND, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Security::Cryptography::{
+        CertCloseStore, CertFindCertificateInStore, CertFreeCertificateContext, CertNameToStrW,
+        CertOpenStore, CERT_CONTEXT, CERT_FIND_EXISTING, CERT_STORE_PROV_SYSTEM_W,
+        CERT_STORE_READONLY_FLAG, CERT_SYSTEM_STORE_LOCAL_MACHINE, CERT_X500_NAME_STR,
+        PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
+    };
+    use windows_sys::Win32::Security::WinTrust::{
+        WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
+        WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
+        WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
+        WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+    };
+
+    let mut wide: Vec<u16> = path.encode_utf16().collect();
+    wide.push(0);
+    let mut file = WINTRUST_FILE_INFO {
+        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: wide.as_ptr(),
+        ..Default::default()
+    };
+    let mut data = WINTRUST_DATA {
+        cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        Anonymous: WINTRUST_DATA_0 { pFile: &mut file },
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
+        ..Default::default()
+    };
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let status = unsafe {
+        WinVerifyTrust(
+            INVALID_HANDLE_VALUE as HWND,
+            &mut action,
+            &mut data as *mut WINTRUST_DATA as *mut core::ffi::c_void,
+        )
+    };
+    let mut answer = None;
+    if status == 0 {
+        // Safety: the provider data, the signer and its chain live until the CLOSE call
+        // below; every pointer is checked before it is read.
+        unsafe {
+            let prov = WTHelperProvDataFromStateData(data.hWVTStateData);
+            let signer = if prov.is_null() {
+                std::ptr::null_mut()
+            } else {
+                WTHelperGetProvSignerFromChain(prov, 0, FALSE, 0)
+            };
+            let chain = if signer.is_null() {
+                std::ptr::null_mut()
+            } else {
+                (*signer).pChainContext
+            };
+            if !chain.is_null() && (*chain).cChain > 0 && !(*chain).rgpChain.is_null() {
+                let simple = *(*chain).rgpChain;
+                if !simple.is_null() && (*simple).cElement > 0 && !(*simple).rgpElement.is_null() {
+                    let count = (*simple).cElement as usize;
+                    let leaf = *(*simple).rgpElement;
+                    let root = *(*simple).rgpElement.add(count - 1);
+                    if !leaf.is_null() && !root.is_null() {
+                        let leaf_cert: *const CERT_CONTEXT = (*leaf).pCertContext;
+                        let root_cert: *const CERT_CONTEXT = (*root).pCertContext;
+                        if !leaf_cert.is_null()
+                            && !root_cert.is_null()
+                            && in_machine_root(root_cert)
+                        {
+                            answer = subject_of(leaf_cert);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    unsafe {
+        WinVerifyTrust(
+            INVALID_HANDLE_VALUE as HWND,
+            &mut action,
+            &mut data as *mut WINTRUST_DATA as *mut core::ffi::c_void,
+        )
+    };
+    return answer;
+
+    /// True when `cert` is in the local machine's Root store (read only).
+    unsafe fn in_machine_root(cert: *const CERT_CONTEXT) -> bool {
+        unsafe {
+            let name: Vec<u16> = "ROOT\0".encode_utf16().collect();
+            let store = CertOpenStore(
+                CERT_STORE_PROV_SYSTEM_W,
+                0,
+                0,
+                CERT_SYSTEM_STORE_LOCAL_MACHINE | CERT_STORE_READONLY_FLAG,
+                name.as_ptr() as *const core::ffi::c_void,
+            );
+            if store.is_null() {
+                return false;
+            }
+            let found = CertFindCertificateInStore(
+                store,
+                X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+                0,
+                CERT_FIND_EXISTING,
+                cert as *const core::ffi::c_void,
+                std::ptr::null(),
+            );
+            let ok = !found.is_null();
+            if ok {
+                CertFreeCertificateContext(found);
+            }
+            CertCloseStore(store, 0);
+            ok
+        }
+    }
+
+    /// The subject of `cert` as an X.500 string, `None` when it cannot be read or is empty.
+    unsafe fn subject_of(cert: *const CERT_CONTEXT) -> Option<String> {
+        unsafe {
+            let info = (*cert).pCertInfo;
+            if info.is_null() {
+                return None;
+            }
+            let blob = &(*info).Subject;
+            let len = CertNameToStrW(
+                X509_ASN_ENCODING,
+                blob,
+                CERT_X500_NAME_STR,
+                std::ptr::null_mut(),
+                0,
+            );
+            if len <= 1 {
+                return None;
+            }
+            let mut buf = vec![0u16; len as usize];
+            let got = CertNameToStrW(X509_ASN_ENCODING, blob, CERT_X500_NAME_STR, buf.as_mut_ptr(), len);
+            if got <= 1 {
+                return None;
+            }
+            let text = String::from_utf16_lossy(&buf[..(got as usize - 1)]);
+            (!text.is_empty()).then_some(text)
+        }
+    }
 }
 
 /// The piece of `path` after the last `/` or `\`.
