@@ -476,6 +476,7 @@ mod tests {
             product_name: None,
             sha256: None,
             size: None,
+            signer: None,
         }
     }
 

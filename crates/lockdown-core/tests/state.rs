@@ -19,6 +19,7 @@ fn sample(generation: u64) -> State {
                 product_name: None,
                 sha256: None,
                 size: None,
+                signer: None,
             }],
         }],
         schedules: vec![],

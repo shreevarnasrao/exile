@@ -40,6 +40,7 @@ fn proc(path: &str) -> ProcessInfo {
         cmdline: Vec::new(),
         arg_files: Vec::new(),
         arg_overflow: false,
+        signer: None,
     }
 }
 
@@ -86,6 +87,7 @@ fn app(path: &str) -> AppEntry {
         product_name: None,
         sha256: None,
         size: None,
+        signer: None,
     }
 }
 

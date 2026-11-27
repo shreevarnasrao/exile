@@ -914,6 +914,7 @@ impl<P: Platform> Engine<P> {
                 product_name: p.product_name.clone(),
                 sha256: p.sha256.clone(),
                 size: None,
+                signer: None,
             });
         }
         let old = std::mem::take(&mut self.state.recent);
@@ -1279,6 +1280,7 @@ pub(crate) mod testutil {
             cmdline: Vec::new(),
             arg_files: Vec::new(),
             arg_overflow: false,
+            signer: None,
         }
     }
 
@@ -1301,6 +1303,7 @@ pub(crate) mod testutil {
             product_name: None,
             sha256: None,
             size: None,
+            signer: None,
         }
     }
 

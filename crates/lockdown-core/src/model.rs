@@ -37,6 +37,11 @@ pub struct AppEntry {
     /// its size equals a blocked entry's size, since equal hashes need equal sizes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
+    /// Windows: the publisher of the file when added, the full subject of a valid
+    /// Authenticode signer whose root is in the machine store (R43 addendum, 27 Nov 2026).
+    /// Absent for an unsigned file, on Linux, and in entries saved before that day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +243,11 @@ pub struct ProcessInfo {
     /// FileCoAuth.exe, R1 addendum 22 Nov 2026); false for every other file and on Linux.
     #[serde(default)]
     pub microsoft_signed: bool,
+    /// Windows: the publisher of a USER-WRITABLE running file, read like
+    /// [`AppEntry::signer`] (R43 addendum, 27 Nov 2026); `None` for every other file and on
+    /// Linux.
+    #[serde(default)]
+    pub signer: Option<String>,
     pub cmdline: Vec<String>,
     /// Existing regular files named on the command line (RTF5), resolved to absolute
     /// paths by the platform; block side only.

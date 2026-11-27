@@ -244,6 +244,7 @@ fn app_entry_of(path: &str) -> AppEntry {
         product_name: None,
         sha256: Some(sha256_file(path)),
         size: None,
+        signer: None,
     }
 }
 

@@ -473,6 +473,21 @@ An allow-list entry under `Program Files\WindowsApps` matches by the package nam
 
 Test: `r43_store_app_update_keeps_the_allow_entry`.
 
+### R43 addendum (27 Nov 2026): signed apps that update themselves
+
+Defect: VS Code in `AppData` updated itself, so `Code.exe` had a new SHA-256. The RT1-11 rule then closed it during a block, although it was on the allow list. A queued block also refused to add it again, so VS Code stayed blocked all day.
+
+- On Windows, an allow entry for a user-writable file still matches a file with another SHA-256 when all of these are true:
+  - the running file has a valid Authenticode signature;
+  - the signer's chain ends in a root of the machine's own Root store (a normal user can add a root only to the user's store);
+  - the entry has a product name, and the PE names (`OriginalFilename`, `ProductName`) are equal;
+  - if the entry recorded its publisher, the publisher (the signer's full subject) is the same.
+- A new entry records its publisher (`AppEntry.signer`). Entries saved before this day have none; for them a trusted signature and equal PE names are enough.
+- An unsigned app, an app signed by another publisher, and Linux keep the RT1-11 rule: only the exact file matches.
+- The service reads the signature only for user-writable files, with no revocation check and no network fetch.
+
+Tests: `r43_signed_app_update_keeps_the_allow_entry`, `r43_trusted_signer_reads_the_publisher`.
+
 ### R43 addendum (22 Nov 2026): short paths
 
 On Windows a process path is matched in its long form. A program started through an 8.3 short name (`C:\PROGRA~1\MyApp\app.exe`) is matched as `C:\Program Files\MyApp\app.exe`, so it still matches its allow entry. A `\\?\` prefix is dropped. Links, junctions and subst drives are not resolved by Lockdown: a link can be pointed somewhere else after the program started, so a blocked program would look like an allowed one.
