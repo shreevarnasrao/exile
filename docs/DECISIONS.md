@@ -334,3 +334,13 @@ The owner's words: "i shouldn't be able to uninstall the app under any circumast
 - In the app: quit, uninstall and a service Stop are refused at all times. Settings shows no Uninstall button. Updates still work.
 - The limit: an administrator can force any program off, by registry, take-ownership, Recovery, a USB boot, or the disk in another PC. The owner's daily account `shree` is an administrator. No app closes that, Cold Turkey and Micromanager included. The fix is on the machine: a standard daily account, an administrator password held only by the server, a BIOS supervisor password with USB boot off, and BitLocker with the recovery key off the Microsoft account. The emergency delay for those passwords is the owner's choice and is pending.
 - Dev-escape test builds keep the old rule, so CI can remove its test service. R40 keeps those builds off the laptop's real install.
+
+## 27 Nov 2026: signed apps that update themselves keep their allow entry (R43 addendum)
+
+VS Code updated itself in `AppData`, its SHA-256 changed, and Lockdown closed it during a block. The owner said yes to the fix.
+
+- Why the signature: a user can swap a file in `AppData`, so the path alone is not proof (RT1-11). A user cannot make a valid signature from a real publisher. The root must be in the machine store, because a user can add a self-made root to the user store.
+- Why the PE names too: `OriginalFilename` and `ProductName` are inside the signed part of the file, so another signed program of the same publisher does not pass as VS Code.
+- Old entries have no recorded publisher. Requiring one would keep VS Code blocked until the owner adds it again, which a queued block refuses. A real attack would need a paid, verified code-signing certificate and a program with the same PE names.
+- Not covered: an unsigned app (the owner's own CleanTube) that updates. The owner adds it again after a block; the owner said it rarely changes.
+- Why it was missed: the RT1-11 review checked bypasses only, and the R43 Squirrel addendum accepted "add the app again" without asking the owner or checking how often it happens. No test had an app update.

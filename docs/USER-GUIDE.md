@@ -42,6 +42,8 @@ To add apps, press **Add apps**. Lockdown shows the apps installed on this compu
 
 An app that is not in the list: press **Browse…** and pick its `.exe`. On the Lists page you can also type a name (for example `notepad`) or a full path and press **Add**.
 
+When an app on the list updates itself, it stays allowed if its publisher signs it (VS Code, Cursor, T3 Code, Python). An app that is not signed, such as a program you built yourself, stops matching after it changes: add it again after the block ends.
+
 Lockdown remembers each app by its path, its file details and a fingerprint of the file. A renamed or moved copy of a blocked game is still blocked.
 
 ### 2. How long
