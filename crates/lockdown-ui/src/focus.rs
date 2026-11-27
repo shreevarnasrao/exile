@@ -668,6 +668,7 @@ impl AppVM {
                 cmdline: Vec::new(),
                 arg_files: Vec::new(),
                 arg_overflow: false,
+                signer: None,
             };
             decide(&input, &p) == Verdict::Block
         };
@@ -945,6 +946,7 @@ mod tests {
             product_name: None,
             sha256: None,
             size: None,
+            signer: None,
         }
     }
 

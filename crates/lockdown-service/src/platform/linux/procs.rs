@@ -401,6 +401,7 @@ impl LinuxPlatform {
             cmdline,
             arg_files,
             arg_overflow,
+            signer: None,
         })
     }
 }

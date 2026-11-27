@@ -17,6 +17,7 @@ fn entry(
         product_name: product.map(|s| s.to_string()),
         sha256: sha.map(|s| s.to_string()),
         size: None,
+        signer: None,
     }
 }
 
