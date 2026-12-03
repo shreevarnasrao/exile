@@ -1,10 +1,10 @@
-# Mastbound
+# Exile
 
-Mastbound is a free, open source focus app for Windows and Linux. You make a list of the apps that you need. You set a time. Until that time, Mastbound closes or minimizes every other app.
+Exile is a free, open source focus app for Windows and Linux. You make a list of the apps that you need. You set a time. Until that time, Exile closes or minimizes every other app.
 
-In the old Greek story, Odysseus told his crew to tie him to the mast of his ship. He knew that he would later ask them to untie him. Mastbound does the same for your computer time: you decide once, and you cannot change your mind.
+To exile means to send away. You send each distracting app away, and it cannot come back until the time ends. You decide once, and you cannot change your mind.
 
-> **The program files have a different name.** In this version, the window, the service, and the files have the name **Lockdown**. Mastbound is the name of the project.
+> **The program files have a different name.** In this version, the window, the service, and the files have the name **Lockdown**. Exile is the name of the project.
 
 ## Warning: read this before you install
 
@@ -12,12 +12,12 @@ In the old Greek story, Odysseus told his crew to tie him to the mast of his shi
 > **You cannot uninstall this software.** It refuses to stop and refuses to uninstall, at all times. This is true also when no block runs.
 
 - **A block cannot stop early.** You cannot make a real block shorter. A restart does not end it. A clock change does not end it.
-- **You can lose unsaved work.** Mastbound can close an app and not ask you to save.
+- **You can lose unsaved work.** Exile can close an app and not ask you to save.
 - **The service has full control.** It runs as SYSTEM on Windows and as root on Linux. On Windows, it also starts in Safe Mode.
 - **No removal procedure exists.** An administrator can force any program off a computer, but this project gives no steps and no support for that. You may have to install the operating system again.
 - **Linux support is experimental.** A block can close parts of your desktop. Read [Linux limits](#linux-limits) first.
 
-Install Mastbound only if you accept all of these points. Make a backup first.
+Install Exile only if you accept all of these points. Make a backup first.
 
 Do **not** install it on:
 
@@ -30,16 +30,16 @@ Do **not** install it on:
 
 | Function | Description |
 | --- | --- |
-| One allow list | Only the apps on your list run. The parts of the system that Mastbound protects also run. |
+| One allow list | Only the apps on your list run. The parts of the system that Exile protects also run. |
 | Timed blocks | A block runs for a set time, or until a set time. |
 | Schedules | A block can start by itself, one time or many times. |
 | Breaks | Use Pomodoro breaks, or a small number of free minutes. |
 | Test mode | Try your list for 5 to 10 minutes. You can stop a test. |
-| Trusted time | Mastbound gets the time from the internet, not from your clock. |
+| Trusted time | Exile gets the time from the internet, not from your clock. |
 | Chrome control | Chrome stays blocked until you allow it in **Settings**. |
 | Command line | `lockdownctl` controls the service from a script. |
 
-Mastbound does not block websites. It controls apps only.
+Exile does not block websites. It controls apps only.
 
 ## Requirements
 
@@ -54,7 +54,7 @@ macOS, Android, and ARM computers are not supported.
 
 ## Download
 
-Get the files from the [Releases page](https://github.com/shreevarnasrao/mastbound/releases). If the page has no release, [build from source](#build-from-source).
+Get the files from the [Releases page](https://github.com/shreevarnasrao/exile/releases). If the page has no release, [build from source](#build-from-source).
 
 | Your system | File |
 | --- | --- |
@@ -162,7 +162,7 @@ Step 3 also adds a service that you cannot uninstall from the app.
 ### Linux limits
 
 - **Your desktop can close.** During a block, the service closes each program of your user that is not on your list and not protected. Protected programs include some parts of GNOME, KDE Plasma, and Xfce. Parts of these desktops, and all of Cinnamon, MATE, Sway, or Hyprland, can close. Your session can end.
-- **The Mastbound window can close.** The block continues without the window. To keep the window open, add `/usr/bin/lockdown` to your list.
+- **The Exile window can close.** The block continues without the window. To keep the window open, add `/usr/bin/lockdown` to your list.
 - **Terminals close.** Add your terminal and your shell (for example `/usr/bin/bash`) if you need them.
 - **Minimize does not work.** Linux always closes a blocked app. The service sends `SIGKILL`, so the app cannot save your work.
 - **The tray icon does not exist.** It is on Windows only.
@@ -255,9 +255,9 @@ This version shows and reads all times in **India Standard Time (UTC+5:30)**. Yo
 
 ## Install updates
 
-Mastbound does not update itself and does not check for updates. To get a notice of a new version, select **Watch**, **Custom**, then **Releases** on the GitHub page.
+Exile does not update itself and does not check for updates. To get a notice of a new version, select **Watch**, **Custom**, then **Releases** on the GitHub page.
 
-Install an update only when no block is active. During a block, Mastbound can close the installer. Your list, schedules, and settings stay.
+Install an update only when no block is active. During a block, Exile can close the installer. Your list, schedules, and settings stay.
 
 **Windows installer**
 
@@ -279,7 +279,7 @@ Use the Windows installer of the new version. Windows does not let you replace p
 2. Run it with `--install-service`, as in [AppImage](#appimage).
 3. Restart the computer. The old service runs until the restart.
 
-You cannot install updates with `apt upgrade`, `dnf`, `pacman`, or `winget`. Mastbound is not in their catalogs.
+You cannot install updates with `apt upgrade`, `dnf`, `pacman`, or `winget`. Exile is not in their catalogs.
 
 ## Build from source
 
@@ -297,8 +297,8 @@ You need Git and the current stable [Rust](https://rustup.rs).
 2. Get the code.
 
    ```sh
-   git clone https://github.com/shreevarnasrao/mastbound.git
-   cd mastbound
+   git clone https://github.com/shreevarnasrao/exile.git
+   cd exile
    ```
 
 3. Build the programs.
@@ -355,11 +355,11 @@ cargo test -p lockdown-service --features dev-escape --no-fail-fast
 4. The service closes or minimizes each program that the rules do not allow.
 5. If the service stops, Windows or systemd starts it again.
 
-Mastbound has no kernel driver. A program that starts and ends in less than half a second can run. Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the design and [`docs/REDTEAM.md`](docs/REDTEAM.md) for the known limits.
+Exile has no kernel driver. A program that starts and ends in less than half a second can run. Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the design and [`docs/REDTEAM.md`](docs/REDTEAM.md) for the known limits.
 
 ## Privacy
 
-- Mastbound has no account, no advertisements, and no telemetry.
+- Exile has no account, no advertisements, and no telemetry.
 - The service asks for the time from Google, Cloudflare, Microsoft, Amazon, and the NTP Pool. Each of them can see your IP address.
 - Your data stays in `C:\ProgramData\Lockdown` on Windows and in `/var/lib/lockdown` on Linux.
 - Other users of the same computer can see the status.
@@ -387,7 +387,7 @@ You decide what this software does on your computer. When you use it, you must:
 6. Get agreement from each person who uses the computer.
 7. Obey the law and the rules of your school or employer.
 
-Do not use Mastbound to control, punish, or monitor another person without agreement. Do not use it to lock a person out of their own computer.
+Do not use Exile to control, punish, or monitor another person without agreement. Do not use it to lock a person out of their own computer.
 
 This section is safety advice. It does not change the license.
 
@@ -395,13 +395,13 @@ This section is safety advice. It does not change the license.
 
 - **No warranty.** The software comes "as is". The authors make no promise that it works, that it has no errors, or that it fits your purpose.
 - **No liability.** To the maximum extent that the law permits, the authors are not liable for damage from the use of this software. Damage includes lost work, lost data, lost time, lost income, and a computer that you cannot use. Sections 15 and 16 of the [license](LICENSE) apply.
-- **No medical advice.** Mastbound does not treat addiction, ADHD, or any other condition. Speak to a doctor if you need help.
-- **No security product.** Mastbound does not protect you from malware. An administrator, a second operating system, or a second device can go around it.
+- **No medical advice.** Exile does not treat addiction, ADHD, or any other condition. Speak to a doctor if you need help.
+- **No security product.** Exile does not protect you from malware. An administrator, a second operating system, or a second device can go around it.
 - **No promise of support.** Volunteers maintain this project.
 
 ## Report a problem
 
-Open an issue on the [Issues page](https://github.com/shreevarnasrao/mastbound/issues). Include:
+Open an issue on the [Issues page](https://github.com/shreevarnasrao/exile/issues). Include:
 
 - your operating system and its version
 - the version of the app
@@ -410,7 +410,7 @@ Open an issue on the [Issues page](https://github.com/shreevarnasrao/mastbound/i
 
 Remove private data from your text and your screenshots.
 
-For a security problem, do not open a public issue. Use **Report a vulnerability** on the [Security page](https://github.com/shreevarnasrao/mastbound/security).
+For a security problem, do not open a public issue. Use **Report a vulnerability** on the [Security page](https://github.com/shreevarnasrao/exile/security).
 
 ## Contribute
 
@@ -427,8 +427,8 @@ When you contribute, you agree to share your work under the license of this proj
 
 Copyright (C) 2026 Shreevarna S Rao
 
-Mastbound is free software under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). You can use, study, change, and share it. If you share a copy or a changed version, you must also give the source code under the same license. You must keep the copyright notices.
+Exile is free software under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). You can use, study, change, and share it. If you share a copy or a changed version, you must also give the source code under the same license. You must keep the copyright notices.
 
 The window uses [Slint](https://slint.dev) under GPL-3.0. Other libraries have their own licenses. You can find them in each `Cargo.toml` file.
 
-Mastbound is an independent project. No company in this document owns it, sponsors it, or approves it. All product names and trademarks belong to their owners.
+Exile is an independent project. No company in this document owns it, sponsors it, or approves it. All product names and trademarks belong to their owners.
