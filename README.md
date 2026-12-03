@@ -343,7 +343,8 @@ cargo run --release -p lockdown-ui -- --fake
 Run tests only on a virtual machine that you can delete. The tests start and close programs.
 
 ```sh
-cargo test --workspace --features lockdown-service/dev-escape
+cargo test --workspace --no-fail-fast
+cargo test -p lockdown-service --features dev-escape --no-fail-fast
 ```
 
 ## How it works
