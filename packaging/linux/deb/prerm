@@ -1,19 +1,19 @@
 #!/bin/sh
-# prerm for the lockdown .deb: ask the running service first (R22).
+# prerm for the exile .deb: ask the running service first (R22).
 #
 # Steps:
-#   1. /usr/lib/lockdown/lockdownd uninstall-check
+#   1. /usr/lib/exile/exiled uninstall-check
 #        exit 0: nothing enforced, the removal may go ahead.
 #        exit 3: refused (always in a release build, owner 25 Nov 2026). Print the message, and
 #                exit 1 so dpkg refuses the removal (dpkg then keeps the package).
 #        exit 4: the service does not answer. Allowed only when the state dir
-#                /var/lib/lockdown has no saved state file; otherwise exit 1.
-#   2. systemctl disable --now lockdownd
+#                /var/lib/exile has no saved state file; otherwise exit 1.
+#   2. systemctl disable --now exiled
 set -e
 
-LOCKDOWN=/usr/lib/lockdown/lockdownd
-STATE_DIR=/var/lib/lockdown
-R22="Lockdown cannot be removed, with or without a block."
+EXILE=/usr/lib/exile/exiled
+STATE_DIR=/var/lib/exile
+R22="Exile cannot be removed, with or without a block."
 
 # An upgrade is not a removal: the new package's postinst restarts the service into the new
 # binary. A remove or a purge always asks the service, which refuses it (owner, 25 Nov 2026).
@@ -22,8 +22,8 @@ if [ "${1:-}" = "upgrade" ]; then
 fi
 
 rc=0
-if [ -x "$LOCKDOWN" ]; then
-  "$LOCKDOWN" uninstall-check || rc=$?
+if [ -x "$EXILE" ]; then
+  "$EXILE" uninstall-check || rc=$?
 else
   # No service binary left on disk: treat as not running (exit 4 path).
   rc=4
@@ -41,19 +41,19 @@ case "$rc" in
     # The service does not answer. This opens the door only when nothing is
     # saved: the state dir is gone, or it holds no state copy. When a signed
     # state file exists, the removal stays refused (R22).
-    if [ ! -e "$STATE_DIR"/state.lds ] && [ ! -e "$STATE_DIR"/state.bak.lds ]; then
+    if [ ! -e "$STATE_DIR"/state.exs ] && [ ! -e "$STATE_DIR"/state.bak.exs ]; then
       :
     else
-      echo "The Lockdown service does not answer and a saved state file exists in $STATE_DIR." >&2
+      echo "The Exile service does not answer and a saved state file exists in $STATE_DIR." >&2
       echo "$R22" >&2
       exit 1
     fi
     ;;
   *)
-    echo "lockdownd uninstall-check failed with exit code $rc." >&2
+    echo "exiled uninstall-check failed with exit code $rc." >&2
     exit 1
     ;;
 esac
 
-systemctl disable --now lockdownd || true
+systemctl disable --now exiled || true
 exit 0

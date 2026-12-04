@@ -1,0 +1,16 @@
+[Unit]
+Description=Exile enforcer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/lib/exile/exiled run
+Restart=always
+RestartSec=1
+User=root
+KillMode=process
+OOMScoreAdjust=-900
+# No ProtectSystem and no PrivateTmp: the enforcer must read every /proc entry and kill any user process.
+
+[Install]
+WantedBy=multi-user.target

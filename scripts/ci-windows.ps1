@@ -1,4 +1,4 @@
-# ci-windows.ps1 -- CI gate for the Lockdown repo on the Windows laptop (shreevarna).
+# ci-windows.ps1 -- CI gate for the Exile repo on the Windows laptop (shreevarna).
 # Runs from scripts/ci-windows.sh, which sends the committed branch over ssh and
 # starts this file with CARGO_TARGET_DIR set (see TASK T22 and scripts/win-run.sh).
 # PowerShell 5.1 compatible. Prints one short line per step and keeps going after a
@@ -54,33 +54,33 @@ function Find-BytePattern {
 }
 
 # Step 0: restore the machine to a clean state before any test (R48.
-# Only CI test installs and CI test fixtures under C:\lockdown-ci\ and
-# C:\lockdown-test\ are touched. A real Lockdown install (under
-# "Program Files" or managed by the service "Lockdown") is never touched.
+# Only CI test installs and CI test fixtures under C:\exile-ci\ and
+# C:\exile-test\ are touched. A real Exile install (under
+# "Program Files" or managed by the service "Exile") is never touched.
 function Restore-CleanState {
   # Remove the CI test service if a previous run left it behind, on the CI path only.
-  foreach ($name in @('LockdownTest', 'Lockdown')) {
+  foreach ($name in @('ExileTest', 'Exile')) {
     $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
     if ($null -ne $svc) {
       $path = (Get-CimInstance Win32_Service -Filter "Name='$name'" -ErrorAction SilentlyContinue)
-      if ($null -ne $path -and $path.PathName -like '*\lockdown-ci\*') {
+      if ($null -ne $path -and $path.PathName -like '*\exile-ci\*') {
         & sc.exe stop $name | Out-Null
         & sc.exe delete $name | Out-Null
-        Write-Output "[clean] removed CI service $name (under C:\lockdown-ci\)"
+        Write-Output "[clean] removed CI service $name (under C:\exile-ci\)"
       }
     }
   }
-  $task = Get-ScheduledTask -TaskName 'LockdownTestWatchdog' -ErrorAction SilentlyContinue
+  $task = Get-ScheduledTask -TaskName 'ExileTestWatchdog' -ErrorAction SilentlyContinue
   if ($null -ne $task) {
-    & schtasks.exe /End /TN 'LockdownTestWatchdog' | Out-Null
-    & schtasks.exe /Delete /TN 'LockdownTestWatchdog' /F | Out-Null
-    Write-Output "[clean] removed scheduled task LockdownTestWatchdog"
+    & schtasks.exe /End /TN 'ExileTestWatchdog' | Out-Null
+    & schtasks.exe /Delete /TN 'ExileTestWatchdog' /F | Out-Null
+    Write-Output "[clean] removed scheduled task ExileTestWatchdog"
   }
-  if (Test-Path 'C:\lockdown-test') {
-    Remove-Item -LiteralPath 'C:\lockdown-test' -Recurse -Force -ErrorAction SilentlyContinue
-    Write-Output "[clean] removed C:\lockdown-test\"
+  if (Test-Path 'C:\exile-test') {
+    Remove-Item -LiteralPath 'C:\exile-test' -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Output "[clean] removed C:\exile-test\"
   }
-  Get-Process -Name 'ld-fixture' -ErrorAction SilentlyContinue |
+  Get-Process -Name 'exile-fixture' -ErrorAction SilentlyContinue |
     Stop-Process -Force -ErrorAction Continue
 }
 
@@ -99,26 +99,26 @@ Invoke-Cargo clippy clippy --workspace --all-targets '--' -D warnings
 # Step 3: cargo test --workspace --no-fail-fast (counted)
 Invoke-Cargo test test --workspace --no-fail-fast
 
-# Step 4: cargo test -p lockdown-service --features dev-escape --no-fail-fast (counted too)
-Invoke-Cargo test-dev-escape test -p lockdown-service --features dev-escape --no-fail-fast
+# Step 4: cargo test -p exile-service --features dev-escape --no-fail-fast (counted too)
+Invoke-Cargo test-dev-escape test -p exile-service --features dev-escape --no-fail-fast
 
 # Step 5: cargo build --release --workspace
 Invoke-Cargo build-release build --release --workspace
 
-# Step 6 (R40): the release lockdownd must contain no dev-escape strings, task
+# Step 6 (R40): the release exiled must contain no dev-escape strings, task
 # fixtures or test service names. CARGO_TARGET_DIR comes from ci-windows.sh
-# (win-run.sh sets it to C:\lockdown-ci\<branch>\target).
+# (win-run.sh sets it to C:\exile-ci\<branch>\target).
 $cargo_target_dir = $env:CARGO_TARGET_DIR
 if ([string]::IsNullOrEmpty($cargo_target_dir)) {
-  $fail_reasons.Add('r40 CARGO_TARGET_DIR not set: cannot check release lockdownd')
+  $fail_reasons.Add('r40 CARGO_TARGET_DIR not set: cannot check release exiled')
   Write-Output '[ci] r40: skip (CARGO_TARGET_DIR not set)'
 } else {
   if (-not (Test-Path -LiteralPath $cargo_target_dir)) {
     $fail_reasons.Add("r40 CARGO_TARGET_DIR missing: $cargo_target_dir")
     Write-Output "[ci] r40: skip (missing $cargo_target_dir)"
   } else {
-    $r40_path = Join-Path (Join-Path $cargo_target_dir 'release') 'lockdownd.exe'
-    $needles = @('LOCKDOWN_DEV_ESCAPE', 'lockdown-test\fixtures', 'lockdown-test/fixtures')
+    $r40_path = Join-Path (Join-Path $cargo_target_dir 'release') 'exiled.exe'
+    $needles = @('EXILE_DEV_ESCAPE', 'exile-test\fixtures', 'exile-test/fixtures')
     $hits = New-Object System.Collections.Generic.List[string]
     foreach ($needle in $needles) {
       # A hit in either encoding fails the check.
@@ -134,7 +134,7 @@ if ([string]::IsNullOrEmpty($cargo_target_dir)) {
         Write-Output '[ci] r40: ok (clean)'
       }
     } else {
-      Write-Output "[ci] r40: skip (no lockdownd.exe at $r40_path)"
+      Write-Output "[ci] r40: skip (no exiled.exe at $r40_path)"
       $fail_reasons.Add("r40 release binary missing: $r40_path")
     }
   }
@@ -142,7 +142,7 @@ if ([string]::IsNullOrEmpty($cargo_target_dir)) {
 
 # Step 7 (R38 info, never fails): release sizes of the built exes.
 $release_dir = Join-Path $cargo_target_dir 'release'
-foreach ($exe in @('lockdownd.exe', 'lockdown.exe', 'lockdownctl.exe')) {
+foreach ($exe in @('exiled.exe', 'exile.exe', 'exilectl.exe')) {
   $exe_path = Join-Path $release_dir $exe
   if (Test-Path -LiteralPath $exe_path) {
     $kb = [math]::Round((Get-Item -LiteralPath $exe_path).Length / 1KB)

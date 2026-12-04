@@ -7,8 +7,8 @@
 #          'powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ci-windows.ps1'
 #     -> exits with that run's code.
 #
-# win-run.sh bundles the committed branch, copies it to C:\lockdown-ci\<branch>\ on
-# the laptop (host LOCKDOWN_WIN, key ~/.ssh/win_build), and runs the one command
+# win-run.sh bundles the committed branch, copies it to C:\exile-ci\<branch>\ on
+# the laptop (host EXILE_WIN, key ~/.ssh/win_build), and runs the one command
 # from this line there. See scripts/win-run.sh for the checkout steps.
 set -u
 branch=${1:-dev}

@@ -1,0 +1,12 @@
+[package]
+name = "exile-fixture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# A test app. `exile-fixture window` opens a small window; `exile-fixture nowindow` runs without one;
+# `exile-fixture spawn N` starts N children of itself (R30). Copied and renamed under the fixture folder.
+[dependencies]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }

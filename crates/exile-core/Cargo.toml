@@ -1,0 +1,19 @@
+[package]
+name = "exile-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The core has no OS calls. Every rule that must match on Windows and Linux lives here (R39).
+[features]
+default = []
+# Debug-only test scope and developer escape (R40, R47). The release build never turns this on.
+dev-escape = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+hex.workspace = true

@@ -1,0 +1,151 @@
+// The two dialogs of the window: the confirm of a block that cannot be undone (R19), and the
+// Add apps picker. Each dims the page; Escape cancels.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { AppState } from "state.slint";
+import {
+    AppIcon, Body, Button, ButtonKind, Caption, CheckBox, DialogFrame, Icons, Note, Strong,
+    Subtitle, TextField
+} from "components.slint";
+
+// The confirm of every save that cannot be undone (R19): what the block will do, in full,
+// then the words "This cannot be undone." and two buttons. The keyboard starts on Cancel,
+// so a second Enter never locks by mistake.
+export component ConfirmDialog inherits DialogFrame {
+    cancel => { AppState.cancel(); }
+    init => { no.focus(); }
+    Subtitle { text: AppState.confirm-title; }
+    Note { text: AppState.confirm-words; }
+    if AppState.confirm-intention != "": VerticalLayout {
+        spacing: Theme.s1 / 2;
+        Caption { text: "What you will do"; }
+        Body { text: AppState.confirm-intention; }
+    }
+    if AppState.confirm-also != "": Caption { text: AppState.confirm-also; }
+    if AppState.confirm-close != "": Body { text: AppState.confirm-close; color: Theme.hold; }
+    Rectangle { height: Theme.s2; }
+    Strong { text: AppState.confirm-text; }
+    Note { text: "Exile holds the block until it ends. Nothing on this computer can end it early."; }
+    Rectangle { height: Theme.s2; }
+    HorizontalLayout {
+        spacing: Theme.s2;
+        alignment: end;
+        no := Button {
+            text: "Cancel";
+            clicked => { AppState.cancel(); }
+        }
+        Button {
+            text: "Yes, lock it";
+            kind: ButtonKind.accent;
+            clicked => { AppState.confirm(); }
+        }
+    }
+}
+
+// One app of the picker: tick it, or see that the list already holds it.
+component PickLine inherits Rectangle {
+    in property <image> icon;
+    in property <string> name;
+    in property <string> path;
+    in property <bool> ticked;
+    in property <bool> on-list;
+    callback toggled();
+    height: Theme.row-tall - Theme.s2;
+    border-radius: Theme.r-control;
+    background: root.ticked ? Theme.fill-hover : (pt.has-hover && !root.on-list ? Theme.fill : transparent);
+    pt := TouchArea {
+        enabled: !root.on-list;
+        clicked => { root.toggled(); }
+    }
+    HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s3;
+        CheckBox {
+            checked: root.ticked;
+            fixed: root.on-list;
+            toggled => { root.toggled(); }
+        }
+        VerticalLayout { alignment: center; AppIcon { icon: root.icon; } }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: root.name; font-size: Theme.body; color: root.on-list ? Theme.text-secondary : Theme.text; overflow: elide; }
+            Text { text: root.path; font-size: Theme.caption; color: Theme.text-secondary; overflow: elide; }
+        }
+        if root.on-list: Caption { text: "On the list"; vertical-alignment: center; wrap: no-wrap; }
+    }
+}
+
+// The Add apps picker: every app found on this computer, a search, and a tick per app (R42).
+export component PickerDialog inherits DialogFrame {
+    surface-width: Theme.dialog-wide;
+    surface-height: self.height - 2 * Theme.s6;
+    cancel => { AppState.picker-close(); }
+    init => { search.focus(); }
+    VerticalLayout {
+        spacing: Theme.s1;
+        Subtitle { text: "Add apps to " + AppState.chosen-name; overflow: elide; wrap: no-wrap; }
+        Note { text: "Tick the apps, then press Add. These are the apps installed on this computer."; }
+    }
+    search := TextField {
+        icon: Icons.search;
+        text <=> AppState.picker-query;
+        placeholder: "Search, for example chrome or steam";
+        edited(t) => { AppState.picker-search(t); }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        border-radius: Theme.r-control;
+        background: Theme.card;
+        border-width: Theme.stroke-width;
+        border-color: Theme.stroke;
+        clip: true;
+        if AppState.picker-loading: Note {
+            text: "Looking for the apps on this computer…";
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        if !AppState.picker-loading && AppState.picker-rows.length == 0: Note {
+            x: Theme.s5;
+            width: parent.width - 2 * Theme.s5;
+            text: AppState.picker-query == "" ? "No apps found. Use Browse to pick the program file." : "No app matches \"" + AppState.picker-query + "\". Use Browse to pick the program file.";
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        if !AppState.picker-loading: ScrollView {
+            VerticalLayout {
+                padding: Theme.s1;
+                for r[i] in AppState.picker-rows: PickLine {
+                    icon: r.icon;
+                    name: r.name;
+                    path: r.path;
+                    ticked: r.ticked;
+                    on-list: r.on-list;
+                    toggled => { AppState.picker-toggle(i); }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: Theme.s2;
+        if AppState.has-dialogs: Button {
+            text: "Browse for a file…";
+            kind: ButtonKind.subtle;
+            icon: Icons.file;
+            clicked => { AppState.picker-browse(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Button {
+            text: "Cancel";
+            clicked => { AppState.picker-close(); }
+        }
+        Button {
+            text: AppState.picker-ticked == 0 ? "Add" : (AppState.picker-ticked == 1 ? "Add 1 app" : "Add " + AppState.picker-ticked + " apps");
+            kind: ButtonKind.accent;
+            enabled: AppState.picker-ticked > 0;
+            clicked => { AppState.picker-add(); }
+        }
+    }
+}

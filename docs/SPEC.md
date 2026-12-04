@@ -1,10 +1,10 @@
-# Lockdown spec
+# Exile spec
 
 Frozen for the first build on 17 Nov 2026. A later change adds a requirement. It does not delete one.
 
 Each requirement has one test. The test name is the requirement id in lower case, with a short suffix. Example: `r01_allowlist_blocks_other_apps`.
 
-The product name is Lockdown. It runs on Windows and on Linux. The two builds share one list format and one lock rule.
+The product name is Exile. It runs on Windows and on Linux. The two builds share one list format and one lock rule.
 
 ## Words
 
@@ -33,7 +33,7 @@ While a blocklist block is active, a checked app is blocked. Every other app may
 
 Test: `r02_blocklist_allows_other_apps`.
 
-Addendum (24 Nov 2026, owner: "just 1 list being allowed and i cant add another list and also remove the option of the list being to block these apps"): the user cannot make a block list. The window has no Block choice; the service and `lockdownctl` refuse one. A real block never runs on a block list, even one left in an old state file. Only the Health check's hidden test list (id `check-…`) is a block list, and it carries only its 5-minute test block. The owner also said to refuse any later request to bring block lists back. Test: `one_allow_list_only`.
+Addendum (24 Nov 2026, owner: "just 1 list being allowed and i cant add another list and also remove the option of the list being to block these apps"): the user cannot make a block list. The window has no Block choice; the service and `exilectl` refuse one. A real block never runs on a block list, even one left in an old state file. Only the Health check's hidden test list (id `check-…`) is a block list, and it carries only its 5-minute test block. The owner also said to refuse any later request to bring block lists back. Test: `one_allow_list_only`.
 
 ### R3 Recent apps
 
@@ -99,11 +99,11 @@ Test: `r11_block_settings`.
 
 ### R12 Block action
 
-The user chooses one action: minimize, or close. Minimize uses the platform minimize call. If the app has no window, Lockdown closes it. Close stops the process.
+The user chooses one action: minimize, or close. Minimize uses the platform minimize call. If the app has no window, Exile closes it. Close stops the process.
 
 Test: `r12_minimize_or_close`.
 
-Addendum (22 Nov 2026): on Windows the service runs in session 0 and cannot see or minimize the user's windows. So the desktop part of the app does the minimize: the service answers its window report with the pids to minimize (`Response::Minimize`), and the desktop part minimizes their top-level windows, a Store app through its ApplicationFrameHost frame. Lockdown still closes the app when nobody can minimize it:
+Addendum (22 Nov 2026): on Windows the service runs in session 0 and cannot see or minimize the user's windows. So the desktop part of the app does the minimize: the service answers its window report with the pids to minimize (`Response::Minimize`), and the desktop part minimizes their top-level windows, a Store app through its ApplicationFrameHost frame. Exile still closes the app when nobody can minimize it:
 
 - there is no fresh window report (the desktop part does not run);
 - the desktop part found no window for the pid (`minimize_failed` in its next report);
@@ -111,7 +111,7 @@ Addendum (22 Nov 2026): on Windows the service runs in session 0 and cannot see 
 
 On Linux the service still uses the platform minimize call. Tests: `r12_minimize_goes_through_the_desktop_part_on_windows`, `r12_window_report_answers_the_pids_to_minimize`.
 
-Addendum (22 Nov 2026, new-app grace): with the Minimize action on Windows, a blocked app that has just started is not closed only because its window is not in the window report yet. An app shows its window a moment after its process starts, and the desktop part reports about every second. So a blocked process with no window that the service first saw less than 3 seconds ago is left alone for that tick. When a report shows its window, it is minimized as above. When it still has no window after 3 seconds, Lockdown closes it (fail closed). The Close action and Linux close at once, as before. The policy does not change. Test: `r12_new_app_waits_for_its_window_before_close`.
+Addendum (22 Nov 2026, new-app grace): with the Minimize action on Windows, a blocked app that has just started is not closed only because its window is not in the window report yet. An app shows its window a moment after its process starts, and the desktop part reports about every second. So a blocked process with no window that the service first saw less than 3 seconds ago is left alone for that tick. When a report shows its window, it is minimized as above. When it still has no window after 3 seconds, Exile closes it (fail closed). The Close action and Linux close at once, as before. The policy does not change. Test: `r12_new_app_waits_for_its_window_before_close`.
 
 ### R13 24-hour clock
 
@@ -121,7 +121,7 @@ Test: `r13_clock_format`.
 
 ### R14 Notifications
 
-Lockdown can show a notice when a block starts, when a break starts, when a break ends, and when a block ends. The user can turn each notice off. Turning a notice off does not stop enforcement.
+Exile can show a notice when a block starts, when a break starts, when a break ends, and when a block ends. The user can turn each notice off. Turning a notice off does not stop enforcement.
 
 Test: `r14_notifications`.
 
@@ -155,7 +155,7 @@ Test: `r17_overlap_union`.
 
 ### R18 Permanent schedule
 
-After the user saves a schedule, Lockdown rejects an edit, a shorter end, or a delete until that schedule has ended.
+After the user saves a schedule, Exile rejects an edit, a shorter end, or a delete until that schedule has ended.
 
 Test: `r18_saved_schedule_is_fixed`.
 
@@ -195,20 +195,20 @@ While any block is active or scheduled, these actions fail:
 - uninstall
 - turn protection off
 - edit an active list
-- change the clock used by Lockdown
+- change the clock used by Exile
 - loosen a setting
 
 Test: `r22_locked_actions_fail`.
 
-Addendum (22 Nov 2026): the Settings page banner says a change that makes Lockdown weaker is refused until every block ends. Nothing waits and nothing is applied later.
+Addendum (22 Nov 2026): the Settings page banner says a change that makes Exile weaker is refused until every block ends. Nothing waits and nothing is applied later.
 
 Addendum (25 Nov 2026, owner's words: "i shouldn't be able to uninstall the app under any circumastance either during the block or when no block is running and throiugh any fucking method"):
 
 - Quit and uninstall fail at all times, with or without a block, and with trusted time known or not.
-- The Windows service never accepts a Stop control. `lockdownd uninstall` and `uninstall-check` exit 3 without asking the service, so a stopped or killed service opens nothing.
+- The Windows service never accepts a Stop control. `exiled uninstall` and `uninstall-check` exit 3 without asking the service, so a stopped or killed service opens nothing.
 - Windows Settings and Control Panel show no Uninstall button (`NoRemove`). The Start menu has no Uninstall shortcut.
 - On Linux, `apt remove` and `apt purge` are refused. An upgrade still works, and the new package restarts the service.
-- An update from a new installer still works. It renames the running files, and the service restarts into the new `lockdownd.exe`.
+- An update from a new installer still works. It renames the running files, and the service restarts into the new `exiled.exe`.
 - Only a dev-escape test build, which is never shipped (R40), keeps the old rule, so CI can remove its test service.
 - Limit: an administrator account can still force any program off (Windows or BIOS settings, offline disk access). That is closed on the machine, not in the app (DECISIONS, 25 Nov 2026).
 
@@ -220,7 +220,7 @@ Addendum (22 Nov 2026): saving a real block (a schedule or Start now, not a test
 
 ### R23 Trusted time
 
-Lockdown asks at least two NTP pools and reads the HTTPS `Date` header from at least two large sites. It drops outliers. The accepted instant is IST.
+Exile asks at least two NTP pools and reads the HTTPS `Date` header from at least two large sites. It drops outliers. The accepted instant is IST.
 
 Test: `r23_trusted_time_sources`.
 
@@ -261,7 +261,7 @@ Defect: after a reboot with no network, trusted time is unknown, so a 25-minute 
 - Until-restart blocks (R8) and test mode (R31) do not change.
 - Cost: sleep time, the time before the service starts, and up to one minute before an unclean stop are not counted. So offline, a block can end a little later than its end, never earlier.
 
-Tests: `r27_offline_reboot_ends_by_awake_time`, `r27_offline_reboot_before_end_stays_on`, `r25_offline_bound_ignores_clock_and_sleep`, `r35_bad_awake_reading_keeps_block_on`, `r27_trusted_time_overrides_bound`, and the `offline_bound` tests in `lockdown-core/tests/time.rs`.
+Tests: `r27_offline_reboot_ends_by_awake_time`, `r27_offline_reboot_before_end_stays_on`, `r25_offline_bound_ignores_clock_and_sleep`, `r35_bad_awake_reading_keeps_block_on`, `r27_trusted_time_overrides_bound`, and the `offline_bound` tests in `exile-core/tests/time.rs`.
 
 ## Chrome and hard cases
 
@@ -281,7 +281,7 @@ Test: `r29_chrome_copies_blocked`.
 
 ### R30 Many processes
 
-Lockdown treats helper processes as the same app as the parent when they share the install path. An app with no window is still enforced.
+Exile treats helper processes as the same app as the parent when they share the install path. An app with no window is still enforced.
 
 Test: `r30_multiprocess_and_no_window`.
 
@@ -416,7 +416,7 @@ Test: `r48_ci_scripts`.
 
 ### R49 Packages
 
-The build makes `Lockdown-Setup.exe` (signed, or labelled unsigned in its name and its first page), a portable zip, a `.deb`, and an AppImage. Each is built from `dev`.
+The build makes `Exile-Setup.exe` (signed, or labelled unsigned in its name and its first page), a portable zip, a `.deb`, and an AppImage. Each is built from `dev`.
 
 Test: `r49_packages_build`.
 
@@ -442,13 +442,13 @@ Test: the review checklist in `docs/PLAN.md`. A commit that fixes a bug names it
 
 These lines come from defects the lead verified on the owner's laptop. They add rules. They do not remove one.
 
-### R45 addendum: background processes and processes Lockdown cannot act on
+### R45 addendum: background processes and processes Exile cannot act on
 
 - Under an allow list only, on Windows, a process with no visible window whose file lives in a protected folder is not blocked. The protected folders are the Windows folder, Program Files, Program Files (x86), `ProgramData\Microsoft\Windows Defender`, and WindowsApps (inside Program Files), all on the drive of the Windows folder. Example: `SECOCL64.exe`, `DefenderSessionHelper.exe`, `msedgewebview2.exe`.
 - These stay enforced: a process with a window; a process in any other folder (AppData, Downloads, Desktop, another drive, and the subfolders of the Windows folder that a normal user can write, such as `Temp` and `Tasks`); a path with a `.` or `..` part; script hosts other than the R1 essential tools (Command Prompt and PowerShell); admin, kill and settings tools; Chrome (R28, R29); Task Manager (R10) and Settings (R11).
 - R30 still holds: a windowless process in a protected folder is blocked when its parent is blocked, or when it runs from the install folder of a blocked app or below it.
 - Block lists do not change. On Linux there is no window data, so this rule does not apply there.
-- On every system, a process is not enforced when Lockdown cannot act on it: pid 0 and pid 4 on Windows, a process with no file path, and a process whose session could not be read.
+- On every system, a process is not enforced when Exile cannot act on it: pid 0 and pid 4 on Windows, a process with no file path, and a process whose session could not be read.
 - A closed or minimized app gets a "Recently blocked" row and a notice only when the close or the minimize worked.
 - The Windows folder is the one Windows reports (`GetSystemWindowsDirectoryW`, then `%SystemRoot%`), never a fixed `C:\Windows`. Program Files, ProgramData and Users are read on its drive.
 - `ShellHost.exe` (System32) and `SearchApp.exe` (SystemApps) are in the exempt set.
@@ -457,9 +457,9 @@ Tests: `r45_addendum_allowlist_keeps_windowless_system_processes`, `r45_addendum
 
 ### R45 addendum (22 Nov 2026): window reports and the start grace
 
-On Windows the service sees no desktop windows; the desktop part of the app (`lockdown.exe --background`) reports them every second.
+On Windows the service sees no desktop windows; the desktop part of the app (`exile.exe --background`) reports them every second.
 
-- Only `lockdown.exe` in Lockdown's install folder, running in a user session (not session 0), may report windows. The service reads the caller's file path and session from Windows when the pipe connects, never from the request. A report from any other program is refused with an error and changes nothing.
+- Only `exile.exe` in Exile's install folder, running in a user session (not session 0), may report windows. The service reads the caller's file path and session from Windows when the pipe connects, never from the request. A report from any other program is refused with an error and changes nothing.
 - A report counts only for the processes in the caller's own session. A process in a session with no fresh report counts as an app (has a window).
 - A report with no windows at all is ignored. A real desktop always shows the taskbar, so an empty report is a broken or lying reporter. That session fails closed once its last real report is 5 s old.
 - The start grace: for 30 s after the service starts, a session that has sent no report yet does not fail closed for the protected folders. A process there counts as windowless, so the rule above keeps it open. A process in any other folder still closes. The first report of a session ends its grace. After 30 s with no report, every process of that session counts as an app again.
@@ -490,13 +490,13 @@ Tests: `r43_signed_app_update_keeps_the_allow_entry`, `r43_trusted_signer_reads_
 
 ### R43 addendum (22 Nov 2026): short paths
 
-On Windows a process path is matched in its long form. A program started through an 8.3 short name (`C:\PROGRA~1\MyApp\app.exe`) is matched as `C:\Program Files\MyApp\app.exe`, so it still matches its allow entry. A `\\?\` prefix is dropped. Links, junctions and subst drives are not resolved by Lockdown: a link can be pointed somewhere else after the program started, so a blocked program would look like an allowed one.
+On Windows a process path is matched in its long form. A program started through an 8.3 short name (`C:\PROGRA~1\MyApp\app.exe`) is matched as `C:\Program Files\MyApp\app.exe`, so it still matches its allow entry. A `\\?\` prefix is dropped. Links, junctions and subst drives are not resolved by Exile: a link can be pointed somewhere else after the program started, so a blocked program would look like an allowed one.
 
 Tests: `r43_short_path_launch_reports_long_path`, `r43_strip_verbatim_prefix`.
 
 ### R34 addendum: no frozen window
 
-The client gives up after 3 seconds when the service does not accept the connection, take a request, or reply, and reports "The Lockdown service does not answer". The service takes the process snapshot without the engine lock, so a pipe request never waits for a snapshot.
+The client gives up after 3 seconds when the service does not accept the connection, take a request, or reply, and reports "The Exile service does not answer". The service takes the process snapshot without the engine lock, so a pipe request never waits for a snapshot.
 
 Tests: `r34_client_times_out_when_the_service_does_not_answer`, `r34_call_times_out_when_the_reply_never_comes`, `r34_pipe_client_times_out_when_the_service_does_not_answer`, `r34_snapshot_runs_outside_the_engine_lock`.
 
@@ -542,7 +542,7 @@ Tests: `focus_status_hero_countdown_and_break_words`, `focus_recently_blocked_na
 
 ### R58 Tray and blocked card
 
-On Windows the `--background` process keeps a tray icon. Its tooltip says the list and the time left. Its menu has Open Lockdown and Focus again (Focus again opens the window on the confirm). When the service blocks an app during a block, a small card shows over the other windows for about 4 seconds: "Chrome blocked", the time left and the intention, and one button, Back to work. The app-blocked notice setting turns the card off too.
+On Windows the `--background` process keeps a tray icon. Its tooltip says the list and the time left. Its menu has Open Exile and Focus again (Focus again opens the window on the confirm). When the service blocks an app during a block, a small card shows over the other windows for about 4 seconds: "Chrome blocked", the time left and the intention, and one button, Back to work. The app-blocked notice setting turns the card off too.
 
 Test: `focus_blocked_card_and_tray_words`.
 

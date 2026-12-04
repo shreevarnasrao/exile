@@ -1,0 +1,4 @@
+# The Windows programs carry the C runtime inside the exe (static CRT), so a user does not
+# need the Visual C++ Redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

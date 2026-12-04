@@ -1,6 +1,6 @@
 #!/bin/sh
-# postinst for the lockdown .deb (R49, R36). Steps: (1) register the unit,
-# (2) enable --now lockdownd. Undo: see prerm.
+# postinst for the exile .deb (R49, R36). Steps: (1) register the unit,
+# (2) enable --now exiled. Undo: see prerm.
 set -e
 
 # Get the systemd unit in place.
@@ -8,9 +8,9 @@ systemctl daemon-reload
 
 # Enable and start the enforcer (R36: if the service or the UI stops during a
 # block, the watchdog starts it again).
-systemctl enable lockdownd
+systemctl enable exiled
 # A fresh install starts the service; an upgrade restarts it into the new binary.
-systemctl restart lockdownd
+systemctl restart exiled
 
-echo "Lockdown service installed and started."
+echo "Exile service installed and started."
 exit 0

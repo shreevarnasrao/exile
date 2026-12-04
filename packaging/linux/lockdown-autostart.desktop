@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Lockdown
-Comment=Start the Lockdown app hidden in the tray area at every login
-Exec=lockdown --background
-Icon=lockdown
-Terminal=false
-Categories=Utility;
-Keywords=autostart;block;focus;

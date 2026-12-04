@@ -2,7 +2,7 @@
 # Inner CI script for Linux. Runs on an InstaBox test VM in the repo root,
 # started by scripts/ci-linux.sh through scripts/vm-run.sh. Never runs on Omen.
 # Steps: apt deps, fmt, clippy, workspace tests (debug), release build, and the
-# R40 check that the release lockdownd has no dev escape strings.
+# R40 check that the release exiled has no dev escape strings.
 # Prints one short line per step and a final "PASS <n> tests" or
 # "FAIL <step>: <details>". A failing step does not stop the later steps, so
 # the summary shows every failing step. Exits non-zero on any failure.
@@ -68,16 +68,16 @@ fi
 run_step fmt cargo fmt --all --check
 run_step clippy cargo clippy --workspace --all-targets -- -D warnings
 run_step test cargo test --workspace --no-fail-fast
-# The dev-escape service tests: the real lockdownd against fixtures in the test scope (R47).
-run_step test-dev-escape cargo test -p lockdown-service --features dev-escape --no-fail-fast
+# The dev-escape service tests: the real exiled against fixtures in the test scope (R47).
+run_step test-dev-escape cargo test -p exile-service --features dev-escape --no-fail-fast
 run_step build-release cargo build --release --workspace
 
-# R40: the release lockdownd binary must not contain the dev escape strings.
-r40_bin="${CARGO_TARGET_DIR:-target}/release/lockdownd"
+# R40: the release exiled binary must not contain the dev escape strings.
+r40_bin="${CARGO_TARGET_DIR:-target}/release/exiled"
 if [ ! -f "$r40_bin" ]; then
   step_fail r40_no_escape_in_release "release binary $r40_bin missing" ""
 else
-  r40_out=$(grep -c -a -e 'LOCKDOWN_DEV_ESCAPE' -e 'lockdown-test/fixtures' "$r40_bin")
+  r40_out=$(grep -c -a -e 'EXILE_DEV_ESCAPE' -e 'exile-test/fixtures' "$r40_bin")
   r40_rc=$?
   # grep -c -a: exit 0 with a count when matches exist, exit 1 with "0" when none.
   if [ "$r40_rc" -eq 0 ] && [ "$r40_out" -gt 0 ]; then
@@ -85,7 +85,7 @@ else
   elif [ "$r40_rc" -ne 1 ] && [ "$r40_out" != 0 ]; then
     step_fail r40_no_escape_in_release "grep on $r40_bin failed, exit $r40_rc" ""
   else
-    echo "[ci] r40: ok (no escape strings in release lockdownd)"
+    echo "[ci] r40: ok (no escape strings in release exiled)"
   fi
 fi
 

@@ -12,7 +12,7 @@ The owner said not to download or copy anything onto the Windows laptop `shreeva
 
 What we do: edit and build on the server. Do not `scp` to that PC. Do not run an installer there. Do not `git pull` there.
 
-What changes if we ignore it: the laptop disk and the live account get Lockdown files before the owner asked.
+What changes if we ignore it: the laptop disk and the live account get Exile files before the owner asked.
 
 Windows tests that need a real session wait for another machine, or for a later yes. R41 still forbids a long block on that account.
 
@@ -22,7 +22,7 @@ The owner said: use the laptop `shreevarna` on Tailscale for Windows builds, CI 
 
 What we do:
 
-- Windows: `scripts/ci-windows.ps1` runs on `shreevarna` as `shree`, in `C:\lockdown-ci\`. SSH uses the server key `win_build`. That session has an elevated admin token, so no UAC click is needed.
+- Windows: `scripts/ci-windows.ps1` runs on `shreevarna` as `shree`, in `C:\exile-ci\`. SSH uses the server key `win_build`. That session has an elevated admin token, so no UAC click is needed.
 - Linux: `scripts/ci-linux.sh` runs on the InstaBox VMs `instabox2` to `instabox7`. `instabox1` is Omen's standby VM, so it is the last choice.
 - Omen only edits files and runs git. It does not build or test.
 
@@ -32,7 +32,7 @@ Lock tests on the laptop still follow R41. See the next decision.
 
 The laptop has one real user, `shree`. That is the owner's account. A block from a release build would block the owner's own apps.
 
-What we do: a debug build has a test scope. When the scope is set, the service enforces only processes whose image path is under `C:\lockdown-test\fixtures\` (Linux: `/var/lib/lockdown-test/fixtures/`). Every test block lasts at most 5 minutes. The scope and the developer escape are compiled out of the release build (R40, R49). The CI script removes the test service and the fixture folder at the end, so the laptop goes back to a clean state.
+What we do: a debug build has a test scope. When the scope is set, the service enforces only processes whose image path is under `C:\exile-test\fixtures\` (Linux: `/var/lib/exile-test/fixtures/`). Every test block lasts at most 5 minutes. The scope and the developer escape are compiled out of the release build (R40, R49). The CI script removes the test service and the fixture folder at the end, so the laptop goes back to a clean state.
 
 Chrome tests copy the installed Chrome folder into the fixture folder, then rename or move it there. The owner's own Chrome is never touched.
 
@@ -64,7 +64,7 @@ Reason: an allowed chat app that opens a link would otherwise start a browser th
 
 ## 19 Nov 2026: a short list of system processes is never blocked
 
-Allowlist mode blocks every other app, but it must not close the Windows shell or the Linux desktop. The exempt set is a fixed list of exact paths (for example `C:\Windows\explorer.exe`, `dwm.exe`, `csrss.exe`, `sihost.exe`, `ctfmon.exe`, and Lockdown's own files). Processes in session 0 are not enforced on Windows, because they cannot show a window to the user. Admin tools (`cmd`, `powershell`, `regedit`, `mmc`, `taskkill`, `sc`, `wmic`, `control`) are not exempt. The list is in `crates/lockdown-core/src/exempt.rs` and in `docs/linux-port.md`.
+Allowlist mode blocks every other app, but it must not close the Windows shell or the Linux desktop. The exempt set is a fixed list of exact paths (for example `C:\Windows\explorer.exe`, `dwm.exe`, `csrss.exe`, `sihost.exe`, `ctfmon.exe`, and Exile's own files). Processes in session 0 are not enforced on Windows, because they cannot show a window to the user. Admin tools (`cmd`, `powershell`, `regedit`, `mmc`, `taskkill`, `sc`, `wmic`, `control`) are not exempt. The list is in `crates/exile-core/src/exempt.rs` and in `docs/linux-port.md`.
 
 ## 19 Nov 2026: block and break notices are shown by the UI
 
@@ -72,11 +72,11 @@ The service runs in session 0 on Windows and as root on Linux, so it cannot show
 
 ## 19 Nov 2026: the Windows installer is built with NSIS on a Linux VM
 
-The laptop has no installer tool, and nothing may be installed on it. NSIS (`makensis`) runs on Linux and makes a normal Windows installer. So the release exes are built on the laptop, copied back, and packed into `Lockdown-Setup-<version>-unsigned.exe` on a test VM. There is no code-signing certificate, so the name and the first page say "unsigned" (R49).
+The laptop has no installer tool, and nothing may be installed on it. NSIS (`makensis`) runs on Linux and makes a normal Windows installer. So the release exes are built on the laptop, copied back, and packed into `Exile-Setup-<version>-unsigned.exe` on a test VM. There is no code-signing certificate, so the name and the first page say "unsigned" (R49).
 
 ## 19 Nov 2026: a test build of the service acts only inside the fixture folder
 
-A `dev-escape` build of `lockdownd` (Windows and Linux) always sets its scope to the fixture folder (`C:\lockdown-test\fixtures\` or `/var/lib/lockdown-test/fixtures/`). It does not depend on an environment variable. A Windows service gets no test environment from the SCM, so before this change a test service could enforce on every process of the laptop (R41). Admins and users may also start the service now: starting the enforcer only adds protection, and the uninstaller needs it to ask whether a block runs.
+A `dev-escape` build of `exiled` (Windows and Linux) always sets its scope to the fixture folder (`C:\exile-test\fixtures\` or `/var/lib/exile-test/fixtures/`). It does not depend on an environment variable. A Windows service gets no test environment from the SCM, so before this change a test service could enforce on every process of the laptop (R41). Admins and users may also start the service now: starting the enforcer only adds protection, and the uninstaller needs it to ask whether a block runs.
 
 ## 19 Nov 2026: an allowed app in a folder the user can write must match its hash
 
@@ -95,21 +95,21 @@ A blocked script (`.sh`, `.bat`, `.ps1`, `.py` and so on) runs inside its host (
 ## 19 Nov 2026: known limits after red-team pass 1
 
 - A changed copy of a blocked app (one byte patched, renamed) is a different program. A block list cannot catch it on Linux, and on Windows only when it keeps its PE names. Allow lists are the strong mode; the user guide says so.
-- On a computer with several local users, another user can read the status, and while no block is active or scheduled can change settings. While locked, every user can only make things stricter. Lockdown is built for one-person computers.
+- On a computer with several local users, another user can read the status, and while no block is active or scheduled can change settings. While locked, every user can only make things stricter. Exile is built for one-person computers.
 - An admin or root user can stop or remove anything (unchanged).
 
 ## 19 Nov 2026: known limits after red-team pass 2
 
-- A script whose text is piped into a shell (`bash -c "$(cat game.sh)"`, `bash < game.sh`) has no file name on the command line, so Lockdown cannot see which script runs. To block scripts, put the shell or interpreter itself on the block list, or use an allow list. The user guide says so.
-- Lockdown checks running processes every 500 ms while a block is active. A process that starts and ends inside one check can finish. A desktop app gives no real use in that time; a kernel hook would be needed to close the gap, and a kernel driver is out of scope.
+- A script whose text is piped into a shell (`bash -c "$(cat game.sh)"`, `bash < game.sh`) has no file name on the command line, so Exile cannot see which script runs. To block scripts, put the shell or interpreter itself on the block list, or use an allow list. The user guide says so.
+- Exile checks running processes every 500 ms while a block is active. A process that starts and ends inside one check can finish. A desktop app gives no real use in that time; a kernel hook would be needed to close the gap, and a kernel driver is out of scope.
 - Fixed in pass 2: a blocked app started through the Linux program loader (`ld-linux`) and a renamed copy of a shell or interpreter are now caught (RT2-01, RT2-03).
 
 ## 19 Nov 2026: red-team pass 3, files named on a command line
 
 - Pass 3 beat the script rule four ways: an option value before the script name, a renamed or hard-linked script, an interpreter that is not on the lists, and a patched interpreter (RT3-01 to RT3-04).
-- Decision: Lockdown stops guessing which argument is the script. For every process, the service resolves the files its command line names (up to 8, using the process's working folder) and hashes the small ones (up to 32 MiB). A block entry matches such a file by path, by name or by SHA-256.
+- Decision: Exile stops guessing which argument is the script. For every process, the service resolves the files its command line names (up to 8, using the process's working folder) and hashes the small ones (up to 32 MiB). A block entry matches such a file by path, by name or by SHA-256.
 - Why: it does not depend on knowing the interpreter or its options, and a renamed or linked copy keeps its hash.
-- Cost: a program that only opens a blocked file (an editor, `cat`) is stopped too while the block runs. That is accepted: the command line can only add blocking, never allow (R1). Lockdown's own programs and the system list are exempt, so lists can still be edited.
+- Cost: a program that only opens a blocked file (an editor, `cat`) is stopped too while the block runs. That is accepted: the command line can only add blocking, never allow (R1). Exile's own programs and the system list are exempt, so lists can still be edited.
 - Files named on a command line are read only while a block can act, and option words are skipped, so an idle computer pays nothing for this rule.
 - Known limit: on Windows the hash of a named file is cached by path, size and change time. A user who rewrites a file in place to the same size and sets its time back keeps the old hash; the path and name checks still apply.
 - Still a known limit: script text piped into a shell (pass 2).
@@ -126,11 +126,11 @@ A blocked script (`.sh`, `.bat`, `.ps1`, `.py` and so on) runs inside its host (
 None of these lets a normal user end or skip a block.
 
 - RT5W-03: the pipe does not refuse a caller because of its user; the per-boot token is the check. ARCHITECTURE.md said otherwise and now matches the code.
-- RT5W-05: a normal user can run `lockdownd uninstall` while no block is active or scheduled. The service stops, but the user cannot remove the tasks, the service or the data, and the SYSTEM task starts the service again within a minute. While locked, uninstall is refused.
+- RT5W-05: a normal user can run `exiled uninstall` while no block is active or scheduled. The service stops, but the user cannot remove the tasks, the service or the data, and the SYSTEM task starts the service again within a minute. While locked, uninstall is refused.
 - RT5W-07: on Windows the service looks for installed Chrome files only in the SYSTEM profile and Program Files, not in each user's profile. A Chrome installed "for me only" is still caught by name and by its file details; only a renamed copy with its details removed is missed, which is the known limit for patched copies (RT1-03).
-- RT5W-08: Lockdown's own install folder is exempt as a whole. The installer puts it under Program Files, which a normal user cannot write. Do not install Lockdown in a folder a normal user can write.
+- RT5W-08: Exile's own install folder is exempt as a whole. The installer puts it under Program Files, which a normal user cannot write. Do not install Exile in a folder a normal user can write.
 - RT4W L2: the Windows service reads process details at 64-bit offsets. The build now fails for any target that is not 64-bit (RTF8), so a wrong build cannot ship.
-- RT4W L3: Lockdown needs Windows 10 or later. On older Windows the service cannot read command lines, so script and file rules do not work.
+- RT4W L3: Exile needs Windows 10 or later. On older Windows the service cannot read command lines, so script and file rules do not work.
 - RTF9 (RT6W-02): when the scan of a command line hits a size bound, the process is treated as blocked while a block list is active, so filler arguments cannot hide a blocked file.
 
 ## 21 Nov 2026: allow lists leave Windows background processes alone
@@ -142,7 +142,7 @@ An allow list closed Windows background processes, logged closes that never happ
 - Change to an earlier rule: a failed session lookup used to count as a user session, so that a failure could never exempt a process. It is now "not enforceable". The service has SeDebugPrivilege, so the lookup fails only for a process it cannot open, and then the kill cannot open it either. Blocking it only logged a false close every 500 ms.
 - The Windows folder comes from `GetSystemWindowsDirectoryW` once at start. `model::DEFAULT_WINDOWS_DIR` is only the fallback for tests and for a failed read.
 - Store apps match without the version (R43 addendum). Only Windows writes `Program Files\WindowsApps`, so the RT1-11 hash rule for user-writable files does not apply there.
-- The client times out after 3 s (`lockdown_client::IO_TIMEOUT`). A request that takes longer (a big file hashed for a new block entry) can call `Client::set_timeout`.
+- The client times out after 3 s (`exile_client::IO_TIMEOUT`). A request that takes longer (a big file hashed for a new block entry) can call `Client::set_timeout`.
 
 ## 21 Nov 2026: the awake clock for the offline lower bound (R26, R27 addendum)
 
@@ -192,8 +192,8 @@ What changes if we choose otherwise: with the session-0 minimize, Minimize means
 
 Red-team findings: any local program could send the service an empty window report, so every app in Program Files counted as windowless and stayed open under an allow list. After every service start, the first report came 10 s or more later, and in that gap the service closed the protected windowless helpers the R45 addendum keeps open. An app started through an 8.3 short path did not match its allow entry and was closed.
 
-- Decision: the service takes window reports only from `lockdown.exe` in its install folder, in a user session. It reads the caller's path and session from Windows (`GetNamedPipeClientProcessId`, then the process's image path and session) when the pipe connects.
-- Known limit: a program that runs as the same user can still start `lockdown.exe` and change it in memory (a debugger or code injection). That needs real effort; the old hole needed one loop of requests.
+- Decision: the service takes window reports only from `exile.exe` in its install folder, in a user session. It reads the caller's path and session from Windows (`GetNamedPipeClientProcessId`, then the process's image path and session) when the pipe connects.
+- Known limit: a program that runs as the same user can still start `exile.exe` and change it in memory (a debugger or code injection). That needs real effort; the old hole needed one loop of requests.
 - Decision: reports are kept per session. Before, one report from session 1 also decided the processes of every other session, and those counted as windowless. They now count as apps until their own session reports.
 - Decision: an empty report is ignored, not trusted. A real desktop always has the taskbar window. What changes if we choose otherwise: with explorer.exe dead and no window open, a session would keep the protected helpers open; with this choice it closes them after 5 s. That case is rare and short.
 - Decision: a 30 s start grace. In it, a session with no report yet counts only its protected-folder processes as windowless. Trade-off: for at most 30 s after a service start (boot, install, update, crash restart), a windowed app in a protected folder that the allow list does not name can stay open. The watchdog now starts the desktop part at once, so the first report normally comes in 1 to 3 s and ends the grace early. A user cannot restart the service during a block (R22, R36). What changes if we choose otherwise: without the grace, every start closes Defender helpers, WebView2 and similar helpers until the first report.
@@ -264,9 +264,9 @@ A review of the Windows service found five defects. Each fix has a test.
 - The watchdog starts the UI with the user's own environment, not SYSTEM's.
 - The pipe's stop watcher thread ends on every path. Before, a client that went away before the connect left one thread that woke every 15 ms for ever.
 
-## 22 Nov 2026: `lockdownctl settings` changes only the keys it names
+## 22 Nov 2026: `exilectl settings` changes only the keys it names
 
-A live check on the owner's laptop ran `lockdownctl settings action=minimize`. The tool built the new settings from the defaults, so the owner's other switches were reset: Task Manager and Settings blocking came back on, the notices came back on, and the 24-hour clock went off. Windows Settings then closed during the next test block.
+A live check on the owner's laptop ran `exilectl settings action=minimize`. The tool built the new settings from the defaults, so the owner's other switches were reset: Task Manager and Settings blocking came back on, the notices came back on, and the 24-hour clock went off. Windows Settings then closed during the next test block.
 
 - Decision: the tool reads the saved settings first and changes only the keys given. The old test asserted the default reset; it now asserts that untouched keys keep their saved values.
 - The tool can now also set `notify_app_blocked`, which it could not before.
@@ -327,7 +327,7 @@ The owner chose to keep FileCoAuth.exe open during allow blocks. It has no windo
 - Not changed: `scripts/package-check.sh` (the Linux package check) still makes a block list for its one-minute real block, so it fails until it is rewritten for an allow list. It does not run in the Windows release path.
 - What changes if we choose otherwise: a looser second list stays one click away. Agents must refuse to bring block lists or more lists back (owner's instruction).
 
-## 25 Nov 2026: Lockdown is never stopped or uninstalled (R22 addendum)
+## 25 Nov 2026: Exile is never stopped or uninstalled (R22 addendum)
 
 The owner's words: "i shouldn't be able to uninstall the app under any circumastance either during the block or when no block is running and throiugh any fucking method". This replaces the R22 rule that uninstall is refused only while locked. Agents refuse a later request to bring the old rule back unless the owner gives it in the same plain words.
 
@@ -337,7 +337,7 @@ The owner's words: "i shouldn't be able to uninstall the app under any circumast
 
 ## 27 Nov 2026: signed apps that update themselves keep their allow entry (R43 addendum)
 
-VS Code updated itself in `AppData`, its SHA-256 changed, and Lockdown closed it during a block. The owner said yes to the fix.
+VS Code updated itself in `AppData`, its SHA-256 changed, and Exile closed it during a block. The owner said yes to the fix.
 
 - Why the signature: a user can swap a file in `AppData`, so the path alone is not proof (RT1-11). A user cannot make a valid signature from a real publisher. The root must be in the machine store, because a user can add a self-made root to the user store.
 - Why the PE names too: `OriginalFilename` and `ProductName` are inside the signed part of the file, so another signed program of the same publisher does not pass as VS Code.

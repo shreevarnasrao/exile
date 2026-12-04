@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Draw the Lockdown application icon in every size the app ships.
+"""Draw the Exile application icon in every size the app ships.
 
 Pure standard library: no PIL. A jade rounded square (the accent #45c08c of
-crates/lockdown-ui/ui/theme.slint) with a dark padlock, the same mark as the Windows icon,
+crates/exile-ui/ui/theme.slint) with a dark padlock, the same mark as the Windows icon,
 the window and the tray.
 Run from the repository root:
 
     python3 packaging/make-icon.py
 
-Out (overwrites): packaging/icon.png (256 px), crates/lockdown-ui/ui/assets/lockdown-icon.png
-(64 px), and packaging/windows/lockdown.ico (256, 48, 32 and 16 px).
+Out (overwrites): packaging/icon.png (256 px), crates/exile-ui/ui/assets/exile-icon.png
+(64 px), and packaging/windows/exile.ico (256, 48, 32 and 16 px).
 """
 
 import struct
@@ -144,8 +144,8 @@ def ico_bytes(pngs):
 def main():
     pngs = {n: png_bytes(render(n), n) for n in (256, 64, 48, 32, 16)}
     write("packaging/icon.png", pngs[256])
-    write("crates/lockdown-ui/ui/assets/lockdown-icon.png", pngs[64])
-    write("packaging/windows/lockdown.ico", ico_bytes([(n, pngs[n]) for n in (256, 48, 32, 16)]))
+    write("crates/exile-ui/ui/assets/exile-icon.png", pngs[64])
+    write("packaging/windows/exile.ico", ico_bytes([(n, pngs[n]) for n in (256, 48, 32, 16)]))
 
 
 if __name__ == "__main__":

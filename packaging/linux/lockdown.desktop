@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Lockdown
-Comment=Block apps on a schedule
-Exec=lockdown
-Icon=lockdown
-Terminal=false
-Categories=Utility;
-Keywords=block;focus;parental;
