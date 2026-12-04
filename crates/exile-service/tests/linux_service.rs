@@ -309,8 +309,7 @@ struct DirGuard {
 
 impl DirGuard {
     fn at(name: &str) -> DirGuard {
-        let path =
-            std::env::temp_dir().join(format!("exile-t21b-{name}-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("exile-t21b-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         DirGuard { path }
     }

@@ -20,7 +20,7 @@ use crate::{
     installed::FoundApp,
     snapshot::IconCache,
     vm::AppVM,
-    wire, BlockedCard, Hub, ExileUI,
+    wire, BlockedCard, ExileUI, Hub,
 };
 
 const MIN: i64 = 60_000;

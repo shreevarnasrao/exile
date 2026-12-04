@@ -1360,8 +1360,7 @@ impl AppVM {
             .any(|l| !l.id.starts_with(SELF_CHECK_ID_PREFIX))
         {
             self.message = Some(
-                "Exile has one list, and it is an allow list. Edit that list on Lists."
-                    .to_string(),
+                "Exile has one list, and it is an allow list. Edit that list on Lists.".to_string(),
             );
             return;
         }
@@ -3268,8 +3267,7 @@ mod tests {
             },
             "the block ends at the chosen IST instant (R7)"
         );
-        exile_core::schedule::validate(&sc, true)
-            .expect("the core accepts a start-now schedule");
+        exile_core::schedule::validate(&sc, true).expect("the core accepts a start-now schedule");
         vm.refresh();
         assert_eq!(vm.state.schedules.len(), 1);
         // The summary follows the choice and repeats no zone: the tab already says

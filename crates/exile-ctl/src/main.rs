@@ -396,9 +396,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
             let kind = match rest[1].as_str() {
                 "allow" => ListKind::Allow,
                 "block" => {
-                    return Err(
-                        "Exile has one list, and it is an allow list: use allow".to_string()
-                    )
+                    return Err("Exile has one list, and it is an allow list: use allow".to_string())
                 }
                 other => return Err(format!("bad kind {other:?}: use allow")),
             };

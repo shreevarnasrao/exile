@@ -19,9 +19,7 @@ pub fn run() {
         Ok(Subcommand::UninstallCheck) => install::uninstall_check(),
         Err(why) => {
             eprintln!("exiled: {why}");
-            eprintln!(
-                "usage: exiled <service|console|install|ensure|uninstall|uninstall-check>"
-            );
+            eprintln!("usage: exiled <service|console|install|ensure|uninstall|uninstall-check>");
             2
         }
     };

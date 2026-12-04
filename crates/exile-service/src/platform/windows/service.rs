@@ -830,14 +830,8 @@ mod tests {
         let other = r"C:\Program Files\ExileOther";
         // The UI exe counts when it is inside the folder, in any letter case; a forward
         // slash is the same separator.
-        assert!(path_in_folder(
-            r"C:\Program Files\Exile\exile.exe",
-            folder
-        ));
-        assert!(path_in_folder(
-            r"c:/program files/EXILE/exile.exe",
-            folder
-        ));
+        assert!(path_in_folder(r"C:\Program Files\Exile\exile.exe", folder));
+        assert!(path_in_folder(r"c:/program files/EXILE/exile.exe", folder));
         // A path that only starts with the folder text, with no separator after it,
         // never counts (RT5W-04).
         assert!(!path_in_folder(
@@ -854,10 +848,7 @@ mod tests {
             r"C:\Program Files\ExileOther\exile.exe",
             other
         ));
-        assert!(!path_in_folder(
-            r"C:\Program Files\Exile\exile.exe",
-            other
-        ));
+        assert!(!path_in_folder(r"C:\Program Files\Exile\exile.exe", other));
     }
 
     /// Service finding 9 (22 Nov 2026): the environment the watchdog hands the UI is the

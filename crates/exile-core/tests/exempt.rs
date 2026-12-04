@@ -236,11 +236,7 @@ fn r45_system_exempt() {
         LINUX_INSTALL
     ));
     assert!(!is_system_exempt(
-        &make(
-            "/opt/exile-helper/exile-service",
-            "exile-service",
-            1
-        ),
+        &make("/opt/exile-helper/exile-service", "exile-service", 1),
         Os::Linux,
         LINUX_INSTALL
     ));

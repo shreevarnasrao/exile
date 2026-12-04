@@ -380,8 +380,7 @@ fn one_allow_list_only() {
                 BOOT
             ),
             Err(LockError::Invalid(
-                "Exile has one list, and it is an allow list. Edit that list on Lists."
-                    .to_string()
+                "Exile has one list, and it is an allow list. Edit that list on Lists.".to_string()
             ))
         );
     }

@@ -19,8 +19,8 @@ use crate::focus;
 use crate::icons::Icon;
 use crate::vm::{friendly, friendly_date, AppVM, CONFIRM_TEXT};
 use crate::{
-    AllowRow, AppRow, AppState, BlockRow, BlockedRow, ChipRow, DateValue, DayRow, HealthRow,
-    HeroRow, ListRow, ExileUI, NextRow, PickRow, SchedRow, StatsRow, StatusRow, TimeValue,
+    AllowRow, AppRow, AppState, BlockRow, BlockedRow, ChipRow, DateValue, DayRow, ExileUI,
+    HealthRow, HeroRow, ListRow, NextRow, PickRow, SchedRow, StatsRow, StatusRow, TimeValue,
     TimedRow,
 };
 

@@ -566,9 +566,7 @@ fn delete_safe_mode_keys() {
         let rc = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, path.as_ptr()) };
         if rc != ERROR_SUCCESS && rc != 2 {
             // 2 = ERROR_FILE_NOT_FOUND: already gone.
-            eprintln!(
-                "exiled: cannot delete the SafeBoot\\{profile}\\{SERVICE_NAME} key ({rc})"
-            );
+            eprintln!("exiled: cannot delete the SafeBoot\\{profile}\\{SERVICE_NAME} key ({rc})");
         }
     }
 }
@@ -1051,15 +1049,9 @@ mod tests {
 
         // Inside the folder, and letter case does not matter.
         assert!(in_program_files(exe, &pf));
-        assert!(in_program_files(
-            r"c:\program files\EXILE\exiled.exe",
-            &pf
-        ));
+        assert!(in_program_files(r"c:\program files\EXILE\exiled.exe", &pf));
         // Forward slashes are treated as backslashes.
-        assert!(in_program_files(
-            "C:/Program Files/Exile/exiled.exe",
-            &pf
-        ));
+        assert!(in_program_files("C:/Program Files/Exile/exiled.exe", &pf));
 
         // The boundary (RT5W-01): the lookalike neighbour "C:\Program FilesX" without a
         // separator after the prefix never matches, and neither does a sibling folder.

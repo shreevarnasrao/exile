@@ -161,8 +161,8 @@ fn run_in(
     let me = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
     std::fs::copy(&me, &probe).map_err(|e| format!("cannot copy the test app: {e}"))?;
     let probe_s = probe.to_string_lossy().into_owned();
-    let entry = exile_client::app_entry(&probe_s)
-        .map_err(|e| format!("cannot read the test app: {e}"))?;
+    let entry =
+        exile_client::app_entry(&probe_s).map_err(|e| format!("cannot read the test app: {e}"))?;
 
     ok(call(Request::Change {
         change: Change::CreateList {
