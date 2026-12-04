@@ -80,6 +80,10 @@ if [ "${1-}" = "--inner" ]; then
     "$root/etc/xdg/autostart/exile-autostart.desktop"
   install -m 0644 packaging/icon.png \
     "$root/usr/share/icons/hicolor/256x256/apps/exile.png"
+  # The licenses: /usr/share/doc/exile/copyright (Debian policy) and the library notices.
+  mkdir -p "$root/usr/share/doc/exile"
+  install -m 0644 LICENSE "$root/usr/share/doc/exile/copyright"
+  install -m 0644 packaging/THIRD-PARTY-NOTICES.html "$root/usr/share/doc/exile/THIRD-PARTY-NOTICES.html"
   sed -e "s|@VERSION@|$version|g" \
     -e "s|@ARCH@|$arch|g" \
     -e "s|@DEPENDS@|$depends|g" \
@@ -123,6 +127,9 @@ if [ "${1-}" = "--inner" ]; then
   install -m 0644 packaging/icon.png \
     "$appdir/usr/share/icons/hicolor/256x256/apps/exile.png"
   install -m 0755 packaging/linux/appimage/AppRun "$appdir/AppRun"
+  mkdir -p "$appdir/usr/share/doc/exile"
+  install -m 0644 LICENSE "$appdir/usr/share/doc/exile/LICENSE"
+  install -m 0644 packaging/THIRD-PARTY-NOTICES.html "$appdir/usr/share/doc/exile/THIRD-PARTY-NOTICES.html"
   install -m 0644 packaging/linux/exile.desktop "$appdir/exile.desktop"
   install -m 0644 packaging/icon.png "$appdir/exile.png"
   ln -s exile.png "$appdir/.DirIcon"

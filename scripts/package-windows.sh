@@ -42,6 +42,10 @@ for exe in exile exiled exilectl; do
     { echo "package-windows.sh: cannot copy $exe.exe from the laptop" >&2; exit 70; }
 done
 
+# The license files go next to the exes (the zip and the installer take them from here).
+cp LICENSE "$dist/win/LICENSE.txt"
+cp packaging/THIRD-PARTY-NOTICES.html "$dist/win/THIRD-PARTY-NOTICES.html"
+
 echo "== [3/4] the portable zip (python3 zipfile; no build) =="
 mkdir -p "$dist"
 zipfile="$dist/Exile-$version-portable-unsigned.zip"
@@ -58,6 +62,8 @@ files = [
     ("dist/win/exilectl.exe", "exilectl.exe"),
     ("packaging/windows/portable-README.txt", "portable-README.txt"),
     ("packaging/windows/install-service.cmd", "install-service.cmd"),
+    ("LICENSE", "LICENSE.txt"),
+    ("packaging/THIRD-PARTY-NOTICES.html", "THIRD-PARTY-NOTICES.html"),
 ]
 with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zf:
     for src, arcname in files:

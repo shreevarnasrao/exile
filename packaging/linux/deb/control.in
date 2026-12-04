@@ -4,9 +4,10 @@ Section: utils
 Priority: optional
 Architecture: @ARCH@
 Depends: @DEPENDS@
-Maintainer: shree <shree@local>
-Description: Exile: a desktop app blocker (Windows and Linux)
- Exile blocks apps you choose on a schedule you choose. exiled is the
- enforcement service; exile is the Slint settings app, which hides in the
- tray area with --background; exilectl scripts the service. R22: while a
- block is active or scheduled, nothing stops enforcement except the schedule.
+Maintainer: Shreevarna S Rao <229975766+shreevarnasrao@users.noreply.github.com>
+Homepage: https://github.com/shreevarnasrao/exile
+Description: focus app that allows only the apps on your list
+ Exile closes every app that is not on your allow list until the block ends.
+ exiled is the service that does the blocking. exile is the window, and
+ exilectl is the command line. A block cannot be ended early, and the
+ package cannot be removed.

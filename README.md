@@ -45,7 +45,7 @@ Exile does not block websites. It controls apps only.
 | --- | --- | --- |
 | System | 64-bit Windows 10 or later | 64-bit Intel or AMD (x86_64), with systemd and glibc 2.39 or later |
 | Rights to install | Administrator | root (through `sudo` or `pkexec`) |
-| Also needed | [Visual C++ Redistributable, x64](https://aka.ms/vs/17/release/vc_redist.x64.exe) | A graphical desktop |
+| Also needed | Nothing | A graphical desktop |
 | Network | Internet, for the trusted time | Internet, for the trusted time |
 
 macOS, Android, and ARM computers are not supported.
@@ -65,14 +65,13 @@ In the commands below, replace `<version>` with the version that you downloaded.
 
 ## Install on Windows
 
-1. Install the Visual C++ Redistributable.
-2. Save your work and close your apps.
-3. Run `Exile-Setup-<version>-unsigned.exe`.
-4. If Windows shows a SmartScreen warning, read the note below.
-5. If you trust the file, select **More info**, then **Run anyway**.
-6. Accept the administrator prompt.
-7. Complete the installer.
-8. Open **Exile** from the Start menu.
+1. Save your work and close your apps.
+2. Run `Exile-Setup-<version>-unsigned.exe`.
+3. If Windows shows a SmartScreen warning, read the note below.
+4. If you trust the file, select **More info**, then **Run anyway**.
+5. Accept the administrator prompt.
+6. Complete the installer.
+7. Open **Exile** from the Start menu.
 
 **Why does Windows warn you?** The files have no paid digital signature, so Windows cannot identify the publisher. Download the files only from this project. If **Smart App Control** is on, it can stop the app. On some versions of Windows, you must reset Windows to turn Smart App Control on again. Think about that before you turn it off.
 
@@ -392,7 +391,7 @@ This section is safety advice. It does not change the license.
 ## Disclaimer
 
 - **No warranty.** The software comes "as is". The authors make no promise that it works, that it has no errors, or that it fits your purpose.
-- **No liability.** To the maximum extent that the law permits, the authors are not liable for damage from the use of this software. Damage includes lost work, lost data, lost time, lost income, and a computer that you cannot use. Sections 15 and 16 of the [license](LICENSE) apply.
+- **No liability.** To the maximum extent that the law permits, the authors are not liable for damage from the use of this software. Damage includes lost work, lost data, lost time, lost income, and a computer that you cannot use. The [license](LICENSE) gives the full terms.
 - **No medical advice.** Exile does not treat addiction, ADHD, or any other condition. Speak to a doctor if you need help.
 - **No security product.** Exile does not protect you from malware. An administrator, a second operating system, or a second device can go around it.
 - **No promise of support.** Volunteers maintain this project.
@@ -425,8 +424,12 @@ When you contribute, you agree to share your work under the license of this proj
 
 Copyright (C) 2026 Shreevarna S Rao
 
-Exile is free software under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). You can use, study, change, and share it. If you share a copy or a changed version, you must also give the source code under the same license. You must keep the copyright notices.
+Exile is free software under the [MIT License](LICENSE). You can use, copy, change, share, and sell it. You must keep the copyright notice and the license text in each copy.
 
-The window uses [Slint](https://slint.dev) under GPL-3.0. Other libraries have their own licenses. You can find them in each `Cargo.toml` file.
+Exile includes libraries from other authors. Each library keeps its own license. The file [`packaging/THIRD-PARTY-NOTICES.html`](packaging/THIRD-PARTY-NOTICES.html) lists them and their license texts. The installers put a copy of that file next to the programs.
+
+The window uses [Slint](https://slint.dev) under the Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0. That license asks for this badge:
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
 
 Exile is an independent project. No company in this document owns it, sponsors it, or approves it. All product names and trademarks belong to their owners.

@@ -87,6 +87,9 @@ Section "Install"
   File "/oname=exile.exe" "${EXES_SRC}/exile.exe"
   File "/oname=exiled.exe" "${EXES_SRC}/exiled.exe"
   File "/oname=exilectl.exe" "${EXES_SRC}/exilectl.exe"
+  ; The MIT license and the licenses of the libraries inside the programs.
+  File "/oname=LICENSE.txt" "${EXES_SRC}/LICENSE.txt"
+  File "/oname=THIRD-PARTY-NOTICES.html" "${EXES_SRC}/THIRD-PARTY-NOTICES.html"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   ; The service, the watchdog tasks, the Safe Mode keys, the data dir ACLs; starts the
@@ -167,6 +170,8 @@ Section "Uninstall"
   Delete "$INSTDIR\exilectl.exe"
   Delete "$INSTDIR\exiled.exe"
   Delete "$INSTDIR\exile.exe"
+  Delete "$INSTDIR\LICENSE.txt"
+  Delete "$INSTDIR\THIRD-PARTY-NOTICES.html"
   Delete "$INSTDIR\*.old"
   RMDir "$INSTDIR"
 SectionEnd
