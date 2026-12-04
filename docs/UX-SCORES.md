@@ -1,4 +1,4 @@
-# Lockdown UX scores
+# Exile UX scores
 
 Target: 8 of 10 or more. Reached in round 2; round 4 (the new window) reached 9 of 10.
 
@@ -64,7 +64,7 @@ Fixed in this round:
 2. The window was taller than a 125% screen; it is 600 px tall now.
 3. Start and Test mode gave no feedback; both now open Status, and a refused start says why.
 4. The sidebar said "Not locked" during a test; it says "Test running".
-5. Notifications were named "Windows PowerShell"; they are named "Lockdown" with the padlock.
+5. Notifications were named "Windows PowerShell"; they are named "Exile" with the padlock.
 6. Recently blocked showed one row per process with long paths; it shows one row per app, the path on hover.
 7. Notices repeated the same line; a repeat counts up on one row, with the time.
 8. Start opened on the first list; it opens on the list and breaks the newest block used.

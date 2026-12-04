@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/lockdown-core",
-  "crates/lockdown-service",
-  "crates/lockdown-ui",
-  "crates/lockdown-ctl",
-  "crates/lockdown-client",
-  "crates/ld-fixture",
+  "crates/exile-core",
+  "crates/exile-service",
+  "crates/exile-ui",
+  "crates/exile-ctl",
+  "crates/exile-client",
+  "crates/exile-fixture",
 ]
 
 [workspace.package]
@@ -23,8 +23,8 @@ hmac = "0.12"
 sha2 = "0.10"
 hex = "0.4"
 rand = "0.8"
-lockdown-core = { path = "crates/lockdown-core" }
-lockdown-client = { path = "crates/lockdown-client" }
+exile-core = { path = "crates/exile-core" }
+exile-client = { path = "crates/exile-client" }
 
 [profile.release]
 opt-level = "z"

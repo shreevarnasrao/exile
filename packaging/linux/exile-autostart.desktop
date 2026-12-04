@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Exile
+Comment=Start the Exile app hidden in the tray area at every login
+Exec=exile --background
+Icon=exile
+Terminal=false
+Categories=Utility;
+Keywords=autostart;block;focus;

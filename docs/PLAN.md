@@ -13,9 +13,9 @@ The lead reviews every diff and merges into `dev`. Workers are GLM-5.3 Flash, at
 | T11 | t11-state | core `state.rs` | R35 | none |
 | T13 | t13-win-procs | service `platform/windows/procs.rs` | R12, R30, R44 | none |
 | T14 | t14-linux-procs | service `platform/linux/procs.rs` | R12, R30, R39 | none |
-| T15 | t15-client | `lockdown-client`, `lockdown-ctl` | R34 | none |
-| T16 | t16-ui-shell | `lockdown-ui` | R13, R19, R42, R50 | none |
-| T17 | t17-fixture | `ld-fixture` | test support | none |
+| T15 | t15-client | `exile-client`, `exile-ctl` | R34 | none |
+| T16 | t16-ui-shell | `exile-ui` | R13, R19, R42, R50 | none |
+| T17 | t17-fixture | `exile-fixture` | test support | none |
 | T18 | t18-ci-linux | `scripts/ci-linux.sh` | R40, R48 | none |
 | T08 | t08-policy | core `policy.rs` | R1, R2, R10, R11, R12, R17, R26, R28, R29 | T04 T05 T06 T07 |
 | T09 | t09-lock | core `lock.rs` | R14, R18, R20, R21, R22, R28, R31 | T07 |

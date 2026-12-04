@@ -4,8 +4,6 @@ Exile is a free, open source focus app for Windows and Linux. You make a list of
 
 To exile means to send away. You send each distracting app away, and it cannot come back until the time ends. You decide once, and you cannot change your mind.
 
-> **The program files have a different name.** In this version, the window, the service, and the files have the name **Lockdown**. Exile is the name of the project.
-
 ## Warning: read this before you install
 
 > [!CAUTION]
@@ -37,7 +35,7 @@ Do **not** install it on:
 | Test mode | Try your list for 5 to 10 minutes. You can stop a test. |
 | Trusted time | Exile gets the time from the internet, not from your clock. |
 | Chrome control | Chrome stays blocked until you allow it in **Settings**. |
-| Command line | `lockdownctl` controls the service from a script. |
+| Command line | `exilectl` controls the service from a script. |
 
 Exile does not block websites. It controls apps only.
 
@@ -58,10 +56,10 @@ Get the files from the [Releases page](https://github.com/shreevarnasrao/exile/r
 
 | Your system | File |
 | --- | --- |
-| Windows, with the installer | `Lockdown-Setup-<version>-unsigned.exe` |
-| Windows, without the installer | `Lockdown-<version>-portable-unsigned.zip` |
-| Ubuntu, Debian, Linux Mint, Pop!_OS | `lockdown_<version>_amd64.deb` |
-| Fedora, Arch, openSUSE, and others | `Lockdown-<version>-x86_64.AppImage` |
+| Windows, with the installer | `Exile-Setup-<version>-unsigned.exe` |
+| Windows, without the installer | `Exile-<version>-portable-unsigned.zip` |
+| Ubuntu, Debian, Linux Mint, Pop!_OS | `exile_<version>_amd64.deb` |
+| Fedora, Arch, openSUSE, and others | `Exile-<version>-x86_64.AppImage` |
 
 In the commands below, replace `<version>` with the version that you downloaded.
 
@@ -69,22 +67,22 @@ In the commands below, replace `<version>` with the version that you downloaded.
 
 1. Install the Visual C++ Redistributable.
 2. Save your work and close your apps.
-3. Run `Lockdown-Setup-<version>-unsigned.exe`.
+3. Run `Exile-Setup-<version>-unsigned.exe`.
 4. If Windows shows a SmartScreen warning, read the note below.
 5. If you trust the file, select **More info**, then **Run anyway**.
 6. Accept the administrator prompt.
 7. Complete the installer.
-8. Open **Lockdown** from the Start menu.
+8. Open **Exile** from the Start menu.
 
 **Why does Windows warn you?** The files have no paid digital signature, so Windows cannot identify the publisher. Download the files only from this project. If **Smart App Control** is on, it can stop the app. On some versions of Windows, you must reset Windows to turn Smart App Control on again. Think about that before you turn it off.
 
 ### Portable zip
 
-1. Create the folder `C:\Program Files\Lockdown`. The service installs only from this folder.
+1. Create the folder `C:\Program Files\Exile`. The service installs only from this folder.
 2. Extract the zip file into that folder.
 3. Right-click `install-service.cmd`.
 4. Select **Run as administrator**.
-5. Open `lockdown.exe`.
+5. Open `exile.exe`.
 
 The portable service has the same limits. You cannot uninstall it.
 
@@ -113,16 +111,16 @@ To see your glibc version, run `ldd --version`.
 2. Install the package.
 
    ```sh
-   sudo apt install ./lockdown_<version>_amd64.deb
+   sudo apt install ./exile_<version>_amd64.deb
    ```
 
 3. Make sure that the service runs.
 
    ```sh
-   systemctl status lockdownd
+   systemctl status exiled
    ```
 
-4. Open **Lockdown** from the app menu, or run `lockdown`.
+4. Open **Exile** from the app menu, or run `exile`.
 
 ### AppImage
 
@@ -142,19 +140,19 @@ To see your glibc version, run `ldd --version`.
 2. Make the file executable.
 
    ```sh
-   chmod +x Lockdown-<version>-x86_64.AppImage
+   chmod +x Exile-<version>-x86_64.AppImage
    ```
 
 3. Install the service. You must do this one time.
 
    ```sh
-   APPIMAGE_EXTRACT_AND_RUN=1 ./Lockdown-<version>-x86_64.AppImage --install-service
+   APPIMAGE_EXTRACT_AND_RUN=1 ./Exile-<version>-x86_64.AppImage --install-service
    ```
 
 4. Open the window.
 
    ```sh
-   APPIMAGE_EXTRACT_AND_RUN=1 ./Lockdown-<version>-x86_64.AppImage
+   APPIMAGE_EXTRACT_AND_RUN=1 ./Exile-<version>-x86_64.AppImage
    ```
 
 Step 3 also adds a service that you cannot uninstall from the app.
@@ -162,7 +160,7 @@ Step 3 also adds a service that you cannot uninstall from the app.
 ### Linux limits
 
 - **Your desktop can close.** During a block, the service closes each program of your user that is not on your list and not protected. Protected programs include some parts of GNOME, KDE Plasma, and Xfce. Parts of these desktops, and all of Cinnamon, MATE, Sway, or Hyprland, can close. Your session can end.
-- **The Exile window can close.** The block continues without the window. To keep the window open, add `/usr/bin/lockdown` to your list.
+- **The Exile window can close.** The block continues without the window. To keep the window open, add `/usr/bin/exile` to your list.
 - **Terminals close.** Add your terminal and your shell (for example `/usr/bin/bash`) if you need them.
 - **Minimize does not work.** Linux always closes a blocked app. The service sends `SIGKILL`, so the app cannot save your work.
 - **The tray icon does not exist.** It is on Windows only.
@@ -231,20 +229,20 @@ This version shows and reads all times in **India Standard Time (UTC+5:30)**. Yo
 
 ### Command line
 
-`lockdownctl` is for scripts. It prints JSON. With the AppImage, put `--ctl` before the command.
+`exilectl` is for scripts. It prints JSON. With the AppImage, put `--ctl` before the command.
 
 | Command | Result |
 | --- | --- |
-| `lockdownctl status` | Shows the state of the service. |
-| `lockdownctl lists` | Shows the state, which includes your list and its id. |
-| `lockdownctl create-list <name> allow <path>...` | Makes your list. |
-| `lockdownctl add-app <list-id> <path>` | Adds an app. |
-| `lockdownctl remove-app <list-id> <path>` | Removes an app. |
-| `lockdownctl start-test <list-id> <minutes>` | Starts a test of 5 to 10 minutes. |
-| `lockdownctl cancel-test <test-id>` | Stops a test. |
-| `lockdownctl start-now <list-id> <minutes>` | Starts a real block. **No confirmation. You cannot cancel it.** |
-| `lockdownctl schedule <list-id> <start> <end>` | Saves a schedule. **No confirmation. You cannot remove it.** Write times as `2026-12-31T09:00`, in India time. |
-| `lockdownctl tighten <schedule-id> <minutes>` | Makes a one-time block longer. |
+| `exilectl status` | Shows the state of the service. |
+| `exilectl lists` | Shows the state, which includes your list and its id. |
+| `exilectl create-list <name> allow <path>...` | Makes your list. |
+| `exilectl add-app <list-id> <path>` | Adds an app. |
+| `exilectl remove-app <list-id> <path>` | Removes an app. |
+| `exilectl start-test <list-id> <minutes>` | Starts a test of 5 to 10 minutes. |
+| `exilectl cancel-test <test-id>` | Stops a test. |
+| `exilectl start-now <list-id> <minutes>` | Starts a real block. **No confirmation. You cannot cancel it.** |
+| `exilectl schedule <list-id> <start> <end>` | Saves a schedule. **No confirmation. You cannot remove it.** Write times as `2026-12-31T09:00`, in India time. |
+| `exilectl tighten <schedule-id> <minutes>` | Makes a one-time block longer. |
 
 | Exit code | Meaning |
 | --- | --- |
@@ -271,7 +269,7 @@ Use the Windows installer of the new version. Windows does not let you replace p
 **Debian package**
 
 1. Download the new package.
-2. Run `sudo apt install ./lockdown_<version>_amd64.deb`.
+2. Run `sudo apt install ./exile_<version>_amd64.deb`.
 
 **AppImage**
 
@@ -311,16 +309,16 @@ The programs are in `target/release`.
 
 | Program | Function |
 | --- | --- |
-| `lockdown` | The window |
-| `lockdownd` | The service that does the blocking |
-| `lockdownctl` | The command line |
+| `exile` | The window |
+| `exiled` | The service that does the blocking |
+| `exilectl` | The command line |
 
 ### Look at the window without risk
 
 This command opens the window with sample data. It does not use the service and blocks nothing.
 
 ```sh
-cargo run --release -p lockdown-ui -- --fake
+cargo run --release -p exile-ui -- --fake
 ```
 
 ### Make the packages
@@ -335,7 +333,7 @@ cargo run --release -p lockdown-ui -- --fake
 
   ```sh
   mkdir dist
-  makensis -DVERSION=<version> -DEXES_SRC=<full path to target/release> -DOUTPUT_FILE=<full path to the new installer> packaging/windows/lockdown.nsi
+  makensis -DVERSION=<version> -DEXES_SRC=<full path to target/release> -DOUTPUT_FILE=<full path to the new installer> packaging/windows/exile.nsi
   ```
 
 ### Run the tests
@@ -344,7 +342,7 @@ Run tests only on a virtual machine that you can delete. The tests start and clo
 
 ```sh
 cargo test --workspace --no-fail-fast
-cargo test -p lockdown-service --features dev-escape --no-fail-fast
+cargo test -p exile-service --features dev-escape --no-fail-fast
 ```
 
 ## How it works
@@ -361,14 +359,14 @@ Exile has no kernel driver. A program that starts and ends in less than half a s
 
 - Exile has no account, no advertisements, and no telemetry.
 - The service asks for the time from Google, Cloudflare, Microsoft, Amazon, and the NTP Pool. Each of them can see your IP address.
-- Your data stays in `C:\ProgramData\Lockdown` on Windows and in `/var/lib/lockdown` on Linux.
+- Your data stays in `C:\ProgramData\Exile` on Windows and in `/var/lib/exile` on Linux.
 - Other users of the same computer can see the status.
 
 ## Solve a problem
 
 | Problem | Action |
 | --- | --- |
-| The window shows "The Lockdown service is not running". | Wait 1 minute. If the message stays, run the installer again. |
+| The window shows "The Exile service is not running". | Wait 1 minute. If the message stays, run the installer again. |
 | An app that you need closes. | Wait for the end of the block. Then add the app and each helper program that it starts. |
 | An app closes after its own update. | Add the app again after the block. Unsigned apps change when they update. |
 | The trusted time is not OK. | Connect to the internet. Blocks stay active until the time is known. |

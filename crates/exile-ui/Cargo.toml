@@ -1,0 +1,50 @@
+[package]
+name = "exile-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "exile"
+path = "src/main.rs"
+
+# R13: times are shown with exile_core::ist. R34: the window sends ipc::Request values
+# on the pipe (or in memory with --fake). R42: the tabs, the dialog text, and the title.
+[dependencies]
+exile-core.workspace = true
+serde_json.workspace = true
+exile-client = { path = "../exile-client" }
+# R38: draw with the software renderer (main.rs selects it). The OpenGL femtovg renderer and
+# every other backend stay out of the build, so the binary keeps the working set small.
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-software",
+    "compat-1-2",
+    "accessibility",
+] }
+# R14: the OS notification. The service has no desktop; the UI shows the notices itself.
+notify-rust = "4"
+# `--fake --screenshot`: the window snapshots go out as PNG files (T16B 8).
+png = "0.17"
+
+# The native file dialogs (Add app, Import, Export, Chrome Browse) and the App Paths lookup
+# of an app typed by name. Windows only: Linux keeps the typed path field for now.
+[target.'cfg(target_os = "linux")'.dependencies]
+# The file dialogs through the desktop portal (GNOME, KDE and the others ship it).
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.15", default-features = false }
+# The tray icon of `--background`: the time left and the Open and Focus again menu. It uses
+# the same muda menu crate as Slint's winit backend.
+tray-icon = { version = "0.26", default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[build-dependencies]
+slint-build = "1.19"
+# The exe icon resource on Windows (build.rs).
+embed-resource = "3"

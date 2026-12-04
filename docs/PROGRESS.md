@@ -8,10 +8,10 @@ Done by the lead:
 
 - Spec R42 to R52 added (five tabs, app matching, Chrome detection, system exemption, repeat end, test scope, CI, packages, UX targets, documents, regression tests). No requirement was removed.
 - Decisions added to `docs/DECISIONS.md`: laptop is the Windows test machine; lock tests scoped to fixture folders; stricter edits allowed; repeats need a last date; helper grouping only in private folders; children are not allowed by parent; fixed system exemption list.
-- Cargo workspace skeleton: `lockdown-core`, `lockdown-service` (`lockdownd`), `lockdown-client`, `lockdown-ctl` (`lockdownctl`), `lockdown-ui` (`lockdown`), `ld-fixture`. Core types and every module signature are the contract for the workers. The skeleton builds on `instabox5` and on `shreevarna`.
+- Cargo workspace skeleton: `exile-core`, `exile-service` (`exiled`), `exile-client`, `exile-ctl` (`exilectl`), `exile-ui` (`exile`), `exile-fixture`. Core types and every module signature are the contract for the workers. The skeleton builds on `instabox5` and on `shreevarna`.
 - Runners: `scripts/vm-run.sh` (Linux VMs `instabox2` to `instabox7`) and `scripts/win-run.sh` (laptop, key `win_build`). Omen builds nothing.
 
-Wave 1 tasks (one branch and worktree each): T03 lists, T04 matching, T05 chrome, T06 exempt, T07 schedule and IST, T10 time, T11 state, T13 Windows processes, T14 Linux processes, T15 client and lockdownctl, T16 UI shell, T17 fixture, T18 ci-linux.
+Wave 1 tasks (one branch and worktree each): T03 lists, T04 matching, T05 chrome, T06 exempt, T07 schedule and IST, T10 time, T11 state, T13 Windows processes, T14 Linux processes, T15 client and exilectl, T16 UI shell, T17 fixture, T18 ci-linux.
 
 `docs/PLAN.md` and `docs/linux-port.md` are written. The full task text lives in each worktree's `TASK.txt`.
 
@@ -25,7 +25,7 @@ Merged next: T14 Linux processes (lead fix: never signal pid 0, 1, or a negative
 
 Wave 3 started: T19 engine, T20A Windows pipe, T21A Linux socket, T22 ci-windows.
 
-Merged next: T15 client and lockdownctl, T21A Linux socket, T20A Windows pipe, T22 Windows CI. Lead fixes: NTP on Windows failed because the first DNS answer was IPv6 (now IPv4 first, and replies only from the server asked); Windows CI dropped a bare `--`, never counted tests, and its escape check needed both encodings to fail.
+Merged next: T15 client and exilectl, T21A Linux socket, T20A Windows pipe, T22 Windows CI. Lead fixes: NTP on Windows failed because the first DNS answer was IPv6 (now IPv4 first, and replies only from the server asked); Windows CI dropped a bare `--`, never counted tests, and its escape check needed both encodings to fail.
 
 `scripts/ci-windows.sh dev` on `shreevarna`: fmt ok, clippy ok, dev-escape tests ok, release build ok, r40 ok; workspace tests 87 passed, 1 failed once (flaky; 3 reruns with 0 failures; suspect the live time test). `scripts/vm-run.sh` on the VM: 74 passed, 0 failed.
 
@@ -104,14 +104,14 @@ Issues for round 2, most important first:
 ## 19 Nov 2026, services green on both systems
 
 - T20B (Windows service) and T17 (fixture) merged. Lead fixes, each with a test: uninstall fails closed when the service does not answer (kill-then-uninstall step in r22); admins and users may start the service, and `ensure` reports access denied; a dev-escape service always scopes to the fixture folder (the SCM gave it no env, so it had no scope); a service log in the data dir; r33 no longer races the tick. Laptop: r22, r33, r36 pass and leave nothing behind.
-- Full CI on `dev`: Windows 156 tests and Linux 108 tests pass; release build and the r40 string check pass. Sizes: lockdownd.exe 1644 KB, lockdown.exe 8830 KB, lockdownctl.exe 282 KB.
+- Full CI on `dev`: Windows 156 tests and Linux 108 tests pass; release build and the r40 string check pass. Sizes: exiled.exe 1644 KB, exile.exe 8830 KB, exilectl.exe 282 KB.
 - `vm-run.sh` and `win-run.sh` now drop branch checkouts unused for 2 days (a full VM disk stopped a run).
 - Running: T24 packages, UX round 2, T23 end-to-end tests.
 
 ## 19 Nov 2026, packages and first performance numbers
 
 - T23 (end-to-end) merged: Linux 8 and Windows 7 tests pass against the real service. Not proven: Minimize of a windowed app (SSH has no desktop), and a renamed real Chrome (needs a real Chrome binary).
-- T24 (packages) merged. Built: Lockdown-Setup-0.1.0-unsigned.exe (4.8 MB), Lockdown-0.1.0-portable-unsigned.zip (6.0 MB), lockdown_0.1.0_amd64.deb (6.0 MB), Lockdown-0.1.0-x86_64.AppImage (8.5 MB). package-check passes on a VM: removal is refused while a block runs.
+- T24 (packages) merged. Built: Exile-Setup-0.1.0-unsigned.exe (4.8 MB), Exile-0.1.0-portable-unsigned.zip (6.0 MB), exile_0.1.0_amd64.deb (6.0 MB), Exile-0.1.0-x86_64.AppImage (8.5 MB). package-check passes on a VM: removal is refused while a block runs.
 - Windows installer on the laptop: silent install, service running, CLI status works, watchdog task and UI autostart set; silent uninstall removes the service, files, data, Run value and tasks. No block was started.
 - R38 on Windows (release, no block): service 11.3 MB working set; background UI 9.5 MB; together 21 MB (target under 80 MB). The open window uses 133 MB in session 0 (over the target; to measure again on a real desktop and reduce). Service idle CPU: 3.8 % of one core, 0.3 % of the machine (12 cores); task P1 reduces idle snapshots.
 - CI on `dev` after T23: Windows 158 and Linux 110 tests pass.
@@ -148,7 +148,7 @@ Also after RTF1: the Linux end-to-end r30 test now expects a second exe in a use
 
 - RTF3 (parent-folder walk) and RTF4 (the Linux loader and renamed interpreters are script hosts) merged. CI on dev: Linux 205 passed, Windows 192 passed; Windows service and e2e tests 7 + 3 passed, laptop left clean.
 - Red-team pass 3: NOT CLEAN (3 high, 1 medium, all around the script rule). RTF5 replaces the rule: block entries also match files named on any command line (decision in DECISIONS.md). The two-clean-passes count starts again after RTF5.
-- P2 merged: the UI draws with Slint's software renderer, and the OpenGL renderer is out of the build. Release on the Windows laptop: window 21.7 MB working set (was 68-74 MB), background UI 10 MB, lockdown.exe 8.6 MB (was 9.1 MB), CPU to open the window 31-94 ms (was about 300 ms). Service 11.3 MB + background UI 10 MB + window 21.7 MB = 43 MB (target under 80 MB).
+- P2 merged: the UI draws with Slint's software renderer, and the OpenGL renderer is out of the build. Release on the Windows laptop: window 21.7 MB working set (was 68-74 MB), background UI 10 MB, exile.exe 8.6 MB (was 9.1 MB), CPU to open the window 31-94 ms (was about 300 ms). Service 11.3 MB + background UI 10 MB + window 21.7 MB = 43 MB (target under 80 MB).
 - Test fix: Linux tests that copy and start an app retry "Text file busy" (a race between test threads).
 - vm-run.sh removes other branch checkouts when a VM has under 5 GiB free (instabox7 ran out of disk).
 - R38 measured again (19 Nov, installer from dev 08d00a2, no block, Windows laptop, SSH session): service idle CPU 0.83 % of one core over 120 s (0.07 % of the 12-core machine; was 3.8 % of one core before P1), service 19.2 MB working set, window 27 MB. UI start: the first start of a new exe takes 3.0-3.4 s, every later start 12-20 ms. The first start is most likely the antivirus scan of a new unsigned exe (not proved); signing should remove it. Installer and uninstaller both exit 0; uninstall leaves no service, folder, data or scheduled task.

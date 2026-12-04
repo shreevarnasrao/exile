@@ -1,38 +1,38 @@
 #!/bin/sh
-# AppRun of the Lockdown AppImage (R49, R22, R36).
+# AppRun of the Exile AppImage (R49, R22, R36).
 #
 # Usage:
-#   Lockdown-<version>-x86_64.AppImage [ui args]
-#       starts the Lockdown app (usr/bin/lockdown). Any argument that is not one
+#   Exile-<version>-x86_64.AppImage [ui args]
+#       starts the Exile app (usr/bin/exile). Any argument that is not one
 #       of the AppRun switches below is passed on, --background included (the
 #       hidden tray app; R36 is the UI autostart at login).
 #   ... --install-service
 #       installs the service on this machine through pkexec (or sudo when pkexec
-#       is missing): copies lockdownd to /usr/lib/lockdown, writes the systemd
-#       unit, then systemctl enable --now lockdownd.
-#   ... --ctl <lockdownctl args...>
-#       the remaining arguments go to lockdownctl (status, lists, start-test, ...).
+#       is missing): copies exiled to /usr/lib/exile, writes the systemd
+#       unit, then systemctl enable --now exiled.
+#   ... --ctl <exilectl args...>
+#       the remaining arguments go to exilectl (status, lists, start-test, ...).
 
 APPDIR=$(dirname "$(readlink -f "$0")")
 BUILD="$APPDIR/usr/bin"
 
 # The root helper: everything after `sh -c` runs as root. The unit must stay the
-# same file that the .deb installs (packaging/linux/lockdownd.service); the build
+# same file that the .deb installs (packaging/linux/exiled.service); the build
 # script copies that file into the AppImage, but the AppRun has to work as a
 # plain AppImage app: it needs the text here before installation. Keep both the
 # same.
 HELPER='
 B="$1"
-mkdir -p /usr/lib/lockdown /lib/systemd/system
-install -m 0755 "$B" /usr/lib/lockdown/lockdownd
-cat > /lib/systemd/system/lockdownd.service <<UNIT
+mkdir -p /usr/lib/exile /lib/systemd/system
+install -m 0755 "$B" /usr/lib/exile/exiled
+cat > /lib/systemd/system/exiled.service <<UNIT
 [Unit]
-Description=Lockdown enforcer
+Description=Exile enforcer
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/lib/lockdown/lockdownd run
+ExecStart=/usr/lib/exile/exiled run
 Restart=always
 RestartSec=1
 User=root
@@ -44,25 +44,25 @@ OOMScoreAdjust=-900
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable --now lockdownd
+systemctl enable --now exiled
 '
 
 case "${1-}" in
   --ctl)
     shift
-    exec "$BUILD/lockdownctl" "$@"
+    exec "$BUILD/exilectl" "$@"
     ;;
   --install-service)
     if command -v pkexec >/dev/null 2>&1; then
-      exec pkexec /bin/sh -c "$HELPER" sh "$BUILD/lockdownd"
+      exec pkexec /bin/sh -c "$HELPER" sh "$BUILD/exiled"
     elif command -v sudo >/dev/null 2>&1; then
-      exec sudo /bin/sh -c "$HELPER" sh "$BUILD/lockdownd"
+      exec sudo /bin/sh -c "$HELPER" sh "$BUILD/exiled"
     else
       echo "AppImage: neither pkexec nor sudo is available; cannot --install-service." >&2
       exit 1
     fi
     ;;
   *)
-    exec "$BUILD/lockdown" "$@"
+    exec "$BUILD/exile" "$@"
     ;;
 esac

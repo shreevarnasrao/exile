@@ -1,0 +1,15 @@
+[package]
+name = "exile-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Client side of the pipe (R34), used by the UI and exilectl.
+[dependencies]
+exile-core.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_IO", "Win32_System_Threading", "Win32_Security", "Win32_Security_Cryptography", "Win32_Security_WinTrust"] }

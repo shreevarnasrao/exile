@@ -1,11 +1,11 @@
 #!/bin/sh
-# postrm for the lockdown .deb. On purge, remove the saved state (R35, R22):
-# the state dir is enforced by lockdownd, not by this script; a leftover state
+# postrm for the exile .deb. On purge, remove the saved state (R35, R22):
+# the state dir is enforced by exiled, not by this script; a leftover state
 # file keeps the door shut (remove stays refused while it exists).
 set -e
 
 if [ "$1" = "purge" ]; then
-  rm -rf /var/lib/lockdown
+  rm -rf /var/lib/exile
 fi
 
 #DEBHELPER#

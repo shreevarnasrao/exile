@@ -1,5 +1,5 @@
 @echo off
-rem Portable installer for the Lockdown service (nothing else is installed by it).
+rem Portable installer for the Exile service (nothing else is installed by it).
 rem Right-click this file and choose "Run as administrator", or run it from an
 rem administrator console from the folder that holds the three exes.
 
@@ -11,17 +11,17 @@ if errorlevel 1 (
   exit /b 1
 )
 
-echo Installing the Lockdown service...
-echo Lockdown must run from C:\Program Files\Lockdown: copy the three files there first.
-"%~dp0lockdownd.exe" install
+echo Installing the Exile service...
+echo Exile must run from C:\Program Files\Exile: copy the three files there first.
+"%~dp0exiled.exe" install
 if errorlevel 1 (
-  echo The Lockdown service install failed. See the message above.
+  echo The Exile service install failed. See the message above.
   echo Nothing besides the service itself was installed.
   exit /b 1
 )
 
-echo The Lockdown service is installed and running.
+echo The Exile service is installed and running.
 echo To start the hidden app at every login, add a Run entry for
-echo   lockdown.exe --background
+echo   exile.exe --background
 echo yourself, or use the setup installer instead of this portable script.
 exit /b 0

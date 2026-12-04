@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Exile
+Comment=Block apps on a schedule
+Exec=exile
+Icon=exile
+Terminal=false
+Categories=Utility;
+Keywords=block;focus;parental;
