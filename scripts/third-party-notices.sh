@@ -12,7 +12,7 @@ set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo"
 out=packaging/THIRD-PARTY-NOTICES.html
-command -v cargo-about >/dev/null 2>&1 || cargo install --locked cargo-about
+command -v cargo-about >/dev/null 2>&1 || cargo install --locked --features cli cargo-about
 if [ "${1-}" = "--check" ]; then
   tmp=$(mktemp)
   trap 'rm -f "$tmp"' EXIT
