@@ -665,61 +665,102 @@ fn sha256_file(path: &str) -> std::io::Result<String> {
     Ok(hex::encode(hash.finalize()))
 }
 
-#[cfg(windows)]
-fn pe_strings(path: &str) -> (Option<String>, Option<String>) {
-    unsafe {
-        use windows_sys::Win32::Storage::FileSystem::{
-            GetFileVersionInfoSizeW, GetFileVersionInfoW,
-        };
-        let mut wide: Vec<u16> = path.encode_utf16().collect();
-        wide.push(0);
-        let size = GetFileVersionInfoSizeW(wide.as_ptr(), std::ptr::null_mut());
-        if size == 0 {
-            return (None, None);
+/// The usual version-string tables (US English with the Unicode or the Western code page, and
+/// language neutral), tried first because every stored list entry was read in this order.
+const PE_USUAL_TABLES: [&str; 3] = ["040904b0", "040904e4", "000004b0"];
+
+/// The `\StringFileInfo` tables to try for one file, in order: the usual tables, then each
+/// language and code page pair of the file's `\VarFileInfo\Translation`. Some files name one
+/// table there and store another: Store Notepad names `000004b0` and stores `040904B0`. The
+/// app (which records a list entry) and the service (which reads the running file) both use
+/// this order through [`pe_strings`], so they read the same names from the same file.
+pub fn pe_string_tables(translations: &[(u16, u16)]) -> Vec<String> {
+    let mut tables: Vec<String> = PE_USUAL_TABLES.iter().map(|t| t.to_string()).collect();
+    for (lang, cp) in translations {
+        let t = format!("{lang:04x}{cp:04x}");
+        if !tables.contains(&t) {
+            tables.push(t);
         }
-        let mut block = vec![0u8; size as usize];
-        if GetFileVersionInfoW(wide.as_ptr(), 0, size, block.as_mut_ptr() as *mut _) == 0 {
-            return (None, None);
-        }
-        // 040904b0 is the usual US English/UTF-16 pair; the others cover builds that carry
-        // another code page. A missing string is None, never an error.
-        let langs = ["040904b0", "040904e4", "000004b0"];
-        let original_filename = pe_string(&block, &langs, "OriginalFilename");
-        let product_name = pe_string(&block, &langs, "ProductName");
-        (original_filename, product_name)
     }
+    tables
 }
 
+/// One version string: the first of `tables` where `lookup` finds `key`. `lookup` gets the
+/// full sub-block path (`\StringFileInfo\040904b0\OriginalFilename`).
+pub fn pick_pe_string(
+    tables: &[String],
+    key: &str,
+    mut lookup: impl FnMut(&str) -> Option<String>,
+) -> Option<String> {
+    tables
+        .iter()
+        .find_map(|t| lookup(&format!("\\StringFileInfo\\{t}\\{key}")))
+}
+
+/// The PE `OriginalFilename` and `ProductName` of `path`, `None` for each one the file does not
+/// carry. The one reader for the app and the service (R43): a list entry and the running file
+/// must be read the same way, or an allowed app stops matching.
 #[cfg(windows)]
-/// Read one string from a version block. Safety: `block` lives across the call; the pointer the
-/// call hands back points into it, and it is read inside this call only.
-unsafe fn pe_string(block: &[u8], langs: &[&str], key: &str) -> Option<String> {
-    unsafe {
-        use windows_sys::Win32::Storage::FileSystem::VerQueryValueW;
-        for lang in langs {
-            let sub = format!("\\StringFileInfo\\{lang}\\{key}");
-            let mut sub_w: Vec<u16> = sub.encode_utf16().collect();
-            sub_w.push(0);
-            let mut value: *const u16 = std::ptr::null();
-            let mut len = 0u32;
-            if VerQueryValueW(
-                block.as_ptr() as *const _,
-                sub_w.as_ptr(),
-                &mut value as *mut *const u16 as *mut *mut _,
-                &mut len,
-            ) == 0
-                || value.is_null()
-                || len == 0
-            {
-                continue;
-            }
-            let mut n = 0usize;
-            while n < len as usize && *value.add(n) != 0 {
-                n += 1;
-            }
-            let slice = std::slice::from_raw_parts(value, n);
-            return Some(String::from_utf16_lossy(slice));
-        }
-        None
+pub fn pe_strings(path: &str) -> (Option<String>, Option<String>) {
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    };
+    let mut wide: Vec<u16> = path.encode_utf16().collect();
+    wide.push(0);
+    // SAFETY: `wide` is NUL-terminated.
+    let size = unsafe { GetFileVersionInfoSizeW(wide.as_ptr(), std::ptr::null_mut()) };
+    if size == 0 {
+        return (None, None);
     }
+    // u16 backing keeps the buffer 2-byte aligned for the version structs.
+    let block = vec![0u16; (size as usize).div_ceil(2)];
+    // SAFETY: `block` holds at least `size` bytes.
+    if unsafe { GetFileVersionInfoW(wide.as_ptr(), 0, size, block.as_ptr().cast_mut().cast()) }
+        == 0
+    {
+        return (None, None);
+    }
+    let block_end = block.as_ptr_range().end as usize;
+    // One sub-block as (pointer, length in the API's units), `None` when it is absent or empty.
+    let query = |sub: &str| -> Option<(*const u16, usize)> {
+        let mut sub_w: Vec<u16> = sub.encode_utf16().collect();
+        sub_w.push(0);
+        let mut value: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mut len = 0u32;
+        // SAFETY: `block` is the version block filled above; `value` points into it.
+        let ok = unsafe { VerQueryValueW(block.as_ptr().cast(), sub_w.as_ptr(), &mut value, &mut len) };
+        (ok != 0 && !value.is_null() && len > 0).then_some((value as *const u16, len as usize))
+    };
+    let translations: Vec<(u16, u16)> = match query("\\VarFileInfo\\Translation") {
+        Some((ptr, bytes)) => {
+            // Each pair is 4 bytes; the walk stays inside the fetched block (RT8W-01).
+            let room = block_end.saturating_sub(ptr as usize);
+            let pairs = bytes.min(room) / 4;
+            // SAFETY: `pairs` u16 pairs lie inside `block`, checked above.
+            (0..pairs)
+                .map(|i| unsafe { (ptr.add(2 * i).read_unaligned(), ptr.add(2 * i + 1).read_unaligned()) })
+                .collect()
+        }
+        None => Vec::new(),
+    };
+    let tables = pe_string_tables(&translations);
+    let text = |sub: &str| -> Option<String> {
+        let (ptr, chars) = query(sub)?;
+        // A UTF-16 string inside the version block. The walk stops at the NUL, at the length
+        // the API gave, and at the end of the fetched block (RT8W-01): a crafted version
+        // resource with no NUL must not walk out of the buffer.
+        let room = block_end.saturating_sub(ptr as usize) / 2;
+        let max = chars.min(room);
+        let mut n = 0usize;
+        // SAFETY: `n < max` keeps every read inside `block`.
+        while n < max && unsafe { *ptr.add(n) } != 0 {
+            n += 1;
+        }
+        // SAFETY: the `n` units read above.
+        Some(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, n) }))
+    };
+    (
+        pick_pe_string(&tables, "OriginalFilename", &text),
+        pick_pe_string(&tables, "ProductName", &text),
+    )
 }
