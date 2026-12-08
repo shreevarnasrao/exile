@@ -18,7 +18,10 @@ fn lookup(block: &HashMap<String, String>) -> impl FnMut(&str) -> Option<String>
 #[test]
 fn r43_notepad_names_one_table_and_stores_another() {
     let block: HashMap<String, String> = [
-        ("\\stringfileinfo\\040904b0\\originalfilename", "Notepad.exe"),
+        (
+            "\\stringfileinfo\\040904b0\\originalfilename",
+            "Notepad.exe",
+        ),
         ("\\stringfileinfo\\040904b0\\productname", "Notepad"),
     ]
     .into_iter()
@@ -60,8 +63,5 @@ fn r43_usual_tables_first_without_repeats() {
         pe_string_tables(&[(0x0000, 0x04b0), (0x0407, 0x04b0)]),
         ["040904b0", "040904e4", "000004b0", "040704b0"]
     );
-    assert_eq!(
-        pe_string_tables(&[]),
-        ["040904b0", "040904e4", "000004b0"]
-    );
+    assert_eq!(pe_string_tables(&[]), ["040904b0", "040904e4", "000004b0"]);
 }

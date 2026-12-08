@@ -715,8 +715,7 @@ pub fn pe_strings(path: &str) -> (Option<String>, Option<String>) {
     // u16 backing keeps the buffer 2-byte aligned for the version structs.
     let block = vec![0u16; (size as usize).div_ceil(2)];
     // SAFETY: `block` holds at least `size` bytes.
-    if unsafe { GetFileVersionInfoW(wide.as_ptr(), 0, size, block.as_ptr().cast_mut().cast()) }
-        == 0
+    if unsafe { GetFileVersionInfoW(wide.as_ptr(), 0, size, block.as_ptr().cast_mut().cast()) } == 0
     {
         return (None, None);
     }
@@ -728,7 +727,8 @@ pub fn pe_strings(path: &str) -> (Option<String>, Option<String>) {
         let mut value: *mut core::ffi::c_void = std::ptr::null_mut();
         let mut len = 0u32;
         // SAFETY: `block` is the version block filled above; `value` points into it.
-        let ok = unsafe { VerQueryValueW(block.as_ptr().cast(), sub_w.as_ptr(), &mut value, &mut len) };
+        let ok =
+            unsafe { VerQueryValueW(block.as_ptr().cast(), sub_w.as_ptr(), &mut value, &mut len) };
         (ok != 0 && !value.is_null() && len > 0).then_some((value as *const u16, len as usize))
     };
     let translations: Vec<(u16, u16)> = match query("\\VarFileInfo\\Translation") {
@@ -738,7 +738,12 @@ pub fn pe_strings(path: &str) -> (Option<String>, Option<String>) {
             let pairs = bytes.min(room) / 4;
             // SAFETY: `pairs` u16 pairs lie inside `block`, checked above.
             (0..pairs)
-                .map(|i| unsafe { (ptr.add(2 * i).read_unaligned(), ptr.add(2 * i + 1).read_unaligned()) })
+                .map(|i| unsafe {
+                    (
+                        ptr.add(2 * i).read_unaligned(),
+                        ptr.add(2 * i + 1).read_unaligned(),
+                    )
+                })
                 .collect()
         }
         None => Vec::new(),
@@ -757,7 +762,9 @@ pub fn pe_strings(path: &str) -> (Option<String>, Option<String>) {
             n += 1;
         }
         // SAFETY: the `n` units read above.
-        Some(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, n) }))
+        Some(String::from_utf16_lossy(unsafe {
+            std::slice::from_raw_parts(ptr, n)
+        }))
     };
     (
         pick_pe_string(&tables, "OriginalFilename", &text),
