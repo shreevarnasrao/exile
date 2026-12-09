@@ -492,7 +492,9 @@ impl<P: Platform> Engine<P> {
     /// [`WINDOW_REPORT_MAX_AGE_MS`] old.
     fn fresh_window_report(&self, session: u32, awake: i64) -> Option<&BTreeSet<u32>> {
         match self.window_reports.get(&session) {
-            Some((at, pids)) if awake >= *at && awake - *at <= WINDOW_REPORT_MAX_AGE_MS => Some(pids),
+            Some((at, pids)) if awake >= *at && awake - *at <= WINDOW_REPORT_MAX_AGE_MS => {
+                Some(pids)
+            }
             _ => None,
         }
     }
@@ -523,8 +525,8 @@ impl<P: Platform> Engine<P> {
         if !self.window_reports_on {
             return;
         }
-        let in_grace =
-            awake >= self.window_reports_since && awake - self.window_reports_since < START_GRACE_MS;
+        let in_grace = awake >= self.window_reports_since
+            && awake - self.window_reports_since < START_GRACE_MS;
         for p in procs.iter_mut() {
             p.has_window = match self.fresh_window_report(p.session, awake) {
                 Some(pids) => pids.contains(&p.pid),
@@ -1638,14 +1640,22 @@ mod tests {
         e.platform.killed.clear();
         e.platform.mono += 20 * MIN;
         e.tick();
-        assert_eq!(e.platform.killed, vec![7], "the helper stays open after a wake");
+        assert_eq!(
+            e.platform.killed,
+            vec![7],
+            "the helper stays open after a wake"
+        );
 
         // The desktop part does not report again: 5 s of awake time later both close.
         e.platform.killed.clear();
         e.platform.mono += WINDOW_REPORT_MAX_AGE_MS + 1;
         e.platform.awake += WINDOW_REPORT_MAX_AGE_MS + 1;
         e.tick();
-        assert_eq!(sorted_kills(&e), vec![7, 8], "a stopped reporter still fails closed");
+        assert_eq!(
+            sorted_kills(&e),
+            vec![7, 8],
+            "a stopped reporter still fails closed"
+        );
     }
 
     /// R45 addendum (22 Nov 2026), lock.txt finding 1: only `exile.exe` in the install
