@@ -199,18 +199,18 @@ pub struct Engine<P: Platform> {
     /// session; with no fresh report every process counts as windowed, so the allow-list
     /// background rule exempts nothing (except in the start grace, [`START_GRACE_MS`]).
     window_reports_on: bool,
-    /// The monotonic reading when reports were turned on: the start grace counts from it.
+    /// The awake time ([`Engine::window_clock`]) when reports were turned on: the start grace counts from it.
     window_reports_since: i64,
-    /// Per session: the monotonic time and the pids of that session's latest accepted report.
+    /// Per session: the awake time and the pids of that session's latest accepted report.
     window_reports: BTreeMap<u32, (i64, BTreeSet<u32>)>,
     /// R12 addendum (22 Nov 2026): with window reports on, session 0 cannot minimize the
     /// user's windows, so the desktop part does it. The pids to minimize wait here, with the
-    /// monotonic time each was first asked for and the pid's session, until the next report
+    /// awake time each was first asked for and the pid's session, until the next report
     /// from that session takes them.
     minimize_queue: BTreeMap<u32, (i64, u32)>,
     /// The pids the desktop part could not minimize (no window it could find). They close.
     minimize_refused: BTreeSet<u32>,
-    /// R12 addendum (22 Nov 2026, new-app grace): the monotonic time each pid of the
+    /// R12 addendum (22 Nov 2026, new-app grace): the awake time each pid of the
     /// snapshots was first seen, while window reports are on. A pid that leaves the snapshot
     /// leaves the map, so it holds at most one entry per running process.
     first_seen: BTreeMap<u32, i64>,
@@ -415,20 +415,32 @@ impl<P: Platform> Engine<P> {
         self.tick_with(procs)
     }
 
+    /// The clock of every window-report time (the report age, the start grace, the minimize
+    /// hand-off and the new-app grace): awake time, which stops while the computer sleeps.
+    /// 9 Dec 2026: on `mono_ms` (Windows `GetTickCount64`, which counts sleep) the last report
+    /// before a sleep looked hours old at the first tick after waking, so every process counted
+    /// as windowed until the desktop part reported again, and the allow list closed the
+    /// touchpad, audio and graphics helpers. Nothing runs while the computer sleeps, so the
+    /// report is as fresh as the awake time since it says; a stopped desktop part still fails
+    /// closed after [`WINDOW_REPORT_MAX_AGE_MS`] of awake time.
+    fn window_clock(&self) -> i64 {
+        self.platform.awake_ms()
+    }
+
     /// Take `has_window` from the user session's window reports from now on (Windows service).
     /// The start grace ([`START_GRACE_MS`]) counts from this call.
     pub fn use_window_reports(&mut self) {
         self.window_reports_on = true;
-        self.window_reports_since = self.platform.mono_ms();
+        self.window_reports_since = self.window_clock();
     }
 
     /// For the Health section: whether reports are on, and the age of the newest one (ms).
     pub fn window_health(&self) -> (bool, Option<i64>) {
-        let mono = self.platform.mono_ms();
+        let awake = self.window_clock();
         let age = self
             .window_reports
             .values()
-            .map(|(at, _)| (mono - *at).max(0))
+            .map(|(at, _)| (awake - *at).max(0))
             .min();
         (self.window_reports_on, age)
     }
@@ -459,7 +471,7 @@ impl<P: Platform> Engine<P> {
             _ => return Err(ReportRefused::NoSession),
         };
         if !pids.is_empty() {
-            let at = self.platform.mono_ms();
+            let at = self.window_clock();
             self.window_reports
                 .insert(session, (at, pids.into_iter().collect()));
         }
@@ -478,9 +490,9 @@ impl<P: Platform> Engine<P> {
 
     /// The pids of `session`'s latest window report, when it is at most
     /// [`WINDOW_REPORT_MAX_AGE_MS`] old.
-    fn fresh_window_report(&self, session: u32, mono: i64) -> Option<&BTreeSet<u32>> {
+    fn fresh_window_report(&self, session: u32, awake: i64) -> Option<&BTreeSet<u32>> {
         match self.window_reports.get(&session) {
-            Some((at, pids)) if mono >= *at && mono - *at <= WINDOW_REPORT_MAX_AGE_MS => Some(pids),
+            Some((at, pids)) if awake >= *at && awake - *at <= WINDOW_REPORT_MAX_AGE_MS => Some(pids),
             _ => None,
         }
     }
@@ -507,14 +519,14 @@ impl<P: Platform> Engine<P> {
     /// report yet, within [`START_GRACE_MS`] of the start, counts its protected-folder
     /// processes windowless and every other process windowed. Otherwise (a stale report, or
     /// none after the grace) every process counts as windowed (fail closed).
-    fn apply_window_report(&self, procs: &mut [ProcessInfo], mono: i64) {
+    fn apply_window_report(&self, procs: &mut [ProcessInfo], awake: i64) {
         if !self.window_reports_on {
             return;
         }
         let in_grace =
-            mono >= self.window_reports_since && mono - self.window_reports_since < START_GRACE_MS;
+            awake >= self.window_reports_since && awake - self.window_reports_since < START_GRACE_MS;
         for p in procs.iter_mut() {
-            p.has_window = match self.fresh_window_report(p.session, mono) {
+            p.has_window = match self.fresh_window_report(p.session, awake) {
                 Some(pids) => pids.contains(&p.pid),
                 None if in_grace && !self.window_reports.contains_key(&p.session) => {
                     !in_protected_folder_windows(&p.path, &self.windows_dir)
@@ -530,14 +542,14 @@ impl<P: Platform> Engine<P> {
     /// minimizes it on its next report. It closes instead when there is no fresh report (no
     /// desktop part to do it), when the desktop part found no window for it, or when the
     /// desktop part has not picked it up within [`MINIMIZE_HANDOFF_MS`]: fail closed.
-    fn minimize_or_close(&mut self, pid: u32, session: u32, mono: i64) -> bool {
+    fn minimize_or_close(&mut self, pid: u32, session: u32, awake: i64) -> bool {
         if !self.window_reports_on {
             return self.platform.minimize(pid) || self.platform.kill(pid);
         }
         // Only the desktop part of the pid's own session can minimize it (R45 addendum).
-        let handed_over = self.fresh_window_report(session, mono).is_some()
+        let handed_over = self.fresh_window_report(session, awake).is_some()
             && !self.minimize_refused.contains(&pid)
-            && mono - self.minimize_queue.entry(pid).or_insert((mono, session)).0
+            && awake - self.minimize_queue.entry(pid).or_insert((awake, session)).0
                 <= MINIMIZE_HANDOFF_MS;
         if handed_over {
             return true;
@@ -548,14 +560,14 @@ impl<P: Platform> Engine<P> {
 
     /// Keep the first-seen time of each pid in `procs` (window reports on only); pids that
     /// are gone are dropped, so a reused pid starts over.
-    fn note_first_seen(&mut self, procs: &[ProcessInfo], mono: i64) {
+    fn note_first_seen(&mut self, procs: &[ProcessInfo], awake: i64) {
         if !self.window_reports_on {
             return;
         }
         let live: BTreeSet<u32> = procs.iter().map(|p| p.pid).collect();
         self.first_seen.retain(|pid, _| live.contains(pid));
         for pid in live {
-            self.first_seen.entry(pid).or_insert(mono);
+            self.first_seen.entry(pid).or_insert(awake);
         }
     }
 
@@ -563,7 +575,7 @@ impl<P: Platform> Engine<P> {
     /// tick: the setting is Minimize, window reports are on, the report shows no window for
     /// it yet, and the engine first saw it less than [`NEW_APP_WINDOW_GRACE_MS`] ago. The
     /// Close setting and Linux (no reports) close at once as before.
-    fn window_may_still_come(&self, pid: u32, procs: &[ProcessInfo], mono: i64) -> bool {
+    fn window_may_still_come(&self, pid: u32, procs: &[ProcessInfo], awake: i64) -> bool {
         if !self.window_reports_on || self.state.settings.action != BlockAction::Minimize {
             return false;
         }
@@ -571,7 +583,7 @@ impl<P: Platform> Engine<P> {
         let new = self
             .first_seen
             .get(&pid)
-            .is_some_and(|at| mono >= *at && mono - *at < NEW_APP_WINDOW_GRACE_MS);
+            .is_some_and(|at| awake >= *at && awake - *at < NEW_APP_WINDOW_GRACE_MS);
         windowless && new
     }
 
@@ -617,6 +629,7 @@ impl<P: Platform> Engine<P> {
     /// minute.
     pub fn tick_with(&mut self, procs: Option<Vec<ProcessInfo>>) -> Vec<Event> {
         let mono = self.platform.mono_ms();
+        let awake = self.window_clock();
         let first_tick = self.last_tick_mono < 0;
         if !first_tick && mono - self.last_tick_mono > JUMP_MS {
             self.resync_due = true;
@@ -641,8 +654,8 @@ impl<P: Platform> Engine<P> {
         let procs: Vec<ProcessInfo> = match procs {
             Some(mut procs) => {
                 self.apply_scope(&mut procs);
-                self.apply_window_report(&mut procs, mono);
-                self.note_first_seen(&procs, mono);
+                self.apply_window_report(&mut procs, awake);
+                self.note_first_seen(&procs, awake);
                 self.last_snapshot_mono = mono;
                 procs
             }
@@ -665,9 +678,9 @@ impl<P: Platform> Engine<P> {
                             .iter()
                             .find(|p| p.pid == *pid)
                             .map_or(SESSION_UNKNOWN, |p| p.session);
-                        self.minimize_or_close(*pid, session, mono)
+                        self.minimize_or_close(*pid, session, awake)
                     }
-                    Action::Kill(pid) if self.window_may_still_come(*pid, &procs, mono) => {
+                    Action::Kill(pid) if self.window_may_still_come(*pid, &procs, awake) => {
                         continue;
                     }
                     Action::Kill(pid) => self.platform.kill(*pid),
@@ -1592,8 +1605,47 @@ mod tests {
         // A stale report counts for nothing: both close again.
         e.platform.killed.clear();
         e.platform.mono += WINDOW_REPORT_MAX_AGE_MS + 1;
+        e.platform.awake += WINDOW_REPORT_MAX_AGE_MS + 1;
         e.tick();
         assert_eq!(sorted_kills(&e), vec![7, 8]);
+    }
+
+    /// 9 Dec 2026, the owner's laptop: at the first tick after each wake the allow list closed
+    /// the touchpad, audio and graphics helpers (ETDCtrl, SECOCL64, NVDisplay.Container,
+    /// atieclxx). The report age counted the sleep (`GetTickCount64`), so the last report
+    /// before the sleep looked stale and every process counted as windowed until the desktop
+    /// part reported again. The age now counts awake time only; a stopped desktop part still
+    /// fails closed after the normal 5 s of awake time.
+    #[test]
+    fn window_report_age_does_not_count_sleep() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let mut e = windows_report_engine(
+            tmp.path(),
+            vec![
+                windowless(proc(
+                    7,
+                    r"C:\Program Files\WindowsApps\Notion_7.4_x64__abc\Notion\Notion.exe",
+                )),
+                windowless(proc(8, r"C:\Windows\System32\SECOCL64.exe")),
+            ],
+        );
+        report(&mut e, vec![7], Vec::new());
+        e.tick();
+        assert_eq!(e.platform.killed, vec![7]);
+
+        // 20 minutes of sleep: the monotonic clock moves, the awake clock does not. The
+        // report from just before the sleep still counts, so the helper stays open.
+        e.platform.killed.clear();
+        e.platform.mono += 20 * MIN;
+        e.tick();
+        assert_eq!(e.platform.killed, vec![7], "the helper stays open after a wake");
+
+        // The desktop part does not report again: 5 s of awake time later both close.
+        e.platform.killed.clear();
+        e.platform.mono += WINDOW_REPORT_MAX_AGE_MS + 1;
+        e.platform.awake += WINDOW_REPORT_MAX_AGE_MS + 1;
+        e.tick();
+        assert_eq!(sorted_kills(&e), vec![7, 8], "a stopped reporter still fails closed");
     }
 
     /// R45 addendum (22 Nov 2026), lock.txt finding 1: only `exile.exe` in the install
@@ -1715,6 +1767,7 @@ mod tests {
         // An empty report is taken without error but changes nothing; once the last real
         // report is stale, session 1 fails closed although empty reports keep coming.
         e.platform.mono += WINDOW_REPORT_MAX_AGE_MS + 1;
+        e.platform.awake += WINDOW_REPORT_MAX_AGE_MS + 1;
         assert_eq!(
             e.report_windows(Vec::new(), Vec::new(), &ui_caller(1)),
             Ok(Vec::new())
@@ -1777,6 +1830,7 @@ mod tests {
         e.tick();
         assert!(e.platform.killed.is_empty());
         e.platform.mono += WINDOW_REPORT_MAX_AGE_MS + 1;
+        e.platform.awake += WINDOW_REPORT_MAX_AGE_MS + 1;
         e.tick();
         assert_eq!(e.platform.killed, vec![8]);
     }
@@ -1848,6 +1902,7 @@ mod tests {
         // Taken once: the next report has nothing new until the next tick asks again.
         assert!(report(&mut e, vec![7], Vec::new()).is_empty());
         e.platform.mono += 1_000;
+        e.platform.awake += 1_000;
         report(&mut e, vec![7], Vec::new());
         e.tick();
         assert!(e.platform.killed.is_empty());
@@ -1864,16 +1919,19 @@ mod tests {
         // the report itself is still fresh.
         e.platform.procs = vec![proc(8, game)];
         e.platform.mono += 1_000;
+        e.platform.awake += 1_000;
         report(&mut e, vec![8], Vec::new());
         e.tick();
         assert!(e.platform.killed.is_empty());
         e.platform.mono += MINIMIZE_HANDOFF_MS + 1;
+        e.platform.awake += MINIMIZE_HANDOFF_MS + 1;
         e.tick();
         assert_eq!(e.platform.killed, vec![8]);
         e.platform.killed.clear();
 
         // An app that is gone is never minimized late.
         e.platform.mono += 1_000;
+        e.platform.awake += 1_000;
         report(&mut e, vec![8], Vec::new());
         e.tick();
         e.platform.procs.clear();
@@ -1884,6 +1942,7 @@ mod tests {
         e.platform.procs = vec![proc(9, game)];
         report(&mut e, vec![9], Vec::new());
         e.platform.mono += WINDOW_REPORT_MAX_AGE_MS + 1;
+        e.platform.awake += WINDOW_REPORT_MAX_AGE_MS + 1;
         e.tick();
         assert_eq!(e.platform.killed, vec![9]);
         assert!(e.platform.minimized.is_empty());
@@ -1926,6 +1985,7 @@ mod tests {
 
         // Its window shows in the next report: the tick hands the minimize to the desktop part.
         e.platform.mono += 1_000;
+        e.platform.awake += 1_000;
         report(&mut e, vec![other, 7], Vec::new());
         e.tick();
         assert!(e.platform.killed.is_empty());
@@ -1935,6 +1995,7 @@ mod tests {
         // windowed one is never closed.
         e.platform.procs.push(proc(8, game));
         e.platform.mono += 1_000;
+        e.platform.awake += 1_000;
         report(&mut e, vec![other, 7], Vec::new());
         e.tick();
         let seen_8 = e.platform.mono;
@@ -1942,6 +2003,7 @@ mod tests {
         while e.platform.mono - seen_8 < NEW_APP_WINDOW_GRACE_MS {
             assert!(e.platform.killed.is_empty(), "closed inside the grace");
             e.platform.mono += 1_000;
+            e.platform.awake += 1_000;
             report(&mut e, vec![other, 7], Vec::new());
             e.tick();
         }
@@ -1952,6 +2014,7 @@ mod tests {
         e.state.settings.action = BlockAction::Close;
         e.platform.procs = vec![proc(9, game)];
         e.platform.mono += 1_000;
+        e.platform.awake += 1_000;
         report(&mut e, vec![other], Vec::new());
         e.tick();
         assert_eq!(e.platform.killed, vec![9]);

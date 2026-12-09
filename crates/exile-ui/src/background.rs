@@ -132,6 +132,9 @@ mod win {
     fn report_loop() {
         use exile_core::ipc::{Request, Response};
         loop {
+            // A link that worked and then broke (the service closed it after a sleep) is
+            // opened again at once: the service trusts the last report for only 5 s.
+            let mut worked = false;
             if let Ok(token) = crate::backend::read_token() {
                 if let Ok(mut client) = exile_client::Client::connect(&token) {
                     let mut minimize_failed: Vec<u32> = Vec::new();
@@ -142,16 +145,18 @@ mod win {
                         };
                         match client.call(&req) {
                             Ok(Response::Minimize { pids }) => {
+                                worked = true;
                                 minimize_failed = crate::minimize::minimize_pids(&pids);
                             }
-                            Ok(_) => {}
+                            Ok(_) => worked = true,
                             Err(_) => break,
                         }
                         std::thread::sleep(Duration::from_secs(1));
                     }
                 }
             }
-            std::thread::sleep(Duration::from_secs(2));
+            let pause = if worked { 200 } else { 2_000 };
+            std::thread::sleep(Duration::from_millis(pause));
         }
     }
 

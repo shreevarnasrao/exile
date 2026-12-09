@@ -1104,6 +1104,7 @@ fn allow_list_keeps_essential_windows_tools() {
         r"C:\Program Files\WindowsApps\Microsoft.SecHealthUI_1000.29429.1000.0_x64__8wekyb3d8bbwe\SecHealthUI.exe",
         r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch_11.2609.15.0_x64__8wekyb3d8bbwe\SnippingTool\SnippingTool.exe",
         r"C:\Windows\System32\MdSched.exe",
+        r"C:\Windows\System32\CredentialUIBroker.exe",
     ];
     for path in open_paths {
         let mut p = proc(path);
@@ -1113,6 +1114,7 @@ fn allow_list_keeps_essential_windows_tools() {
     let closed_paths = [
         // Renamed copies outside Windows' folders.
         r"C:\Users\u\Downloads\cmd.exe",
+        r"C:\Users\u\Downloads\CredentialUIBroker.exe",
         r"C:\Games\PowerShell\7\pwsh.exe",
         r"C:\Program Files\PowerShell\7\sub\pwsh.exe",
         r"C:\Windows\Temp\..\System32\cmd.exe",

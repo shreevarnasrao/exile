@@ -101,7 +101,8 @@ pub fn is_windowless_background(
 
 /// R1 addendum (21 Nov 2026, owner's request): under an allow list, Windows' own essential
 /// tools stay open without being on the list: Command Prompt, PowerShell, Windows Terminal,
-/// Windows Security, Snipping Tool, the Memory Diagnostic and Windows Backup. Each
+/// Windows Security, Snipping Tool, the Memory Diagnostic, Windows Backup and the Windows
+/// sign-in prompt (`CredentialUIBroker.exe`, owner's choice, 9 Dec 2026). Each
 /// counts only in the folder Windows installs it to (the Windows folder, Windows' own store
 /// packages, or Program Files\PowerShell), which a normal user cannot write, so a renamed
 /// program elsewhere does not pass. A block list still closes them (step 5), and Task Manager
@@ -319,6 +320,8 @@ const WINDOWS_ESSENTIAL_IN_WINDOWS: &[&str] = &[
     "system32\\openconsole.exe",
     "system32\\mdsched.exe",
     "system32\\sdclt.exe",
+    // The password, PIN and Windows Hello prompt that apps open (owner, 9 Dec 2026).
+    "system32\\credentialuibroker.exe",
 ];
 
 /// Essential tools under `<Windows>\SystemApps\` by file name ([`is_essential_tool`]).
