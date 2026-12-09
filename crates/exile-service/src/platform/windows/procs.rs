@@ -56,9 +56,9 @@ use windows_sys::Win32::Security::{
     TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileVersionInfoSizeW, GetFileVersionInfoW, GetLongPathNameW, VerQueryValueW, DELETE,
-    FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_WRITE_DATA,
+    GetLongPathNameW, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
+    FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+    FILE_WRITE_DATA,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -275,9 +275,11 @@ impl WinPlatform {
         if let Some(v) = self.name_cache.get(&key) {
             return v.clone();
         }
+        // The same reader the app used to record the list entry, so both sides agree.
+        let (original_filename, product_name) = exile_client::pe_strings(path);
         let value = FileNames {
-            original_filename: pe_string(path, "OriginalFilename"),
-            product_name: pe_string(path, "ProductName"),
+            original_filename,
+            product_name,
             sha256: file_sha256(path),
             user_writable,
             microsoft_signed: needs_signature(path) && microsoft_signed(path),
@@ -1228,67 +1230,6 @@ fn process_creation(pid: u32) -> u64 {
     ((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64
 }
 
-/// One PE version-string value, for example `OriginalFilename`.
-fn pe_string(path: &str, field: &str) -> Option<String> {
-    let wpath = wide_string(path);
-    let mut handle: u32 = 0;
-    let size = unsafe { GetFileVersionInfoSizeW(wpath.as_ptr(), &mut handle) };
-    if size == 0 {
-        return None;
-    }
-    // u16 backing keeps the buffer 2-byte aligned for the version structs.
-    let mut data = vec![0u16; (size as usize).div_ceil(2)];
-    if unsafe { GetFileVersionInfoW(wpath.as_ptr(), 0, size, data.as_mut_ptr().cast()) } == FALSE {
-        return None;
-    }
-    let query = wide_string("\\VarFileInfo\\Translation");
-    let mut buf: *mut u8 = data.as_ptr().cast_mut().cast();
-    let mut blen: u32 = 0;
-    let ok = unsafe {
-        VerQueryValueW(
-            data.as_ptr().cast(),
-            query.as_ptr(),
-            std::ptr::addr_of_mut!(buf).cast(),
-            &mut blen,
-        )
-    } != FALSE;
-    if !ok || buf.is_null() || blen < 4 {
-        return None;
-    }
-    let lang_cp = unsafe { std::slice::from_raw_parts(buf.cast::<u16>(), 2) };
-    let sub = wide_string(&format!(
-        "\\StringFileInfo\\{:04x}{:04x}\\{}",
-        lang_cp[0], lang_cp[1], field
-    ));
-    let mut buf: *mut u8 = data.as_ptr().cast_mut().cast();
-    let mut blen: u32 = 0;
-    let ok = unsafe {
-        VerQueryValueW(
-            data.as_ptr().cast(),
-            sub.as_ptr(),
-            std::ptr::addr_of_mut!(buf).cast(),
-            &mut blen,
-        )
-    } != FALSE;
-    if !ok || buf.is_null() || blen == 0 {
-        return None;
-    }
-    // A UTF-16 string inside the version block. The walk stops at the NUL, at the length the
-    // API gave (blen, in characters), and at the end of the fetched block (RT8W-01): a crafted
-    // version resource with no NUL must not walk the service out of its own buffer.
-    let block_end = data.as_ptr_range().end as usize;
-    let room = block_end.saturating_sub(buf as usize) / 2;
-    let max = (blen as usize).min(room);
-    let mut len = 0usize;
-    unsafe {
-        while len < max && *(buf.cast::<u16>().add(len)) != 0 {
-            len += 1;
-        }
-    }
-    let wide = unsafe { std::slice::from_raw_parts(buf.cast::<u16>(), len) };
-    Some(OsString::from_wide(wide).to_string_lossy().into_owned())
-}
-
 /// The file's last write time in nanoseconds since the epoch; 0 when it cannot be read.
 /// R1 addendum (22 Nov 2026): only OneDrive's FileCoAuth.exe needs its signature read
 /// (`exile_core::exempt::is_onedrive_coauth`), so no other file pays for the check.
@@ -1994,6 +1935,69 @@ mod tests {
             row.path.eq_ignore_ascii_case(&long),
             "snapshot path {}",
             row.path
+        );
+    }
+
+    /// R43, 9 Dec 2026: Store Notepad names one version table in its Translation (language
+    /// neutral) and stores another (`040904B0`). The service read only the named one, found no
+    /// PE names, and so closed Notepad although the allow list named it. The service now reads
+    /// the names the app recorded, and the entry matches the running file. Skipped where Store
+    /// Notepad is not installed.
+    #[test]
+    fn r43_store_notepad_matches_its_list_entry() {
+        let out = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "(Get-AppxPackage Microsoft.WindowsNotepad).InstallLocation",
+            ])
+            .output()
+            .expect("can run powershell");
+        let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let path = format!("{dir}\\Notepad\\Notepad.exe");
+        if dir.is_empty() || !Path::new(&path).exists() {
+            eprintln!("Store Notepad is not installed: skipped");
+            return;
+        }
+        let entry = exile_client::app_entry(&path).expect("the app reads Notepad");
+        let mut platform = WinPlatform::new();
+        let names = platform.file_names(&path, std::process::id());
+        assert_eq!(names.original_filename, entry.original_filename);
+        assert_eq!(names.product_name, entry.product_name);
+        assert!(
+            names
+                .original_filename
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case("notepad.exe")),
+            "the service reads Notepad's OriginalFilename, got {:?}",
+            names.original_filename
+        );
+        // The running file as the service sees it: the package folder in lower case.
+        let running = ProcessInfo {
+            pid: 1234,
+            ppid: 1,
+            path: path.to_lowercase(),
+            name: "Notepad.exe".into(),
+            original_filename: names.original_filename,
+            product_name: names.product_name,
+            sha256: names.sha256,
+            session: 1,
+            has_window: true,
+            file_user_writable: names.user_writable,
+            microsoft_signed: false,
+            cmdline: Vec::new(),
+            arg_files: Vec::new(),
+            arg_overflow: false,
+            signer: names.signer,
+        };
+        assert!(
+            exile_core::matching::allow_entry_matches_in(
+                &entry,
+                &running,
+                Os::Windows,
+                &platform.windows_dir
+            ),
+            "the allow-list entry for Notepad matches the running Notepad"
         );
     }
 
