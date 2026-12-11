@@ -1178,3 +1178,169 @@ fn r30_shared_folders_follow_the_windows_folder() {
     // An unreadable folder falls back to the stock C:\Windows.
     assert!(is_shared_folder_in(r"C:\Windows\System32", WIN, ""));
 }
+
+/// R43 addendum (11 Dec 2026), live bug: GitHub Desktop is on the allow list as its Squirrel
+/// launcher (`AppData\Local\GitHubDesktop\GitHubDesktop.exe`, what its Start menu shortcut
+/// names). The launcher starts `app-3.7.2\GitHubDesktop.exe`, another file with a window,
+/// and the allow list closed it (laptop log, 11 Dec 2026 19:53:25). The values are the
+/// laptop's. A file signed by the same publisher with the same PE names in the entry's
+/// folder or below it is the same app; anything less still closes.
+#[test]
+fn r43_signed_launcher_entry_keeps_its_real_program() {
+    const GH: &str = "C=US, S=California, L=San Francisco, O=\"GitHub, Inc.\", CN=\"GitHub, Inc.\"";
+    let root = "C:\\Users\\shree\\AppData\\Local\\GitHubDesktop";
+    let mut launcher = pe(
+        sha(
+            entry(&format!("{root}\\GitHubDesktop.exe")),
+            "1b3406a0d5914d29abe5675eeed404eb1679b126cae49d4330d7e52fe8eddc54",
+        ),
+        "electron.exe",
+        "GitHub Desktop",
+    );
+    launcher.signer = Some(GH.to_string());
+    let running = |path: &str, signer: Option<&str>, product: &str| {
+        let mut p = writable(with_sha(
+            with(proc(path), Some("electron.exe"), Some(product)),
+            "ee58525bef07aff17ab974168a3d20dbffb60c2c84573ac88206f51078d35908",
+        ));
+        p.signer = signer.map(str::to_string);
+        p
+    };
+    let app = format!("{root}\\app-3.7.2\\GitHubDesktop.exe");
+
+    // The bug: the real program, same publisher and PE names, below the launcher's folder.
+    assert!(allow_entry_matches(
+        &launcher,
+        &running(&app, Some(GH), "GitHub Desktop"),
+        WIN
+    ));
+    // After the next Squirrel update too.
+    assert!(allow_entry_matches(
+        &launcher,
+        &running(
+            &format!("{root}\\app-3.8.0\\GitHubDesktop.exe"),
+            Some(GH),
+            "GitHub Desktop"
+        ),
+        WIN
+    ));
+    // Unsigned, or signed by someone else, or another product: RT1-11, still closed.
+    assert!(!allow_entry_matches(
+        &launcher,
+        &running(&app, None, "GitHub Desktop"),
+        WIN
+    ));
+    assert!(!allow_entry_matches(
+        &launcher,
+        &running(&app, Some(""), "GitHub Desktop"),
+        WIN
+    ));
+    assert!(!allow_entry_matches(
+        &launcher,
+        &running(
+            &app,
+            Some("CN=Someone Else, O=Someone Else, C=US"),
+            "GitHub Desktop"
+        ),
+        WIN
+    ));
+    assert!(!allow_entry_matches(
+        &launcher,
+        &running(&app, Some(GH), "Some Game"),
+        WIN
+    ));
+    let mut other_name = running(&app, Some(GH), "GitHub Desktop");
+    other_name.original_filename = Some("game.exe".to_string());
+    assert!(!allow_entry_matches(&launcher, &other_name, WIN));
+    // Outside the app's folder: a sibling folder, or a prefix that is not a folder.
+    assert!(!allow_entry_matches(
+        &launcher,
+        &running(
+            "C:\\Users\\shree\\AppData\\Local\\Other\\GitHubDesktop.exe",
+            Some(GH),
+            "GitHub Desktop"
+        ),
+        WIN
+    ));
+    assert!(!allow_entry_matches(
+        &launcher,
+        &running(
+            "C:\\Users\\shree\\AppData\\Local\\GitHubDesktopX\\GitHubDesktop.exe",
+            Some(GH),
+            "GitHub Desktop"
+        ),
+        WIN
+    ));
+    // An entry with no recorded publisher keeps the exact-file rule for other files.
+    let mut unrecorded = launcher.clone();
+    unrecorded.signer = None;
+    assert!(!allow_entry_matches(
+        &unrecorded,
+        &running(&app, Some(GH), "GitHub Desktop"),
+        WIN
+    ));
+    // An entry without a product name never takes another file by signature.
+    let mut nameless = launcher.clone();
+    nameless.product_name = None;
+    assert!(!allow_entry_matches(
+        &nameless,
+        &running(&app, Some(GH), "GitHub Desktop"),
+        WIN
+    ));
+    // A shared folder (AppData\Local itself) never groups.
+    let mut loose = launcher.clone();
+    loose.path = "C:\\Users\\shree\\AppData\\Local\\GitHubDesktop.exe".to_string();
+    assert!(!allow_entry_matches(
+        &loose,
+        &running(&app, Some(GH), "GitHub Desktop"),
+        WIN
+    ));
+    // Linux never matches by signature.
+    assert!(!allow_entry_matches(
+        &launcher,
+        &running(&app, Some(GH), "GitHub Desktop"),
+        LIN
+    ));
+}
+
+/// R43 addendum (11 Dec 2026): an entry made from a Squirrel `app-<version>` folder (the
+/// picker's Update.exe path, such as Discord) still matches after the next Squirrel update,
+/// which moves the app to a sibling `app-<version>` folder. Signed, same publisher and PE
+/// names only.
+#[test]
+fn r43_signed_squirrel_entry_survives_a_version_folder_move() {
+    const DC: &str = "CN=Discord Inc., O=Discord Inc., L=San Francisco, S=California, C=US";
+    let root = "C:\\Users\\shree\\AppData\\Local\\Discord";
+    let mut e = pe(
+        sha(entry(&format!("{root}\\app-1.0.9001\\Discord.exe")), "aa"),
+        "Discord.exe",
+        "Discord",
+    );
+    e.signer = Some(DC.to_string());
+    let next = |path: &str, signer: Option<&str>| {
+        let mut p = writable(with_sha(
+            with(proc(path), Some("Discord.exe"), Some("Discord")),
+            "bb",
+        ));
+        p.signer = signer.map(str::to_string);
+        p
+    };
+    assert!(allow_entry_matches(
+        &e,
+        &next(&format!("{root}\\app-1.0.9002\\Discord.exe"), Some(DC)),
+        WIN
+    ));
+    assert!(!allow_entry_matches(
+        &e,
+        &next(&format!("{root}\\app-1.0.9002\\Discord.exe"), None),
+        WIN
+    ));
+    // A folder that only looks like a version folder does not widen the entry.
+    let mut odd = e.clone();
+    odd.path = format!("{root}\\app-beta\\Discord.exe");
+    assert!(!allow_entry_matches(
+        &odd,
+        &next(&format!("{root}\\app-1.0.9002\\Discord.exe"), Some(DC)),
+        WIN
+    ));
+}
