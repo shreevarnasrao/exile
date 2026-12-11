@@ -244,7 +244,8 @@ pub fn allow_entry_matches_in(
             Os::Linux => true,
         };
     }
-    helper_matches(entry, p, os, windows_dir) || signed_app_folder_matches(entry, p, os, windows_dir)
+    helper_matches(entry, p, os, windows_dir)
+        || signed_app_folder_matches(entry, p, os, windows_dir)
 }
 
 /// R43 addendum (11 Dec 2026): a signed app in a user-writable folder that runs its real

@@ -1187,8 +1187,7 @@ fn r30_shared_folders_follow_the_windows_folder() {
 /// folder or below it is the same app; anything less still closes.
 #[test]
 fn r43_signed_launcher_entry_keeps_its_real_program() {
-    const GH: &str =
-        "C=US, S=California, L=San Francisco, O=\"GitHub, Inc.\", CN=\"GitHub, Inc.\"";
+    const GH: &str = "C=US, S=California, L=San Francisco, O=\"GitHub, Inc.\", CN=\"GitHub, Inc.\"";
     let root = "C:\\Users\\shree\\AppData\\Local\\GitHubDesktop";
     let mut launcher = pe(
         sha(
@@ -1238,7 +1237,11 @@ fn r43_signed_launcher_entry_keeps_its_real_program() {
     ));
     assert!(!allow_entry_matches(
         &launcher,
-        &running(&app, Some("CN=Someone Else, O=Someone Else, C=US"), "GitHub Desktop"),
+        &running(
+            &app,
+            Some("CN=Someone Else, O=Someone Else, C=US"),
+            "GitHub Desktop"
+        ),
         WIN
     ));
     assert!(!allow_entry_matches(
