@@ -2008,6 +2008,60 @@ mod tests {
         );
     }
 
+    /// R43 addendum, 11 Dec 2026: GitHub Desktop is listed as the Squirrel launcher its Start
+    /// menu shortcut names (`%LOCALAPPDATA%\GitHubDesktop\GitHubDesktop.exe`); the window
+    /// belongs to `app-<version>\GitHubDesktop.exe`, another file. The entry the app stores for
+    /// the launcher matches the real program as the service reads it. Skipped where GitHub
+    /// Desktop is not installed.
+    #[test]
+    fn r43_github_desktop_launcher_entry_matches_its_real_program() {
+        let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+        let root = format!(r"{local}\GitHubDesktop");
+        let launcher = format!(r"{root}\GitHubDesktop.exe");
+        let real = fs::read_dir(&root).ok().and_then(|dirs| {
+            dirs.flatten()
+                .filter(|d| d.file_name().to_string_lossy().starts_with("app-"))
+                .map(|d| d.path().join("GitHubDesktop.exe"))
+                .find(|p| p.is_file())
+        });
+        let (true, Some(real)) = (Path::new(&launcher).is_file(), real) else {
+            eprintln!("GitHub Desktop is not installed: skipped");
+            return;
+        };
+        let real = real.to_string_lossy().into_owned();
+        let entry = exile_client::app_entry(&launcher).expect("the app reads the launcher");
+        assert!(entry.signer.is_some(), "the launcher is signed: {entry:?}");
+        let mut platform = WinPlatform::new();
+        let names = platform.file_names(&real, std::process::id());
+        assert!(names.user_writable, "{real} is in the user's AppData");
+        let running = ProcessInfo {
+            pid: 1234,
+            ppid: 1,
+            path: real.clone(),
+            name: "GitHubDesktop.exe".into(),
+            original_filename: names.original_filename,
+            product_name: names.product_name,
+            sha256: names.sha256,
+            session: 1,
+            has_window: true,
+            file_user_writable: names.user_writable,
+            microsoft_signed: false,
+            cmdline: Vec::new(),
+            arg_files: Vec::new(),
+            arg_overflow: false,
+            signer: names.signer,
+        };
+        assert!(
+            exile_core::matching::allow_entry_matches_in(
+                &entry,
+                &running,
+                Os::Windows,
+                &platform.windows_dir
+            ),
+            "the launcher's entry {entry:?} matches the real program {running:?}"
+        );
+    }
+
     #[test]
     fn r43_pe_names_of_cmd_exe() {
         let mut child = std::process::Command::new("cmd.exe")
