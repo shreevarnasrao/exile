@@ -859,8 +859,15 @@ static KILL_OPEN_LOGGED: std::sync::LazyLock<Mutex<HashSet<u32>>> =
 
 /// Log the first `OpenProcess` failure of `pid` (RT6W-01). The set is dropped once it
 /// passes [`KILL_LOG_CAP`] entries, so a stream of new pids cannot grow it for ever.
+/// ERROR_INVALID_PARAMETER (87) means no process has that pid any more: it exited between
+/// the snapshot and the kill, as an app's helpers do when the app closes first (laptop log,
+/// 10 Dec 2026 12:46:54, five Slack helpers). That is not a cleared DACL, so it logs nothing.
 fn log_kill_open_failure(pid: u32, err: &std::io::Error) {
     const KILL_LOG_CAP: usize = 1000;
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+    if err.raw_os_error() == Some(ERROR_INVALID_PARAMETER) {
+        return;
+    }
     let Ok(mut logged) = KILL_OPEN_LOGGED.lock() else {
         return; // a poisoned set only silences a log line, never the kill itself
     };

@@ -371,7 +371,7 @@ Addendum (23 Nov 2026, owner's redesign): the window opens on **Now** (the forme
 
 Addendum (22 Nov 2026): the Add apps picker shows one row per program file. Two programs that share a display name — a desktop install and its Store package, say — both stay, told apart by the path each row shows; no row hides behind another's name. Tests: `the_picker_keeps_same_name_apps_of_different_files`, `tidy_keeps_one_row_per_file_two_rows_for_two_files_of_one_name`.
 
-Addendum (22 Nov 2026, Squirrel apps): apps that the Squirrel installer puts in the user's AppData (Discord, Slack, GitHub Desktop) show in the picker as their real program. Their Start menu shortcut starts `Update.exe --processStart <app>.exe`, and their Uninstall key names `Update.exe --uninstall`. The picker lists `<app>.exe` from the newest `app-<version>` folder next to `Update.exe` (newest by version numbers). `Update.exe` itself never shows. When Squirrel updates the app, it moves to a new folder: the list entry then no longer matches, as for any user-writable app (R43), and the user adds the app again. Tests: `lnk_arguments_read_after_the_link_info`, `squirrel_start_names`, `squirrel_app_is_the_newest_copy`.
+Addendum (22 Nov 2026, Squirrel apps): apps that the Squirrel installer puts in the user's AppData (Discord, Slack, GitHub Desktop) show in the picker as their real program. Their Start menu shortcut starts `Update.exe --processStart <app>.exe`, and their Uninstall key names `Update.exe --uninstall`. The picker lists `<app>.exe` from the newest `app-<version>` folder next to `Update.exe` (newest by version numbers). `Update.exe` itself never shows. When Squirrel updates the app, it moves to a new folder: a signed app still matches (R43 addendum, 11 Dec 2026); an unsigned one no longer matches, as for any user-writable app (R43), and the user adds the app again. Tests: `lnk_arguments_read_after_the_link_info`, `squirrel_start_names`, `squirrel_app_is_the_newest_copy`.
 
 Addendum (22 Nov 2026, later): one program found under one name and one file name in a folder and a folder inside it (Edge's versioned `msedge.exe` copy) gives one row, the shorter path. A second install elsewhere (a Store copy and a desktop copy) keeps its own row. Copies under `C:\Windows\Installer` are never shown. Test: `tidy_keeps_one_row_for_one_program_in_two_folders`.
 
@@ -488,6 +488,19 @@ Defect: VS Code in `AppData` updated itself, so `Code.exe` had a new SHA-256. Th
 - The service reads the signature only for user-writable files, with no revocation check and no network fetch.
 
 Tests: `r43_signed_app_update_keeps_the_allow_entry`, `r43_trusted_signer_reads_the_publisher`.
+
+### R43 addendum (11 Dec 2026): a signed app's own folder
+
+Defect: GitHub Desktop was on the allow list as `AppData\Local\GitHubDesktop\GitHubDesktop.exe`, the Squirrel launcher its Start menu shortcut names. The launcher starts the real program, `app-3.7.2\GitHubDesktop.exe`, a different file with a window. That file is user-writable, so the R30 folder tie did not apply (RT1-11), and the allow list closed GitHub Desktop (laptop log, 11 Dec 2026 19:53:25).
+
+- On Windows, an allow entry for a user-writable file also matches another user-writable file when all of these are true:
+  - the entry recorded its publisher, and the running file has a valid signature from the same publisher (the rules of the 27 Nov addendum);
+  - the entry has a product name, and the PE names (`OriginalFilename`, `ProductName`) are equal;
+  - the file is in the entry's folder or below it, and that folder is not shared (R30). When the entry sits in a Squirrel `app-<version>` folder, the app's folder is the one above it, so the next Squirrel update still matches.
+- An entry with no recorded publisher, an unsigned file, another publisher, another product, and Linux keep the RT1-11 rule.
+- This replaces "the user adds the app again" in the Squirrel addendum (R50) for signed Squirrel apps.
+
+Tests: `r43_signed_launcher_entry_keeps_its_real_program`, `r43_signed_squirrel_entry_survives_a_version_folder_move`.
 
 ### R43 addendum (22 Nov 2026): short paths
 

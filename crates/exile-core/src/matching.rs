@@ -244,7 +244,68 @@ pub fn allow_entry_matches_in(
             Os::Linux => true,
         };
     }
-    helper_matches(entry, p, os, windows_dir)
+    helper_matches(entry, p, os, windows_dir) || signed_app_folder_matches(entry, p, os, windows_dir)
+}
+
+/// R43 addendum (11 Dec 2026): a signed app in a user-writable folder that runs its real
+/// program from another file of its own folder. GitHub Desktop's Start menu shortcut and
+/// list entry name the Squirrel launcher `AppData\Local\GitHubDesktop\GitHubDesktop.exe`;
+/// the launcher starts `app-3.7.2\GitHubDesktop.exe`, a different file, which shows the
+/// window, so the allow list closed it. RT1-11 keeps the R30 folder tie off for a
+/// user-writable file, so a file the user dropped in the folder does not pass. A signature
+/// does: the process is the same app when, on Windows,
+/// - the entry recorded its publisher and the running file has a valid signature, rooted in
+///   the machine store, from that same publisher (`ProcessInfo::signer`),
+/// - the entry names a product and both PE names are equal (they sit inside the signed
+///   part of the file, so another program of the same publisher does not pass), and
+/// - the file is in the entry's folder or below it, and that folder is not shared. When the
+///   entry itself sits in a Squirrel `app-<version>` folder, its app folder is the one above,
+///   so the next Squirrel update (`app-3.7.3`) still matches.
+///
+/// An entry with no recorded publisher, an unsigned file and Linux keep the RT1-11 rule.
+fn signed_app_folder_matches(entry: &AppEntry, p: &ProcessInfo, os: Os, windows_dir: &str) -> bool {
+    if os != Os::Windows || !p.file_user_writable {
+        return false; // a file the user cannot write already goes through `helper_matches`
+    }
+    let (Some(was), Some(now)) = (
+        entry.signer.as_deref().filter(|s| !s.is_empty()),
+        p.signer.as_deref().filter(|s| !s.is_empty()),
+    ) else {
+        return false;
+    };
+    if was != now
+        || !entry
+            .product_name
+            .as_deref()
+            .is_some_and(|n| !n.trim().is_empty())
+        || !entry_pe_names_match(entry, p)
+    {
+        return false;
+    }
+    let Some(mut folder) = folder_of(&entry.path, os) else {
+        return false;
+    };
+    if let Some((parent, last)) = folder.rsplit_once('\\') {
+        if is_squirrel_version_folder(last) {
+            folder = parent.to_string();
+        }
+    }
+    if folder.is_empty() || is_shared_folder_in(&folder, os, windows_dir) {
+        return false;
+    }
+    let Some(p_dir) = folder_of(&p.path, os) else {
+        return false;
+    };
+    p_dir == folder || p_dir.starts_with(&format!("{folder}\\"))
+}
+
+/// A Squirrel version folder name: `app-` and numbers split by `.` or `-` (`app-3.7.2`).
+fn is_squirrel_version_folder(name: &str) -> bool {
+    name.strip_prefix("app-").is_some_and(|v| {
+        !v.is_empty()
+            && v.split(['.', '-'])
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    })
 }
 
 /// The version-free key of a Store app path (R43 addendum): `None` unless `path` lies inside
